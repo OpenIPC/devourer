@@ -175,6 +175,71 @@ void fw_wait_case(const char *what, int timeouts, int zeros, int timeout_us,
 
 } // namespace
 
+/* An MCU whose replies arrive behind `late` replies to earlier commands (a
+ * predecessor's that landed after its wait gave up), on the same seam. EP 8
+ * OUT records the command's sequence number; EP 5 IN first returns the late
+ * replies, then the matching CMD_DONE. EP 4 reads time out (nothing parked). */
+struct LateMcu {
+  int late = 0;
+  unsigned seq = 0;
+  int ep5_reads = 0;
+};
+
+int late_mcu_ctrl(void *, uint8_t type, uint8_t, uint16_t val, uint16_t idx,
+                  uint8_t *data, uint16_t len) {
+  if (!(type & 0x80))
+    return 0;
+  const uint32_t addr = (uint32_t)val << 16 | idx;
+  const uint32_t v = addr == MT_ASIC_VERSION ? 0x76100002u : 1u;
+  for (int i = 0; i < 4 && i < len; i++)
+    data[i] = (uint8_t)(v >> (8 * i));
+  return len;
+}
+
+int late_mcu_bulk(void *user, uint8_t ep, uint8_t *buf, int len, int *xfered,
+                  unsigned) {
+  auto *m = static_cast<LateMcu *>(user);
+  *xfered = 0;
+  if (ep == MT_EP_OUT_INBAND_CMD) {
+    const uint32_t info = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 |
+                          (uint32_t)buf[2] << 16 | (uint32_t)buf[3] << 24;
+    m->seq = FIELD_GET(MT_MCU_MSG_CMD_SEQ, info);
+    *xfered = len;
+    return 0;
+  }
+  if (ep != MT_EP_IN_CMD_RESP)
+    return LIBUSB_ERROR_TIMEOUT;
+  m->ep5_reads++;
+  const unsigned seq = m->late > 0 ? ((m->seq + 15) % 16 ? (m->seq + 15) % 16 : 15)
+                                   : m->seq;
+  if (m->late > 0)
+    m->late--;
+  const uint32_t info = FIELD_PREP(MT_RX_FCE_INFO_CMD_SEQ, seq) |
+                        FIELD_PREP(MT_RX_FCE_INFO_EVT_TYPE, MT_EVT_CMD_DONE);
+  std::memset(buf, 0, (size_t)len);
+  for (int i = 0; i < 4; i++)
+    buf[i] = (uint8_t)(info >> (8 * i));
+  *xfered = 8;
+  return 0;
+}
+
+void late_reply_case(const char *what, int late, int want) {
+  LateMcu m;
+  m.late = late;
+  const mt0_io_hook hook = {late_mcu_ctrl, late_mcu_bulk, &m};
+  const char *err = nullptr;
+  struct mt76x0u_dev *d = mt0_open_hooked(&hook, 0, &err);
+  expect((std::string(what) + ": hooked open").c_str(), d != nullptr);
+  if (!d) return;
+  d->mcu_running = 1;
+  d->q_selected = 1;
+  /* BW_SETTING waits for its reply (Q_SELECT is sent without a wait). */
+  const int rc = mt0_mcu_function_select(d, BW_SETTING, 0);
+  expect((std::string(what) + ": result").c_str(), rc == want);
+  mt0_close(d);
+  delete d;
+}
+
 int main(int argc, char **argv) {
   struct mt0_fw_image img;
   const char *err = nullptr;
@@ -322,6 +387,13 @@ int main(int argc, char **argv) {
       delete d;
     }
   }
+
+  /* --- late MCU replies -------------------------------------------------- */
+  /* Twelve late replies queue in front of the answer: more than the ten
+   * reads of the reply wait, which they used to spend. */
+  late_reply_case("late replies: none", 0, 0);
+  late_reply_case("late replies: 12 discarded, then the answer", 12, 0);
+  late_reply_case("late replies: past the bound, the command fails", 40, -1);
 
   /* --- real images (optional) ------------------------------------------- */
   if (argc > 1 && argv[1][0]) {

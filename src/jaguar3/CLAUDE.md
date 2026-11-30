@@ -76,9 +76,11 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   airs and the TX FIFO fills — the floor half only on quiet channels, which
   is why a busy bench channel hides it. The floor's edge is **per unit**
   (0x24 on one 8812CU, above 0x2c on another; one 8812EU never stalls, a
-  second needs it), so a passing unit says nothing about the next; the
-  default is the lowest value measured to clear all four, and its
-  RX-sensitivity cost (~21 dB over the DFS floor) is estimated, not measured.
+  second needs it) and per channel on one unit (0x1f vs 0x1c), so a passing
+  unit says nothing about the next; the default is the lowest value
+  measured to clear all four, and on one 8812EU it costs at least ~12 dB of
+  weak-frame RX sensitivity (a floor just above that unit's edge: 0-4 dB).
+  `SetWideTxIgiFloor` moves it at run time.
   80 MHz and 2.4 GHz HT40 are open. Mechanism, per-unit table and the dead
   ends: `docs/experiments/8822c-ht40-tx-stall.md`.
 - **Firmware channel switch** (H2C 0x1D via `fastretune_fw`, both dies): the

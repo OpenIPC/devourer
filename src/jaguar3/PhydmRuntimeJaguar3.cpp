@@ -35,13 +35,15 @@ void PhydmRuntimeJaguar3::set_igi(uint8_t igi) {
 
 void PhydmRuntimeJaguar3::set_igi_floor(uint8_t floor, uint8_t channel) {
   const uint8_t prev = _igi_floor;
-  _igi_floor = floor;
   if (floor == 0 && prev == 0)
     return; /* no floor before or after: touch no register */
   /* The top of the window dig() would clamp to on its next tick. */
   const uint8_t hi =
       is_dfs_channel(channel) ? DIG_MIN_DFS : DIG_MAX_OF_MIN_COVERAGE;
+  /* Read before recording: if the read throws nothing has changed here, so
+   * a retry of the same floor still sees `prev` and clamps. */
   const int w = igi_on_floor_change(prev, floor, get_igi(), hi);
+  _igi_floor = floor;
   if (w >= 0)
     set_igi(static_cast<uint8_t>(w));
 }

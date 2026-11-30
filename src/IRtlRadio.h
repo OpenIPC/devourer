@@ -225,9 +225,22 @@ public:
    * thread is blocked in a bulk-OUT send. Returns false where unsupported or
    * for a value the chip cannot take (Jaguar3: above 0x7f).
    *
-   * THROWS on a failed USB transfer (the IGI read-modify-write is a register
-   * access) - catch it. The new floor is recorded before any register access,
-   * so a throw leaves it set and the periodic DIG tick enforces it. */
+   * A non-zero floor at or below the bottom of the channel's DIG window
+   * (Jaguar3: 0x1e non-DFS, 0x20 DFS) returns true and acts like no floor:
+   * IGI is clamped into the normal window and DIG never takes it below that
+   * bottom (0x1c set on a non-DFS channel holds IGI at 0x1e).
+   *
+   * The value outlives the session: Stop / Init / InitWrite clear the
+   * first-wide-frame arm but keep the last floor set here, so a re-init on the
+   * same object keeps it rather than returning to DeviceConfig::Tuning::
+   * wide_tx_igi_floor. A new object starts from DeviceConfig.
+   *
+   * THROWS on a failed register READ (the current IGI) - catch it. The read
+   * comes before anything is applied, so a throw leaves the chip and DIG on
+   * the previous floor; the new one is kept here and applies on a retry or at
+   * the next retune. The IGI writes drop their transfer result, as every BB
+   * write in the tree does, so a failed write returns true with IGI unchanged
+   * until the next DIG tick (none under DeviceConfig::Tuning::skip_dig). */
   virtual bool SetWideTxIgiFloor(uint8_t floor) { (void)floor; return false; }
   /* The MAC registers in the rtl88x2cu vendor driver's /proc/.../
    * mac_reg_dump layout: the same two ranges it dumps on the 88xx parts,

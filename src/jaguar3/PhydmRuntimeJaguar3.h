@@ -46,7 +46,9 @@ public:
    * every way: setting or raising one lifts IGI to it; lowering one to a
    * non-zero value, or dropping it, clamps IGI down to the new floor (or back
    * into `channel`'s normal DIG window) instead of leaving the raised gain for
-   * up to a tick. Keeping it at 0 touches no register. The wide-TX floor
+   * up to a tick. Keeping it at 0 touches no register. IGI is read before the
+   * floor is recorded, so a failed read leaves the old floor in force and a
+   * retry of the same value still clamps. The wide-TX floor
    * this carries, and why it exists: DeviceConfig::Tuning::
    * wide_tx_igi_floor. */
   void set_igi_floor(uint8_t floor, uint8_t channel);

@@ -920,6 +920,15 @@ add_executable(CcaGatesProbe
 target_include_directories(CcaGatesProbe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples/common)
 target_link_libraries(CcaGatesProbe PUBLIC devourer PRIVATE PkgConfig::libusb)
 
+# The in-tree caller for IRtlRadio::SetWideTxIgiFloor: floods a 40 MHz tune
+# and walks the floor, reporting rate, failed sends and witness RX per step.
+# Needs hardware, so a tool rather than an add_test.
+add_executable(IgiFloorProbe
+    tests/igi_floor_probe.cpp
+)
+target_include_directories(IgiFloorProbe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples/common)
+target_link_libraries(IgiFloorProbe PUBLIC devourer PRIVATE PkgConfig::libusb)
+
 # On-air driver for IRadio::ArmChannelBusy, through the public contract only
 # (arm + GetChannelBusy). tests/busy_window_probe.sh runs its arms and asserts
 # the separations; a spoiled window must come back INVALID with its reason,

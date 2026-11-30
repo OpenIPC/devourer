@@ -27,13 +27,10 @@
  * kernel source writes it once there. This port follows the source; the
  * transfer-log diff against wifit3 (src/mt76x0u/README.md) lists it.
  *
- * No retry. The MT7612U loader retries once after a 3 s settle because a
- * settling window was MEASURED on that part; nothing has been measured on this
- * one, and the kernel does not retry. What WAS measured here is the wait after
- * the start command: the chip drops the first EP0 read after it, and over
- * USB/IP that cancelled read wedges EP0 until a write goes through, so the
- * wait writes MT_FCE_PSE_CTRL after a read with no answer
- * (mt0_fw_wait_running).
+ * No retry: the kernel does not retry, and the settling window the MT7612U
+ * loader retries across was measured on that part, not this one. The one
+ * measured quirk of this part's start - its dropped first EP0 read - is
+ * handled in mt0_fw_wait_running.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -41,17 +38,12 @@
 #include "internal.h"
 
 /* The wait after the start command (mt0_fw_wait_running). The chip drops the
- * first EP0 read that follows it: that read times out NATIVELY too (cold-start
- * usbmon trace on a native host: 300 ms, then the next read answers at once), and a
- * 2 s read gets no answer either (WSL trace), so it is lost, not slow.
- * Natively the cancelled read is harmless. Over USB/IP (WSL2 + usbipd-win
- * 5.3) it is not: every later read timed out - 30 of 30 over 9 s in one
- * trace - until an EP0 write went through (MT_FCE_PSE_CTRL = 1, the write the
- * kernel sequence makes right after this wait: its first attempt timed out,
- * the second completed, and EP0 answered normally from then on; two traces,
- * 2026-11-24). So after a read with no answer this sends that write, then
- * reads again. Reads are single attempts so that no retry burst sits on a
- * stuck EP0. */
+ * first EP0 read that follows it; natively the lost read is harmless, but
+ * over USB/IP the cancelled read leaves EP0 unanswered until a write goes
+ * through. So after a read with no answer this sends MT_FCE_PSE_CTRL = 1 (the
+ * write the kernel sequence makes right after this wait), then reads again.
+ * Reads are single attempts, so that no retry burst sits on a stuck EP0. The
+ * traces behind this are in docs/mt76x0u.md, "Cold start over USB/IP". */
 #define MT0_FW_START_TIMEOUT_US 3000000
 
 static void put_le32(uint8_t *p, uint32_t v)

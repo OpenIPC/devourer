@@ -13,7 +13,8 @@
  *
  * Left out, all on the transmit side (this backend never sends):
  * mt76x0_phy_set_txpower, the TSSI DC calibration in the power-on calibrate,
- * the TSSI calibration in the periodic work, and mt76x02_edcca_tx_enable.
+ * the TSSI calibration in the periodic work, and the MAC-TX / auto-response
+ * half of mt76x02_edcca_tx_enable (its pa-lna pin write is kept: edcca_init).
  */
 #include <stdlib.h>
 #include "internal.h"
@@ -401,13 +402,31 @@ static void mac_cc_reset(struct mt76x0u_dev *d)
 }
 
 /* mt76x02_edcca_init with ed_monitor off (mac80211's default outside ETSI
- * DFS operation), minus mt76x02_edcca_tx_enable. */
+ * DFS operation), then mt76x02_edcca_tx_enable(true)'s "enable pa-lna": the
+ * antenna, RF T/R and T/R-switch pins in MT_TX_PIN_CFG. RXANT and TRSW_EN
+ * are receive-path pins - a board with an external LNA or T/R switch needs
+ * them to receive at all - so they are written although this backend does
+ * not transmit, and TXANT/RFTR_EN with them exactly as the kernel ORs the
+ * four. The rest of edcca_tx_enable (MAC TX enable, AUTO_RSP_EN) is not:
+ * the MAC start owns MT_MAC_SYS_CTRL, and auto-response would ACK. */
 static void edcca_init(struct mt76x0u_dev *d)
 {
 	mt0_set(d, MT_TX_LINK_CFG, MT_TX_CFACK_EN);
 	mt0_clear(d, MT_TXOP_CTRL_CFG, MT_TXOP_ED_CCA_EN);
 	mt0_wr(d, MT_BBP(AGC, 2), 0x003a6464);
 	mt0_clear(d, MT_TXOP_HLDR_ET, MT_TXOP_HLDR_TX40M_BLK_EN);
+
+	const uint32_t pins = MT_TX_PIN_CFG_TXANT | MT_TX_PIN_CFG_RXANT |
+	                      MT_TX_PIN_RFTR_EN | MT_TX_PIN_TRSW_EN;
+	uint32_t before = 0;
+	if (mt0_rr_chk(d, MT_TX_PIN_CFG, &before))
+		return;
+	mt0_wr(d, MT_TX_PIN_CFG, before | pins);
+	if (!d->pin_cfg_noted) {
+		LOG("MT_TX_PIN_CFG 0x%08x -> 0x%08x (pa-lna pins)", before,
+		    before | pins);
+		d->pin_cfg_noted = 1;
+	}
 }
 
 int mt0_set_channel(struct mt76x0u_dev *d, uint8_t primary, int ht40)

@@ -5,8 +5,8 @@
  * Bianconi) and mt76x02_phy.c's rxpath/txdac (BSD-3-Clause-Clear),
  * reference/mt76 @ be5ce79.
  *
- * Phase 3 covers mt76x0_phy_init(): antenna select, RF init, RX path, TX DAC.
- * The channel set and the periodic calibration are phase 4.
+ * This is mt76x0_phy_init(): antenna select, RF init, RX path, TX DAC. The
+ * channel set and the periodic calibration are chan.cpp.
  *
  * On USB the RF block is only reachable through the MCU (CMD_RANDOM_*,
  * MT_MCU_MEMMAP_RF), so everything here needs the firmware up and Q_SELECT
@@ -185,7 +185,8 @@ static void phy_set_txdac(struct mt76x0u_dev *d)
 		mt0_clear(d, MT_BBP(TXBE, 5), 0x3);
 }
 
-/* mt76x0_phy_init (minus INIT_DELAYED_WORK: the calibration tick is phase 4) */
+/* mt76x0_phy_init (minus INIT_DELAYED_WORK: the calibration tick is the
+ * caller's, mt76x0u_cal_tick) */
 int mt0_phy_init(struct mt76x0u_dev *d)
 {
 	phy_ant_select(d);

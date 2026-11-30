@@ -46,7 +46,7 @@ struct mt0_rf_switch_item {
 	uint8_t value;
 };
 
-/* mt76x0_freq_item, field for field (used by the channel set, phase 4). */
+/* mt76x0_freq_item, field for field (used by the channel set, chan.cpp). */
 struct mt0_freq_item {
 	uint8_t channel;
 	uint32_t band;

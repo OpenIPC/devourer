@@ -7,13 +7,13 @@
  * usb.c), Copyright (C) 2016 Felix Fietkau, (C) 2018 Lorenzo Bianconi /
  * Stanislaw Gruszka, pinned as reference/mt76 @ be5ce79.
  *
- * STATUS: phase 5 of the port. What exists is the transport (register I/O
- * over EP0 vendor requests), chip identification, the in-band MCU channel
- * with register-pair commands, firmware upload, the power-on sequence, EFUSE
+ * Receive-only: chip identification, the in-band MCU channel with
+ * register-pair commands, firmware upload, the power-on sequence, EFUSE
  * calibration data, MAC/BBP/RF init (mt76x0u_bring_up), the 20/40 MHz
  * channel set with its calibration, the periodic calibration pass, the
  * monitor RX filter, the EP 0x84 RX ring with RXWI parsing, and MAC
- * start/stop (phase 5). NONE of it has run on hardware.
+ * start/stop. The USB transport underneath is src/mt76usb, shared with the
+ * MT7612U. Measured on an MT7610U (0e8d:7610): docs/mt76x0u.md.
  */
 #ifndef MT76X0U_H
 #define MT76X0U_H

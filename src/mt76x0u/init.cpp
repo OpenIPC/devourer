@@ -7,8 +7,8 @@
  * reference/mt76 @ be5ce79.
  *
  * Order, from mt76x0u_probe() + mt76x0u_init_hardware(reset = true):
- *   (no USB reset: devourer's open path skips it for MT76x0U ids - it
- *    desyncs the running firmware's command ring; bench 2026-11-19)
+ *   (no USB reset: devourer's open path skips it for MT76x0U chips - it
+ *    desyncs the running firmware's command ring; src/UsbOpen.cpp)
  *   chip off            "otherwise MCU fail to initialize on hot reboot"
  *   wait for MAC
  *   chip on, with reset (pulses WLAN_RESET only if WLAN_EN is still set -
@@ -24,7 +24,7 @@
  * never beacons.
  *
  * Nothing here enables MAC RX: that waits for an RX ring to drain EP 0x84
- * (phase 5), the ordering the MT7612U needs to avoid wedging.
+ * (mt76x0u_start), the ordering the MT7612U needs to avoid wedging.
  */
 #include <random>
 #include <string.h>
@@ -93,9 +93,10 @@ static void reset_csr_bbp(struct mt76x0u_dev *d)
  * Not in the kernel. A warm bring-up (firmware kept running) after a session
  * that died without stopping RX (kill -9) finds USB_DMA_CFG RX_BUSY set and
  * frames parked in EP 0x84, which hold back MCU replies on EP 5 - Q_SELECT
- * then times out. Bench 2026-11-19: drain EP 0x84 when RX_BUSY is set, then
- * pulse the PBF block's DMA and PBF resets (not MCU/MAC: the firmware and its
- * command ring must survive) so the RX DMA starts from an empty state.
+ * then times out. So: drain EP 0x84 when RX_BUSY is set, then pulse the PBF
+ * block's DMA and PBF resets (not MCU/MAC: the firmware and its command ring
+ * must survive) so the RX DMA starts from an empty state. Measured:
+ * docs/mt76x0u.md, "Warm start" and "Bring-up".
  */
 static void warm_dma_reset(struct mt76x0u_dev *d)
 {

@@ -1,12 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 /*
- * MT76x0U register definitions. Phase 1: a copy of src/mt7612u/regs.h, which
- * is trimmed from openwrt/mt76 @ be5ce79 (mt76x02_regs.h, mt76x2/mcu.h,
- * mt76x02_mcu.h, mt76x02_eeprom.h). The mt76x02_* parts are shared by both
- * MACs; mt76x2-only entries (the CFG-space power-up block, the MT7612U
- * calibration and CR-load commands) are still here and get replaced by their
- * mt76x0 counterparts (mt76x0/mcu.h, mt76x0/eeprom.h, mt76x0/phy.h) as the
- * bring-up phases port the code that uses them.
+ * MT76x0U register definitions, trimmed from openwrt/mt76 @ be5ce79
+ * (mt76x02_regs.h, mt76x02_mcu.h, mt76x02_eeprom.h, and mt76x0/mcu.h,
+ * mt76x0/eeprom.h, mt76x0/phy.h for this MAC). Started as a copy of
+ * src/mt7612u/regs.h, since the mt76x02_* parts are shared by both MACs.
  * Copyright (C) 2016 Felix Fietkau, (C) 2018 Lorenzo Bianconi / Stanislaw Gruszka.
  */
 #ifndef MT76X0U_REGS_H
@@ -357,6 +354,11 @@ static inline uint32_t mt0_retry_cfg_with_limit(uint32_t cur, uint32_t limit)
 #define MT_RF_PA_MODE_CFG1   0x1220
 #define MT_RF_PA_MODE_ADJ0   0x1228
 #define MT_RF_PA_MODE_ADJ1   0x122c
+#define MT_TX_PIN_CFG        0x1328   /* mt76x02_regs.h */
+#define MT_TX_PIN_CFG_TXANT  GENMASK(3, 0)
+#define MT_TX_PIN_CFG_RXANT  GENMASK(11, 8)
+#define MT_TX_PIN_RFTR_EN    BIT(16)
+#define MT_TX_PIN_TRSW_EN    BIT(18)
 #define MT_TX_BAND_CFG       0x132c
 #define MT_TX_BAND_CFG_UPPER_40M BIT(0)
 #define MT_TX_BAND_CFG_5G    BIT(1)

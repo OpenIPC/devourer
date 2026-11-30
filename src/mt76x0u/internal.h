@@ -78,6 +78,7 @@ struct mt76x0u_dev : mt76usb_dev {
 	uint32_t false_cca;
 	int8_t   temp_vco, temp;  /* last temperatures that triggered a cal */
 	int      tssi_noted;      /* the TSSI-card notice is logged once */
+	int      pin_cfg_noted;   /* MT_TX_PIN_CFG before/after logged once */
 	uint8_t  mcu_seq;
 	/* Set when an MCU wait gave up, so its reply may still land on EP 5 and
 	 * desync the next command; see mt0_mcu_send(). */
@@ -220,7 +221,7 @@ int mt0_cal_tick(struct mt76x0u_dev *d);
 /* Monitor RX: the kernel's filter for a monitor vif (PROMISC and OTHER_BSS
  * drops cleared; control frames too when accept_control) plus wifit3's
  * measured address-match override. Programs MT_RX_FILTR_CFG only - MAC RX
- * enable is the RX start's job (phase 5). */
+ * enable is the RX start's job (mt0_mac_start). */
 void mt0_set_monitor_filter(struct mt76x0u_dev *d, int accept_control);
 /* Pure: the filter value mt0_set_monitor_filter() writes. */
 uint32_t mt0_monitor_filter_value(uint32_t rxfilter, int accept_control);

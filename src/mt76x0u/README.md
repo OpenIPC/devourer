@@ -30,16 +30,19 @@ hardware-tested Python driver for the same chip) is the cross-check.
 
 ## Deliberate departures from the kernel
 
-* Receive-only: no TX power, no TSSI calibrations, no `edcca_tx_enable`.
+* Receive-only: no TX power, no TSSI calibrations, and of
+  `mt76x02_edcca_tx_enable` only the `MT_TX_PIN_CFG` pa-lna pin write (its
+  receive-path pins matter on boards with an external LNA or T/R switch).
 * 80 MHz refused (ported 20/40 only).
 * Radar channels fixed at 52–64, 100–144 (the kernel asks the regdomain).
 * Monitor filter adds wifit3's measured address-match override (unicast data
   to other stations is otherwise dropped).
-* Each channel set runs **twice** by default — see below.
 * Warm start (firmware kept) drains EP 0x84 if RX_BUSY and pulses the
-  `MT_PBF_SYS_CTRL` DMA|PBF reset right after the firmware step, and a forced
-  firmware re-upload onto running firmware is refused (measured why:
-  `docs/mt76x0u.md`, "Warm start").
+  `MT_PBF_SYS_CTRL` DMA|PBF reset right after the firmware step, and there is
+  no forced re-upload onto running firmware (measured why: `docs/mt76x0u.md`,
+  "Warm start"). A warm start needs no firmware file.
+* `Stop()` stops the MAC but leaves the chip powered with its firmware running
+  (the kernel powers it off in `mt76x0u_cleanup`), so the next start is warm.
 * The RX loop returns when the adapter is unplugged (a transfer reports
   NO_DEVICE) or the RX ring runs dry, so the caller sees the loss and can
   reclaim.
@@ -52,8 +55,9 @@ hardware-tested Python driver for the same chip) is the cross-check.
 
 `tests/mt76x0u_wire_model.py` is a scripted MT7610U that answers EP0 and bulk
 transfers and logs each one canonically. The library runs against it through
-`tests/mt76x0u_wire_harness` (ctest `mt76x0u_wire`: cold boot, warm start keeps
-the firmware, forced re-upload refused). `tools/mt76x0u_wire_vs_wifit3.py` runs
+`tests/mt76x0u_wire_harness` (ctest `mt76x0u_wire`: cold boot, the default
+single-pass and the optional two-pass channel set, warm start keeps the
+firmware and needs no file). `tools/mt76x0u_wire_vs_wifit3.py` runs
 wifit3's driver against the same model (in a container with no network; it
 needs only a pyusb stub). Same firmware (`mt7610e.bin`, byte-identical to
 wifit3's bundled copy), cold boot, then channels 1, 6, 36, 100, 157.
@@ -80,12 +84,14 @@ Every remaining difference, classified:
 | we write `CH_TIME_CFG` and the EDCCA registers per tune | the kernel's `mt76x0_set_channel` wrapper; wifit3 omits it |
 | wifit3 reads back RF registers after a tune | diagnostic |
 
-**What it changed:** wifit3 runs the channel set twice per tune, because its
-capture of the kernel shows mac80211 doing so, and it reports that a single
-pass "leaves the chip's MCU mid-state and the next channel switch's first
-command wedges". The library now does the same by default
-(`mt76x0u_set_tune_twice`, `DEVOURER_MT76X0U_TUNE_TWICE=0` to undo). It also
-caught, earlier, that the MCU calibration ids are mt76x0's, not mt76x2's.
+**Channel set, once or twice:** wifit3 runs the channel set twice per tune,
+because its capture of the kernel shows mac80211 doing so, and it reports that
+a single pass "leaves the chip's MCU mid-state and the next channel switch's
+first command wedges". The kernel's `mt76x0_set_channel` programs the channel
+once per call, and that wedge was not reproduced here in 2,150 single-pass
+tunes, so the library runs one pass by default; `mt76x0u_set_tune_twice` /
+`DEVOURER_MT76X0U_TUNE_TWICE=1` run two. The comparison also caught, earlier,
+that the MCU calibration ids are mt76x0's, not mt76x2's.
 
 What this does NOT show: that the chip behaves like the model. Timing, the
 warm-start state after a USB reset, RSSI scale and RX itself were measured on

@@ -15,15 +15,17 @@ precede them, MCU commands are decoded and answered by sequence number, and
 CMD_RANDOM_READ is answered from the RF/MAC state the random writes built. It
 proves sequence and encoding, not that the real chip behaves like this.
 
-As a ctest (no arguments but the harness path) it runs three cases against a
+As a ctest (no arguments but the harness path) it runs these cases against a
 synthetic firmware image, so it needs nothing from linux-firmware:
-  cold  - firmware not running: uploaded, chip comes up, five channels tune;
-  warm  - firmware already running: NOT re-uploaded (the kernel's path);
-  force - firmware running, re-upload forced: refused (bench 2026-11-19: it
-          jams RX DMA on hardware), firmware kept as in the warm case.
+  cold   - firmware not running: uploaded, chip comes up, channels tune, each
+           channel set run twice (`twice`);
+  once   - the default: one pass per channel set;
+  warm   - firmware already running: NOT re-uploaded (the kernel's path);
+  nofile - firmware already running and no firmware file anywhere: comes up
+           all the same; with the firmware stopped, the same run fails.
 
   tests/mt76x0u_wire_model.py HARNESS                 run the cases
-  tests/mt76x0u_wire_model.py HARNESS --log OUT FWDIR [force] CH...
+  tests/mt76x0u_wire_model.py HARNESS --log OUT FWDIR [twice] CH...
                                                       one run, log to OUT
 """
 
@@ -320,7 +322,7 @@ def cases(harness: str) -> int:
         chans = ["1", "6", "36", "100", "157", "36+", "40-"]
 
         cold = FakeChip(fw_running=False)
-        rc = run_harness(harness, cold, fw, chans)
+        rc = run_harness(harness, cold, fw, ["twice"] + chans)
         log = cold.log
         check(rc == 0, "cold: bring-up and every channel set succeed", failures)
         check(cold.fw_chunks == 2 + 1, f"cold: ILM in 2 chunks + DLM in 1 (got {cold.fw_chunks})",
@@ -345,9 +347,9 @@ def cases(harness: str) -> int:
               "kernel's double invocation)", failures)
 
         once = FakeChip(fw_running=False)
-        rc = run_harness(harness, once, fw, ["once", "6"])
+        rc = run_harness(harness, once, fw, ["6"])
         check(rc == 0 and sum(1 for l in once.log if l.startswith("MCU CAL FULL")) == 1,
-              "once: a single pass when asked", failures)
+              "once: a single pass by default", failures)
         check(any("MCU CAL FULL 0x701" in l for l in log) and
               any("MCU CAL FULL 0x801" in l for l in log) and
               any("MCU CAL FULL 0x901" in l for l in log) and
@@ -361,19 +363,21 @@ def cases(harness: str) -> int:
         check(not any(l == "DEV_MODE fw_reset" for l in warm.log), "warm: no firmware reset",
               failures)
 
-        forced = FakeChip(fw_running=True)
-        rc = run_harness(harness, forced, fw, ["force", "6"])
-        check(rc == 0, "force: bring-up succeeds", failures)
-        check(forced.fw_chunks == 0, "force: refused, firmware not re-uploaded", failures)
-        check(not any(l == "DEV_MODE fw_reset" for l in forced.log),
-              "force: refused, no firmware reset", failures)
+        nofile_dir = os.path.join(fw, "no-such-dir")
+        nofile = FakeChip(fw_running=True)
+        rc = run_harness(harness, nofile, nofile_dir, ["6"])
+        check(rc == 0, "nofile: a warm start needs no firmware file", failures)
+        check(nofile.fw_chunks == 0, "nofile: nothing uploaded", failures)
+        cold_nofile = FakeChip(fw_running=False)
+        rc = run_harness(harness, cold_nofile, nofile_dir, ["6"])
+        check(rc != 0, "nofile: a cold start without a firmware file fails", failures)
 
     if failures:
         for f in failures:
             print(f"mt76x0u_wire: FAIL {f}", file=sys.stderr)
         return 1
     print(f"mt76x0u_wire: ok (cold {len(cold.log)} transactions, warm {len(warm.log)}, "
-          f"forced {len(forced.log)})")
+          f"no file {len(nofile.log)})")
     return 0
 
 

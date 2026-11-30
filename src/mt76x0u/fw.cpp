@@ -16,26 +16,11 @@
  *  - MT_FCE_PSE_CTRL = 1 is written before the upload AND after it, as in the
  *    kernel source (wifit3 notes its cold-boot capture shows two identical
  *    writes "in succession"; whether that is these two is not established);
- *  - no upload at all when MT_MCU_COM_REG0 already reads 1: the kernel's warm
- *    path keeps the running firmware (mt76x0_firmware_running). `force` does
- *    not change that any more (see below).
- *
- * WARM START, AS MEASURED (bench 2026-11-19, MT7610U 0e8d:7610 over usbipd).
- * The kernel skips the upload when the firmware runs (usb_mcu.c:95). wifit3
- * does the opposite on purpose: its skip left "FW_READY set, but MCU bulk-IN
- * times out on every command", and it now always resets the firmware
- * (DEV_MODE 0x1) and re-uploads. On the bench:
- *  - the kernel's warm path worked (an hour of RX, no errors);
- *  - wifit3's path (`force`) did NOT: after the IVB start the chip stopped
- *    answering EP0 for more than 3 s, every attempt, and afterwards each warm
- *    start showed wifit3's symptoms - MCU commands timing out, then, once up,
- *    no frames over USB while the MAC's RX overflow counter (MT_RX_STAT_2)
- *    climbed. The receive DMA was jammed, and MCU replies share that path;
- *  - one MT_PBF_SYS_CTRL DMA|PBF reset pulse (MCU untouched) cleared it.
- * So `force` is refused on running firmware (it is honoured only in the sense
- * that a stopped firmware is always uploaded), and mt0_bring_up pulses the
- * DMA/PBF reset on every warm start, so a jam left by anything - wifit3, a
- * killed process, the Windows driver - clears without a replug.
+ *  - no upload at all, and no file needed, when MT_MCU_COM_REG0 already reads
+ *    1: the kernel's warm path keeps the running firmware
+ *    (mt76x0_firmware_running). There is no forced re-upload onto running
+ *    firmware; why, and the DMA/PBF reset mt0_bring_up pulses on every warm
+ *    start, is in docs/mt76x0u.md ("Warm start").
  *
  * One more divergence, unresolved: wifit3 writes MT_FCE_PSE_CTRL twice back to
  * back before the upload because its capture of the kernel shows that; the
@@ -203,7 +188,7 @@ static int fw_send_data(struct mt76x0u_dev *d, const uint8_t *data,
 }
 
 int mt0_fw_load(struct mt76x0u_dev *d, const uint8_t *blob, size_t n,
-                int force, int *uploaded)
+                int *uploaded)
 {
 	struct mt0_fw_image img;
 	const char *perr = NULL;
@@ -222,16 +207,7 @@ int mt0_fw_load(struct mt76x0u_dev *d, const uint8_t *blob, size_t n,
 		return -1;
 	}
 	if (rc == 1) {
-		/* The kernel's warm path: keep what is running. A forced re-upload
-		 * onto running firmware is refused. On an MT7610U (bench,
-		 * 2026-11-19, WSL2 + usbipd) DEV_MODE fw_reset + upload + IVB
-		 * start left the chip silent on EP0 for over 3 s, and every later
-		 * warm start then found the RX DMA jammed (MAC RX overflow, no
-		 * frames over USB) until the DMA/PBF reset in mt0_bring_up. The
-		 * kernel never re-uploads onto running firmware either. */
-		if (force)
-			WARN("forced firmware re-upload refused: it jams this chip's "
-			     "RX DMA; keeping the running firmware");
+		/* The kernel's warm path: keep what is running. */
 		LOG("firmware already running - not uploading (warm start)");
 		d->mcu_running = 1;
 		d->q_selected = 0;
@@ -392,7 +368,7 @@ static uint8_t *slurp(const char *dir, const char *name, size_t *out_len,
 }
 
 int mt76x0u_load_firmware(struct mt76x0u_dev *d, const char *fw_dir,
-                          int force, int *uploaded)
+                          int *uploaded)
 {
 	if (uploaded) *uploaded = 0;
 	if (!d) return -1;
@@ -404,8 +380,8 @@ int mt76x0u_load_firmware(struct mt76x0u_dev *d, const char *fw_dir,
 		ERR("MT_MCU_COM_REG0 unreadable - cannot tell whether firmware runs");
 		return -1;
 	}
-	if (running) /* force is refused on running firmware: see mt0_fw_load */
-		return mt0_fw_load(d, NULL, 0, force, uploaded);
+	if (running)
+		return mt0_fw_load(d, NULL, 0, uploaded);
 
 	if (!fw_dir) fw_dir = "firmware";
 	/* mt76x0_get_firmware: mt7610e.bin first, mt7610u.bin as the fallback. */
@@ -430,7 +406,7 @@ int mt76x0u_load_firmware(struct mt76x0u_dev *d, const char *fw_dir,
 		}
 	}
 	LOG("firmware file %s/%s (%zu B)", fw_dir, name, n);
-	const int rc = mt0_fw_load(d, blob, n, force, uploaded);
+	const int rc = mt0_fw_load(d, blob, n, uploaded);
 	free(blob);
 	return rc;
 }

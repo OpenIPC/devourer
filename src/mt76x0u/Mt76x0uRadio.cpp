@@ -19,9 +19,13 @@ namespace {
  * vendored nor assumed at a fixed path). A directory qualifies if it holds
  * either file, since the library falls back from mt7610e.bin to mt7610u.bin
  * the way the kernel does (some distributions ship only mt7610u.bin).
+ *
+ * Not finding one is not an error here: a warm start (firmware already
+ * running) needs no file, and the library looks for one only when it has to
+ * upload. Empty = none found; *searched lists where it looked.
  */
 std::string resolve_fw_dir(const devourer::DeviceConfig &cfg,
-                           const Logger_t &logger) {
+                           const Logger_t &logger, std::string *searched) {
   std::vector<std::string> tried;
   if (cfg.mt76x0u.firmware_dir)
     tried.emplace_back(*cfg.mt76x0u.firmware_dir);
@@ -37,14 +41,11 @@ std::string resolve_fw_dir(const devourer::DeviceConfig &cfg,
       }
     }
   }
-  std::string all;
   for (const std::string &dir : tried)
-    all += (all.empty() ? "" : ", ") + dir;
-  logger->error("MT7610U firmware (mt7610e.bin or mt7610u.bin) not found in: "
-                "{}. They ship zstd-compressed in linux-firmware; decompress "
-                "one and set DeviceConfig mt76x0u.firmware_dir (demos: "
-                "DEVOURER_MT76X0U_FW_DIR).",
-                all);
+    *searched += (searched->empty() ? "" : ", ") + dir;
+  logger->info("MT7610U firmware file not found in {}; fine if the firmware "
+               "is already running (warm start)",
+               *searched);
   return {};
 }
 
@@ -82,14 +83,22 @@ void Mt76x0uRadio::bring_up(SelectedChannel channel) {
   std::snprintf(rev, sizeof rev, "%08x",
                 static_cast<unsigned>(mt76x0u_asic_version(_dev)));
 
-  const std::string fw_dir = resolve_fw_dir(_cfg, _logger);
-  if (fw_dir.empty())
-    throw std::runtime_error("MT7610U firmware not found");
+  std::string searched;
+  const std::string fw_dir = resolve_fw_dir(_cfg, _logger, &searched);
 
-  /* Power-on, firmware, EFUSE, MAC/BBP/RF init. MAC RX stays off. */
-  if (mt76x0u_bring_up(_dev, fw_dir.c_str(), _cfg.mt76x0u.force_fw_upload ? 1 : 0))
+  /* Power-on, firmware, EFUSE, MAC/BBP/RF init. MAC RX stays off. The
+   * directory goes down even when empty: the library needs a file only when
+   * the firmware is not already running. */
+  if (mt76x0u_bring_up(_dev, fw_dir.empty() ? nullptr : fw_dir.c_str())) {
+    if (fw_dir.empty() && mt76x0u_mcu_running(_dev) == 0)
+      _logger->error("MT7610U firmware (mt7610e.bin or mt7610u.bin) not found "
+                     "in: {}. They ship zstd-compressed in linux-firmware; "
+                     "decompress one and set DeviceConfig "
+                     "mt76x0u.firmware_dir (demos: DEVOURER_MT76X0U_FW_DIR).",
+                     searched);
     throw std::runtime_error(std::string("MT7610U bring-up failed (ASIC ") + rev +
                              "); the log above names the step");
+  }
   mt76x0u_set_tune_twice(_dev, _cfg.mt76x0u.tune_twice ? 1 : 0);
   int has_2g = 0, has_5g = 0;
   mt76x0u_bands(_dev, &has_2g, &has_5g);
@@ -218,38 +227,47 @@ void Mt76x0uRadio::start_rx_loop(Action_ParsedRadioPacket packetProcessor,
   if (g_devourer_should_stop)
     return;
 
-  struct mt76x0u_dev *mac_failed = nullptr;
   {
-    /* Ordering _teardown_mu -> _mu, as in StopRxLoop (Mt7612uRadio). */
-    std::lock_guard<std::mutex> teardown(_teardown_mu);
-    std::lock_guard<std::recursive_mutex> lock(_mu);
-    if (!_dev)
-      throw std::runtime_error("MT7610U RX loop requires initialized hardware");
-    if (_rx_active.load())
-      throw std::runtime_error("MT7610U RX loop is already active");
-    _rx_processor = std::move(packetProcessor);
-    if (clear_stale)
-      _rx_stop = false;
-    else if (_rx_stop.load())
-      return;
-    _rx_q.reset(64);
-    _rx_frames.store(0, std::memory_order_relaxed);
+    /* Ordering _teardown_mu -> _mu, as in StopRxLoop. _teardown_mu is held
+     * through the failure path below as well: until _rx_active is set, a
+     * concurrent Stop() skips StopRxLoop's ring teardown, so without it Stop()
+     * could take and close _dev while the ring stop here still uses it. */
+    std::unique_lock<std::mutex> teardown(_teardown_mu);
+    bool mac_failed = false;
+    {
+      std::lock_guard<std::recursive_mutex> lock(_mu);
+      if (!_dev)
+        throw std::runtime_error("MT7610U RX loop requires initialized hardware");
+      if (_rx_active.load())
+        throw std::runtime_error("MT7610U RX loop is already active");
+      _rx_processor = std::move(packetProcessor);
+      if (clear_stale)
+        _rx_stop = false;
+      else if (_rx_stop.load())
+        return;
+      _rx_q.reset(64);
+      _rx_frames.store(0, std::memory_order_relaxed);
 
-    /* Rule 1: ring first, receiver second. */
-    if (mt76x0u_rx_start(_dev, &Mt76x0uRadio::rx_trampoline, this) != 0)
-      throw std::runtime_error("MT7610U RX ring failed to start");
-    if (mt76x0u_start(_dev, _cfg.mt76x0u.monitor_control ? 1 : 0) != 0) {
-      mt76x0u_rx_quiesce(_dev);
-      mac_failed = _dev;
-    } else {
-      _rx_active.store(true, std::memory_order_release);
+      /* Rule 1: ring first, receiver second. */
+      if (mt76x0u_rx_start(_dev, &Mt76x0uRadio::rx_trampoline, this) != 0)
+        throw std::runtime_error("MT7610U RX ring failed to start");
+      if (mt76x0u_start(_dev, _cfg.mt76x0u.monitor_control ? 1 : 0) != 0) {
+        mt76x0u_rx_quiesce(_dev);
+        mac_failed = true;
+      } else {
+        _rx_active.store(true, std::memory_order_release);
+      }
     }
-  }
-  if (mac_failed) {
-    /* Rule 4: the ring teardown joins the event thread - not under _mu. */
-    mt76x0u_rx_stop(mac_failed);
-    _rx_processor = nullptr;
-    throw std::runtime_error("MT7610U MAC start failed");
+    if (mac_failed) {
+      /* Rule 4: the ring teardown joins the event thread - not under _mu,
+       * but under _teardown_mu, which keeps Stop() from closing _dev. */
+      mt76x0u_rx_stop(_dev);
+      {
+        std::lock_guard<std::recursive_mutex> lock(_mu);
+        _rx_processor = nullptr;
+      }
+      throw std::runtime_error("MT7610U MAC start failed");
+    }
   }
   _logger->info("MT7610U RX on channel {}", _channel.Channel);
 
@@ -355,8 +373,12 @@ SelectedChannel Mt76x0uRadio::GetSelectedChannel() {
   return _channel;
 }
 
-void Mt76x0uRadio::SetCcaMode(bool /*disabled*/) {
-  /* CCA gates transmission; this backend does not transmit. */
+void Mt76x0uRadio::SetCcaMode(bool disabled) {
+  /* CCA gates transmission and this backend does not transmit, so there is
+   * nothing to apply - but the request is refused loudly, not dropped. */
+  _logger->warn("MT7610U SetCcaMode({}) not applied: the backend is "
+                "receive-only and has no transmit path for CCA to gate",
+                disabled ? "disabled" : "enabled");
 }
 
 void Mt76x0uRadio::Stop() {
@@ -366,7 +388,15 @@ void Mt76x0uRadio::Stop() {
   }
   stop_tick(); /* joins; must not run with _mu held */
 
-  /* Take the device out under the locks, close it outside (rule 4). */
+  /* Take the device out under the locks, close it outside (rule 4).
+   *
+   * Deliberately NOT powered off, unlike the kernel (mt76x0u_cleanup ->
+   * mt76x0_chip_onoff(false, false)) and unlike the other backends'
+   * tuning.teardown_power_down: mt76x0u_stop() stops the MAC, and the chip
+   * stays powered with its firmware running, so the next bring-up is a warm
+   * start (no upload, no firmware file, ~0.5 s to the first frame instead of
+   * ~1.2 s; docs/mt76x0u.md). mt76x0u_bring_up() power-cycles the chip itself
+   * before it checks for running firmware, as mt76x0u_probe does. */
   struct mt76x0u_dev *dev = nullptr;
   {
     std::lock_guard<std::mutex> teardown(_teardown_mu);

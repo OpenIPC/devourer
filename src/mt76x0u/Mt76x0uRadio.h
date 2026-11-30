@@ -41,8 +41,6 @@
  *
  * The calibration tick follows the kernel's cal_work timing: 1 s after a tune,
  * then every 4 s (MT_CALIBRATE_INTERVAL, 4 * MT_CALIBRATE_INTERVAL).
- *
- * NOTHING here has run on an MT7610U yet.
  */
 class Mt76x0uRadio : public IRadio {
 public:

@@ -273,7 +273,7 @@ static int init_hardware(struct mt76x0u_dev *d)
 	return mt0_phy_init(d);
 }
 
-int mt0_bring_up(struct mt76x0u_dev *d, const char *fw_dir, int force_fw)
+int mt0_bring_up(struct mt76x0u_dev *d, const char *fw_dir)
 {
 	int uploaded = 0;
 
@@ -294,7 +294,7 @@ int mt0_bring_up(struct mt76x0u_dev *d, const char *fw_dir, int force_fw)
 		ERR("MAC did not come up after chip on");
 		return -1;
 	}
-	if (mt76x0u_load_firmware(d, fw_dir, force_fw, &uploaded))
+	if (mt76x0u_load_firmware(d, fw_dir, &uploaded))
 		return -1;
 	if (!uploaded)
 		warm_dma_reset(d);
@@ -314,9 +314,9 @@ int mt0_bring_up(struct mt76x0u_dev *d, const char *fw_dir, int force_fw)
 	return 0;
 }
 
-int mt76x0u_bring_up(struct mt76x0u_dev *d, const char *fw_dir, int force_fw)
+int mt76x0u_bring_up(struct mt76x0u_dev *d, const char *fw_dir)
 {
-	return d ? mt0_bring_up(d, fw_dir, force_fw) : -1;
+	return d ? mt0_bring_up(d, fw_dir) : -1;
 }
 
 int mt76x0u_bands(const struct mt76x0u_dev *d, int *has_2ghz, int *has_5ghz)

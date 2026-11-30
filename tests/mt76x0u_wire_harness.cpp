@@ -102,16 +102,14 @@ void marker(const char *label) {
 
 int main(int argc, char **argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: %s FW_DIR [force] [CH[+|-] ...]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s FW_DIR [twice] [CH[+|-] ...]\n", argv[0]);
     return 2;
   }
   const char *fw_dir = argv[1];
-  int arg = 2, force = 0, once = 0;
+  int arg = 2, twice = 0;
   for (; arg < argc; arg++) {
-    if (!std::strcmp(argv[arg], "force"))
-      force = 1;
-    else if (!std::strcmp(argv[arg], "once"))
-      once = 1;
+    if (!std::strcmp(argv[arg], "twice"))
+      twice = 1;
     else
       break;
   }
@@ -124,9 +122,10 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "harness: open failed: %s\n", err ? err : "?");
     return 1;
   }
-  mt76x0u_set_tune_twice(d, once ? 0 : 1);
+  if (twice)
+    mt76x0u_set_tune_twice(d, 1);
   marker("bring-up");
-  if (mt76x0u_bring_up(d, fw_dir, force)) {
+  if (mt76x0u_bring_up(d, fw_dir)) {
     std::fprintf(stderr, "harness: bring-up failed\n");
     mt76x0u_close(d);
     return 1;

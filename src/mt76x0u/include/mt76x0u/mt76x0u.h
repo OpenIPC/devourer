@@ -65,21 +65,21 @@ int mt76x0u_no_2ghz(const struct mt76x0u_dev *dev);
  * Firmware (mt76x0u_load_firmware in mt76/mt76x0/usb_mcu.c).
  *
  * If MT_MCU_COM_REG0 already reads 1, the running firmware is kept and
- * nothing is uploaded - the kernel's warm path; *uploaded is then 0. `force`
- * no longer re-uploads onto running firmware: that is refused with a warning,
- * because on the bench it jammed the chip's RX DMA (src/mt76x0u/fw.cpp).
- * Otherwise `fw_dir`/mt7610e.bin is loaded, falling back to
+ * nothing is uploaded or even looked for - the kernel's warm path; *uploaded
+ * is then 0. Otherwise `fw_dir`/mt7610e.bin is loaded, falling back to
  * `fw_dir`/mt7610u.bin as the kernel does, and *uploaded is 1. `fw_dir` NULL
- * means "./firmware".
+ * means "./firmware". There is no forced re-upload onto running firmware: the
+ * kernel never does one, and on the bench it jammed this chip's RX DMA
+ * (docs/mt76x0u.md).
  *
- * Precondition, not checked here: the chip is powered and its MAC answers.
- * That is the caller's power-on sequence (bring-up, a later phase), which the
- * kernel runs before this in mt76x0u_init_hardware.
+ * Precondition, not checked here: the chip is powered and its MAC answers -
+ * mt76x0u_bring_up()'s power-on sequence, which the kernel runs before this
+ * in mt76x0u_init_hardware.
  *
  * 0 on success (the MCU then answers commands), -1 on failure.
  */
 int mt76x0u_load_firmware(struct mt76x0u_dev *dev, const char *fw_dir,
-                          int force, int *uploaded);
+                          int *uploaded);
 /* MT_MCU_COM_REG0 == 1. 1 / 0, or -1 when the register cannot be read. */
 int mt76x0u_firmware_running(struct mt76x0u_dev *dev);
 /* Whether this library considers the MCU up (loaded or adopted). */
@@ -90,11 +90,13 @@ int mt76x0u_mcu_running(const struct mt76x0u_dev *dev);
  * step of our own: on a warm start (firmware kept), right after the firmware
  * step, drain EP 0x84 if RX_BUSY and pulse the DMA/PBF reset, which clears a
  * jammed receive DMA (bench-found; see init.cpp). Order: chip off, chip on with
- * reset, firmware (mt76x0u_load_firmware, with `force_fw`), the warm reset,
+ * reset, firmware (mt76x0u_load_firmware), the warm reset,
  * USB DMA, MAC/BBP tables, key and WCID clear, EFUSE, PHY init. MAC RX stays
- * off. 0 on success, -1 on failure (the log says which step).
+ * off. A warm start needs no firmware file, so `fw_dir` is read only when the
+ * firmware has to be uploaded. 0 on success, -1 on failure (the log says
+ * which step).
  */
-int mt76x0u_bring_up(struct mt76x0u_dev *dev, const char *fw_dir, int force_fw);
+int mt76x0u_bring_up(struct mt76x0u_dev *dev, const char *fw_dir);
 
 /* After bring-up: the 512-byte EFUSE image (returns 512, or -1), the MAC
  * address (NULL before), and the bands the EFUSE, the USB-id quirk and the
@@ -109,9 +111,10 @@ int mt76x0u_bands(const struct mt76x0u_dev *dev, int *has_2ghz, int *has_5ghz);
  * 80 MHz is not offered. Runs the channel calibration. 0 on success.
  */
 int mt76x0u_set_channel(struct mt76x0u_dev *dev, uint8_t primary, int ht40);
-/* By default mt76x0u_set_channel() runs the channel set twice, as the kernel
- * does on the wire (and as wifit3 found the hardware needs - see chan.cpp).
- * 0 here makes it a single pass, e.g. for a transfer-log comparison. */
+/* mt76x0u_set_channel() runs the channel set once, as the kernel's
+ * mt76x0_set_channel does per call. 1 here runs it twice, which is what a
+ * capture of the kernel under mac80211 shows on the wire (two .config calls
+ * per channel change) and what wifit3 recommends; see chan.cpp. */
 void mt76x0u_set_tune_twice(struct mt76x0u_dev *dev, int twice);
 /*
  * One pass of the kernel's periodic calibration (RX gain tracking, then the

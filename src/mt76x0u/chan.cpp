@@ -628,14 +628,15 @@ void mt0_set_monitor_filter(struct mt76x0u_dev *d, int accept_control)
 /* --- public ---------------------------------------------------------------- */
 
 /*
- * Twice, by default. wifit3 captured the kernel on the wire and found
- * mac80211 runs mt76x0_phy_set_channel twice per `iw set channel` (once from
- * .config(CONF_CHANGE_CHANNEL), once from the chandef update): 2x BW_SETTING,
- * 2x the RF writes, 6x calibration commands in every window. On hardware a
- * single pass "leaves the chip's MCU mid-state and the next channel switch's
- * first command wedges". The transfer-log comparison (src/mt76x0u/README.md) shows the
- * first pass here matching wifit3's write for write; the second is what the
- * kernel sends. mt76x0u_set_tune_twice(dev, 0) restores a single pass.
+ * Once, as the kernel's mt76x0_set_channel programs the channel once per
+ * .config(CHANNEL) call; mt76x0_phy_init and mt76x0u_start never call it.
+ *
+ * mt76x0u_set_tune_twice(dev, 1) runs it a second time. A capture of the
+ * kernel under mac80211 shows two passes per channel change on the wire (two
+ * .config calls), and wifit3 reports that a single pass "leaves the chip's MCU
+ * mid-state and the next channel switch's first command wedges". That wedge
+ * was not reproduced here (docs/mt76x0u.md, "Channel set"), and the second
+ * pass doubles the tune time.
  */
 int mt76x0u_set_channel(struct mt76x0u_dev *d, uint8_t primary, int ht40)
 {
@@ -643,13 +644,13 @@ int mt76x0u_set_channel(struct mt76x0u_dev *d, uint8_t primary, int ht40)
 		return -1;
 	if (mt0_set_channel(d, primary, ht40))
 		return -1;
-	return d->tune_once ? 0 : mt0_set_channel(d, primary, ht40);
+	return d->tune_twice ? mt0_set_channel(d, primary, ht40) : 0;
 }
 
 void mt76x0u_set_tune_twice(struct mt76x0u_dev *d, int twice)
 {
 	if (d)
-		d->tune_once = !twice;
+		d->tune_twice = twice ? 1 : 0;
 }
 
 int mt76x0u_cal_tick(struct mt76x0u_dev *d)

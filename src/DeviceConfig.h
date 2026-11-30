@@ -731,20 +731,17 @@ struct DeviceConfig {
      * update and temperature-triggered recalibration). Measurement control
      * only, as mt7612u.phy_tick is. Default on. */
     bool cal_tick = true;
-    /* env: DEVOURER_MT76X0U_FORCE_FW — was: 1 re-uploads the firmware even
-     * when it is already running (wifit3's warm path). Now REFUSED with a
-     * warning: on the bench it jammed the chip's RX DMA (src/mt76x0u/fw.cpp).
-     * Kept so existing configs still parse; the running firmware is kept. */
-    bool force_fw_upload = false;
     /* env: DEVOURER_MT76X0U_MONITOR_CONTROL — 0 drops control frames (ACK,
      * CTS, block-ack, PS-Poll) at the MAC. Default keeps them, which is what
      * a mac80211 monitor interface created without flags gets (control +
      * otherbss) - the usual `iw ... add mon0 type monitor` setup. */
     bool monitor_control = true;
-    /* env: DEVOURER_MT76X0U_TUNE_TWICE — 0 runs each channel set once. The
-     * default runs it twice, matching the kernel on the wire; wifit3 found a
-     * single pass wedges the next tune on hardware (src/mt76x0u/chan.cpp). */
-    bool tune_twice = true;
+    /* env: DEVOURER_MT76X0U_TUNE_TWICE — 1 runs each channel set twice (what
+     * mac80211 drives on the wire, and wifit3's advice) instead of once (what
+     * mt76x0_set_channel does per call). Default once: 51 ms vs 105 ms, and
+     * the wedge a single pass was said to cause was not reproduced in 2,150
+     * single-pass tunes (docs/mt76x0u.md). */
+    bool tune_twice = false;
   } mt76x0u;
 };
 

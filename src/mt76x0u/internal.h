@@ -71,7 +71,7 @@ struct mt76x0u_dev : mt76usb_dev {
 	 * load gives a consistent pair (the MT7612U's rx_corr lesson). */
 	std::atomic<uint32_t> rx_corr{0};
 	int      mac_started;     /* MAC RX on (mt0_mac_start) */
-	int      tune_once;       /* mt76x0u_set_tune_twice(d, 0); see chan.cpp */
+	int      tune_twice;      /* mt76x0u_set_tune_twice(d, 1); see chan.cpp */
 	uint8_t  agc_gain_init[2], agc_gain_cur[2];
 	uint8_t  agc_gain_adjust;
 	int      low_gain;        /* -1 until the first tick, as the kernel */
@@ -198,7 +198,7 @@ int      mt0_phy_init(struct mt76x0u_dev *d);
 /* --- init.cpp --- */
 void     mt0_chip_onoff(struct mt76x0u_dev *d, int enable, int reset);
 /* Power-on through PHY init; see the order in init.cpp. 0 on success. */
-int      mt0_bring_up(struct mt76x0u_dev *d, const char *fw_dir, int force_fw);
+int      mt0_bring_up(struct mt76x0u_dev *d, const char *fw_dir);
 
 /* --- chan.cpp --- */
 /* Pure: the shape for primary channel `primary` at 20 MHz (ht40 == 0) or
@@ -248,12 +248,12 @@ int mt0_fw_running(struct mt76x0u_dev *d);
  * riding out EP0 reads that fail while the firmware boots. 0 = running. */
 int mt0_fw_wait_running(struct mt76x0u_dev *d, int timeout_us);
 /* mt76x0u_load_firmware() with the blob already in memory: enable USB bulk
- * DMA, return early if the firmware is running (unless `force`), otherwise
- * FCE set-up, ILM + DLM upload, IVB, wait for start. Sets mcu_running on
- * success. *uploaded (may be NULL) tells the two successes apart. 0 on
- * success. See the warm-start note in fw.cpp for why `force` exists. */
+ * DMA, return early if the firmware is running (blob unused, may be NULL),
+ * otherwise FCE set-up, ILM + DLM upload, IVB, wait for start. Sets
+ * mcu_running on success. *uploaded (may be NULL) tells the two successes
+ * apart. 0 on success. */
 int mt0_fw_load(struct mt76x0u_dev *d, const uint8_t *blob, size_t n,
-                int force, int *uploaded);
+                int *uploaded);
 
 /* --- rx.cpp --- */
 #define MT_RX_PARSE_INVALID MT76USB_RX_INVALID  /* the rate word's PHY field is invalid */

@@ -10,9 +10,10 @@ namespace mt76x0u {
  *
  * The complete mt76x0_device_table, transcribed from the pinned reference tree
  * reference/mt76 @ be5ce79, mt76x0/usb.c:14-44, and held to it by
- * tests/mt76x0u_usb_ids_vs_mt76.py. No entry is hardware-verified yet; the
- * development target is 0e8d:7610 (sold as the Panda PAU08 and the Sabrent
- * NTWLAC). The backend's own identify step (MT_ASIC_VERSION >> 16 in
+ * tests/mt76x0u_usb_ids_vs_mt76.py. One entry is hardware-verified:
+ * 0e8d:7610 (sold as the Panda PAU08 and the Sabrent NTWLAC), two units,
+ * docs/mt76x0u.md. Every other entry is routed by the table only, untested
+ * on hardware. The backend's own identify step (MT_ASIC_VERSION >> 16 in
  * {0x7610, 0x7630, 0x7650}, mt76x02.h is_mt76x0) stays authoritative once the
  * handle is open: an entry here only decides which backend gets to look.
  *

@@ -784,6 +784,18 @@ if(DEVOURER_MT7612U AND UNIX)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7612u)
 endif()
 
+# mt76x0u_recover — the MT76x0U reset probe (tools/mt76x0u_recover.cpp): one
+# step per argument against the C library and its internal header. Built here
+# so CI compiles it against internal.h rather than letting it rot as a
+# hand-built tool.
+if(DEVOURER_MT76X0U)
+    add_executable(mt76x0u_recover tools/mt76x0u_recover.cpp)
+    target_link_libraries(mt76x0u_recover PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(mt76x0u_recover PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/mt76x0u
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/mt76x0u/include)
+endif()
+
 # reglat — register round-trip latency microbench (USB ctrl-xfer vs PCIe MMIO).
 # Times RtlAdapter::rtw_read32; the PCIe path compiles only with DEVOURER_PCIE
 # (inherited via the devourer PUBLIC DEVOURER_HAVE_PCIE define). See its header.

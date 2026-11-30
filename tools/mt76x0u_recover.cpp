@@ -2,9 +2,16 @@
  * mt76x0u_recover - step-by-step reset probe for an MT7610U whose firmware
  * reports running (MT_MCU_COM_REG0 == 1) but does not answer MCU commands.
  *
- * Each argument is one step, run in order; the chip state is printed after
- * every step. Nothing runs implicitly, so a session can stop at the first step
- * that changes something.
+ *   mt76x0u_recover [--dev BUS-PORT] STEP [STEP...]
+ *
+ * The adapter is any id in the MT76x0U table (Mt76x0uUsbIds.h). With more
+ * than one attached, --dev picks one by USB topology - the bus and dotted
+ * port path as lsusb -t and sysfs spell it, e.g. 3-1.4 - and without it the
+ * tool refuses rather than reset whichever adapter libusb lists first.
+ *
+ * Each STEP is run in order; the chip state is printed after every step.
+ * Nothing runs implicitly, so a session can stop at the first step that
+ * changes something.
  *
  *   state              print the registers below (also printed after each step)
  *   ping               Q_SELECT through the MCU with a response wait
@@ -19,8 +26,9 @@
  *   chipreset          mt76x0_chip_onoff(true, true): the WLAN reset pulse,
  *                      which only fires when WLAN_EN is already set
  *   clearcom0          MT_MCU_COM_REG0 = 0
- *   upload DIR         mt76x0u_load_firmware(force) from DIR
- *   bringup DIR        mt76x0u_bring_up(DIR, no force)
+ *   upload DIR         mt76x0u_load_firmware from DIR (keeps running
+ *                      firmware; clearcom0 first to force an upload)
+ *   bringup DIR        mt76x0u_bring_up(DIR)
  *   macstop            mt76x0u_stop (MAC TX/RX off), as Mt76x0uRadio::Stop()
  *   mculog FILE        log every MCU command sent (cmd, seq, payload)
  *   drain              read EP 0x84 until empty (clears USB_DMA_CFG RX_BUSY
@@ -31,11 +39,8 @@
  *                      (exits if the device re-enumerated)
  *   sleep MS
  *
- * Build (no CMake target; standalone against the backend sources):
- *   g++ -std=c++20 -O1 -Isrc/mt76x0u -Isrc/mt76x0u/include \
- *       $(pkg-config --cflags libusb-1.0) tools/mt76x0u_recover.cpp \
- *       src/mt76x0u/{usb,async,mcu,fw,eeprom,init,phy,chan,mac,rx}.cpp \
- *       $(pkg-config --libs libusb-1.0) -lpthread -o mt76x0u_recover
+ * Built by CMake with DEVOURER_MT76X0U=ON (target mt76x0u_recover), against
+ * the backend's internal header, so CI compiles it.
  */
 #include <libusb.h>
 
@@ -45,6 +50,9 @@
 #include <cstring>
 #include <string>
 
+#include <vector>
+
+#include "Mt76x0uUsbIds.h"
 #include "internal.h"
 #include "regs.h"
 #include "mt76x0u/mt76x0u.h"
@@ -159,11 +167,63 @@ int ping(mt76x0u_dev *d) {
   return rc;
 }
 
+/* "<bus>-<port.port...>", as lsusb -t and sysfs spell a device's place. */
+std::string topology(libusb_device *dev) {
+  uint8_t ports[8];
+  const int np = libusb_get_port_numbers(dev, ports, sizeof ports);
+  std::string s = std::to_string(libusb_get_bus_number(dev));
+  for (int i = 0; i < np; ++i)
+    s += (i ? "." : "-") + std::to_string(ports[i]);
+  return s;
+}
+
+/* Open the one MT76x0U adapter `sel` names (or the only one attached). */
+libusb_device_handle *open_selected(libusb_context *ctx, const char *sel) {
+  libusb_device **list = nullptr;
+  const auto n = libusb_get_device_list(ctx, &list);
+  if (n < 0) {
+    std::fprintf(stderr, "libusb_get_device_list failed\n");
+    return nullptr;
+  }
+  std::vector<libusb_device *> found;
+  for (decltype(n + 0) i = 0; i < n; ++i) {
+    libusb_device_descriptor desc{};
+    if (libusb_get_device_descriptor(list[i], &desc) ||
+        !mt76x0u::is_usb_id(desc.idVendor, desc.idProduct))
+      continue;
+    const std::string where = topology(list[i]);
+    std::printf("MT76x0U %04x:%04x at %s\n", desc.idVendor, desc.idProduct,
+                where.c_str());
+    if (!sel || where == sel)
+      found.push_back(list[i]);
+  }
+  libusb_device_handle *h = nullptr;
+  if (found.empty())
+    std::fprintf(stderr, sel ? "no MT76x0U adapter at %s\n"
+                             : "no MT76x0U adapter attached%s\n",
+                 sel ? sel : "");
+  else if (found.size() > 1)
+    std::fprintf(stderr, "%zu MT76x0U adapters attached: pass --dev BUS-PORT "
+                 "to choose (this tool resets and powers the chip)\n",
+                 found.size());
+  else if (int r = libusb_open(found[0], &h))
+    std::fprintf(stderr, "open: %s\n", libusb_error_name(r));
+  libusb_free_device_list(list, 1);
+  return h;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc < 2) {
-    std::fprintf(stderr, "usage: %s STEP [STEP...] (see source header)\n", argv[0]);
+  const char *sel = nullptr;
+  int first = 1;
+  if (argc > 2 && !std::strcmp(argv[1], "--dev")) {
+    sel = argv[2];
+    first = 3;
+  }
+  if (argc <= first) {
+    std::fprintf(stderr, "usage: %s [--dev BUS-PORT] STEP [STEP...] (see "
+                 "source header)\n", argv[0]);
     return 2;
   }
   mt76x0u_set_log_sink(sink, nullptr);
@@ -173,9 +233,9 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "libusb_init failed\n");
     return 1;
   }
-  libusb_device_handle *h = libusb_open_device_with_vid_pid(ctx, MT76X0U_VID, MT76X0U_PID);
+  libusb_device_handle *h = open_selected(ctx, sel);
   if (!h) {
-    std::fprintf(stderr, "0e8d:7610 not found or not openable\n");
+    libusb_exit(ctx);
     return 1;
   }
   libusb_set_auto_detach_kernel_driver(h, 1);
@@ -194,7 +254,7 @@ int main(int argc, char **argv) {
   state(d);
 
   int rc = 0;
-  for (int i = 1; i < argc; ++i) {
+  for (int i = first; i < argc; ++i) {
     const std::string s = argv[i];
     std::printf("== %s\n", s.c_str());
     mt0_io_clear(d);
@@ -230,8 +290,8 @@ int main(int argc, char **argv) {
     } else if ((s == "upload" || s == "bringup") && i + 1 < argc) {
       const char *dir = argv[++i];
       int up = 0;
-      rc = s == "upload" ? mt76x0u_load_firmware(d, dir, 1, &up)
-                         : mt76x0u_bring_up(d, dir, 0);
+      rc = s == "upload" ? mt76x0u_load_firmware(d, dir, &up)
+                         : mt76x0u_bring_up(d, dir);
       std::printf("  %s: rc=%d%s\n", s.c_str(), rc,
                   s == "upload" ? (up ? " (uploaded)" : " (not uploaded)") : "");
     } else if (s == "fcefix") {

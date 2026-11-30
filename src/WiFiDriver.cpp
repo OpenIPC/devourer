@@ -216,31 +216,41 @@ WiFiDriver::CreateRadio(libusb_device_handle *dev_handle,
    * MediaTek tables - the kernel lists it under mt76x0u and mt76x2u and lets
    * probe() pick on MT_ASIC_VERSION - so for that id (and any later shared one)
    * the register is read here and the chip family decides. Every other id
-   * routes on the pair alone (Mt76x0uUsbIdsSelftest pins which is which). */
+   * routes on the pair alone (Mt76x0uUsbIdsSelftest pins which is which).
+   *
+   * The shared id went straight to Mt7612uRadio before the MT76x0U backend
+   * existed, so nothing here may take it away from that path: without the
+   * MT76x0U backend there is no probe at all, and a failed read falls through
+   * to the MT7612U gate (whose backend identifies the chip itself, with its
+   * own retries) instead of refusing. */
   bool route_mt76x0u = mt76x0u::is_exclusive_usb_id(vid, pid);
+#if defined(DEVOURER_HAVE_MT76X0U)
   if (!route_mt76x0u && mt76x0u::is_usb_id(vid, pid)) {
     const std::optional<uint32_t> rev =
-        devourer::mediatek::read_asic_version(dev_handle);
+        devourer::mediatek::read_asic_version(ctx, dev_handle);
+    const auto fam = rev ? devourer::mediatek::family_of(*rev)
+                         : devourer::mediatek::Family::Unknown;
     if (!rev) {
-      _logger->error("MediaTek {:04x}:{:04x}: MT_ASIC_VERSION read failed; "
-                     "cannot tell MT76x0U from MT7612U - refusing",
-                     vid, pid);
-      return nullptr;
+      _logger->warn("MediaTek {:04x}:{:04x}: MT_ASIC_VERSION read failed; "
+                    "trying the MT7612U backend, which identifies the chip "
+                    "itself",
+                    vid, pid);
+    } else {
+      _logger->info("MediaTek {:04x}:{:04x} is listed for two families; "
+                    "MT_ASIC_VERSION 0x{:08x} says {}",
+                    vid, pid, *rev, devourer::mediatek::family_name(fam));
     }
-    const auto fam = devourer::mediatek::family_of(*rev);
-    _logger->info("MediaTek {:04x}:{:04x} is listed for two families; "
-                  "MT_ASIC_VERSION 0x{:08x} says {}",
-                  vid, pid, *rev, devourer::mediatek::family_name(fam));
     if (fam == devourer::mediatek::Family::Mt76x0) {
       route_mt76x0u = true;
-    } else if (fam != devourer::mediatek::Family::Mt76x2) {
+    } else if (rev && fam != devourer::mediatek::Family::Mt76x2) {
       _logger->error("MediaTek {:04x}:{:04x}: MT_ASIC_VERSION 0x{:08x} is "
                      "neither mt76x0 nor mt76x2 - refusing",
                      vid, pid, *rev);
       return nullptr;
     }
-    /* Mt76x2: fall through to the MT7612U gate below. */
+    /* Mt76x2, or unreadable: fall through to the MT7612U gate below. */
   }
+#endif
   if (route_mt76x0u) {
 #if defined(DEVOURER_HAVE_MT76X0U)
     _logger->info("Creating Mt76x0uRadio ({:04x}:{:04x})", vid, pid);

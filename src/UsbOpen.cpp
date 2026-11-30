@@ -2,6 +2,7 @@
 
 #include "UsbDeviceLock.h"
 #include "kestrel/KestrelUsbIds.h"
+#include "MediatekProbe.h"         /* header-only */
 #include "mt76x0u/Mt76x0uUsbIds.h" /* header-only: compiled in every build */
 
 #if defined(__ANDROID__) || defined(_MSC_VER) || defined(__APPLE__)
@@ -75,7 +76,8 @@ int find_wifi_interface(libusb_device_handle *handle) {
 int claim_interface_then_reset(libusb_device_handle *handle, int iface,
                                const Logger_t &logger, bool do_reset,
                                std::shared_ptr<UsbDeviceLock> &out_lock,
-                               const std::string &lock_dir) {
+                               const std::string &lock_dir,
+                               libusb_context *ctx) {
   if (handle == nullptr)
     return LIBUSB_ERROR_NO_DEVICE;
   libusb_device *dev = libusb_get_device(handle);
@@ -148,18 +150,32 @@ int claim_interface_then_reset(libusb_device_handle *handle, int iface,
    * MCU, two slots) to slot 0 while the running firmware's read index stays
    * where the last session left it; on every other open the first MCU
    * command, Q_SELECT, lands in the slot the MCU skips, and bring-up then
-   * times out. Bench, 2026-11-19: with the reset, warm bring-ups alternate
-   * fail/ok in lockstep with MT_TX_CPU_FROM_FCE_CPU_DESC_IDX (0x09a8);
-   * without it, every one succeeds. The kernel does not reset at probe. The
-   * ids shared with MT7612U keep the reset (that driver was bench-validated
-   * with it); their first bring-up may need the caller's retry. */
+   * times out. Measured on an MT7610U: with the reset, warm bring-ups
+   * alternate fail/ok in lockstep with MT_TX_CPU_FROM_FCE_CPU_DESC_IDX
+   * (0x09a8); without it, every one succeeds. The kernel does not reset at
+   * probe.
+   *
+   * An id the MT7612U table lists too (7392:b711) is decided by the chip
+   * behind it, read here the way WiFiDriver routes it: an mt76x0 skips the
+   * reset like the exclusive ids, an MT7612U keeps it (that backend was
+   * validated with it), and so does an id whose chip cannot be read. */
   if (do_reset) {
     libusb_device_descriptor dd{};
     if (libusb_get_device_descriptor(dev, &dd) == 0 &&
-        mt76x0u::is_exclusive_usb_id(dd.idVendor, dd.idProduct)) {
-      logger->info("MT76x0U adapter: skipping USB reset (it desyncs the "
-                   "running firmware's command ring)");
-      do_reset = false;
+        mt76x0u::is_usb_id(dd.idVendor, dd.idProduct)) {
+      bool skip = mt76x0u::is_exclusive_usb_id(dd.idVendor, dd.idProduct);
+#if defined(DEVOURER_HAVE_MT76X0U)
+      if (!skip && ctx) {
+        const std::optional<uint32_t> rev =
+            mediatek::read_asic_version(ctx, handle);
+        skip = rev && mediatek::family_of(*rev) == mediatek::Family::Mt76x0;
+      }
+#endif
+      if (skip) {
+        logger->info("MT76x0U adapter: skipping USB reset (it desyncs the "
+                     "running firmware's command ring)");
+        do_reset = false;
+      }
     }
   }
 
@@ -205,7 +221,7 @@ int claim_interface_reset_reopen(libusb_context *ctx,
   libusb_get_device_descriptor(dev, &dd);
 
   int rc = claim_interface_then_reset(handle, find_wifi_interface(handle),
-                                      logger, do_reset, out_lock, lock_dir);
+                                      logger, do_reset, out_lock, lock_dir, ctx);
   /* Recovery is only meaningful when we could have reset: with do_reset=false
    * a NOT_FOUND is a claim failure (interface absent), not a re-enumeration —
    * closing the handle and polling for a comeback would just burn the timeout

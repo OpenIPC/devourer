@@ -18,12 +18,20 @@
  * block, so it answers before power-on and before firmware, which is when
  * mt76x2u_probe() and mt76x0u_probe() read it too.
  *
- * Synchronous libusb_control_transfer is safe here and only here: it runs in
- * WiFiDriver::CreateRadio, before a backend has started an event thread on the
- * context (see the sync-transfer note in mt7612u/usb.cpp for why the backends
- * themselves do not use it). */
+ * The read does NOT use libusb_control_transfer. libusb's synchronous wrapper
+ * reads the transfer's completion flag with no synchronisation against the
+ * thread that set it, so it races any event thread already pumping the same
+ * context - and in a process with a second radio running, one is (see the
+ * sync-transfer note in src/mt76usb/usb.cpp). It is submitted through the async
+ * API and waited on with an acquire/release flag instead, pumping the
+ * context's events itself or waiting as an event waiter, as the backends do.
+ * A transfer that does not come back even after a cancel is abandoned to its
+ * callback, which frees it. */
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <new>
 #include <optional>
 
 #include <libusb.h>
@@ -56,26 +64,108 @@ constexpr const char *family_name(Family f) {
 constexpr uint8_t kVendMultiRead = 0x07;
 constexpr uint32_t kRegAsicVersion = 0x0000;
 
-/* nullopt when the transfer fails after `attempts` tries. */
-inline std::optional<uint32_t>
-read_asic_version(libusb_device_handle *h, int attempts = 3,
-                  unsigned timeout_ms = 300) {
-  if (!h)
-    return std::nullopt;
+namespace detail {
+
+enum : int { kPending = 0, kDone = 1, kAbandoned = 2 };
+
+struct CtrlRead {
+  std::atomic<int> state{kPending};
+  libusb_transfer *t = nullptr;
+  unsigned char buf[LIBUSB_CONTROL_SETUP_SIZE + 4] = {};
+};
+
+inline void free_ctrl_read(CtrlRead *x) {
+  libusb_free_transfer(x->t);
+  delete x;
+}
+
+inline void LIBUSB_CALL ctrl_read_done(libusb_transfer *t) {
+  auto *x = static_cast<CtrlRead *>(t->user_data);
+  /* Release: the waiter's acquire orders its read of the buffer after
+   * everything libusb did here. Last party to arrive frees. */
+  if (x->state.exchange(kDone, std::memory_order_acq_rel) == kAbandoned)
+    free_ctrl_read(x);
+}
+
+/* One MULTI_READ of four bytes at `addr`. LIBUSB_ERROR_* or the byte count. */
+inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
+                       uint32_t addr, unsigned timeout_ms, uint32_t *out) {
+  auto *x = new (std::nothrow) CtrlRead;
+  if (!x)
+    return LIBUSB_ERROR_NO_MEM;
+  x->t = libusb_alloc_transfer(0);
+  if (!x->t) {
+    delete x;
+    return LIBUSB_ERROR_NO_MEM;
+  }
   const uint8_t type = static_cast<uint8_t>(LIBUSB_ENDPOINT_IN) |
                        static_cast<uint8_t>(LIBUSB_REQUEST_TYPE_VENDOR) |
                        static_cast<uint8_t>(LIBUSB_RECIPIENT_DEVICE);
+  libusb_fill_control_setup(x->buf, type, kVendMultiRead,
+                            static_cast<uint16_t>(addr >> 16),
+                            static_cast<uint16_t>(addr & 0xffff), 4);
+  libusb_fill_control_transfer(x->t, h, x->buf, ctrl_read_done, x, timeout_ms);
+  int rc = libusb_submit_transfer(x->t);
+  if (rc) {
+    free_ctrl_read(x);
+    return rc;
+  }
+  const auto cancel_at = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(timeout_ms) +
+                         std::chrono::seconds(2);
+  const auto give_up_at = cancel_at + std::chrono::seconds(2);
+  bool cancelled = false;
+  while (x->state.load(std::memory_order_acquire) != kDone) {
+    struct timeval tv = {0, 20000};
+    libusb_handle_events_timeout_completed(ctx, &tv, nullptr);
+    const auto now = std::chrono::steady_clock::now();
+    if (!cancelled && now > cancel_at) {
+      libusb_cancel_transfer(x->t);
+      cancelled = true;
+    } else if (cancelled && now > give_up_at) {
+      if (x->state.exchange(kAbandoned, std::memory_order_acq_rel) == kDone)
+        free_ctrl_read(x);
+      return LIBUSB_ERROR_OTHER;
+    }
+  }
+  switch (x->t->status) {
+  case LIBUSB_TRANSFER_COMPLETED:
+    rc = x->t->actual_length;
+    break;
+  case LIBUSB_TRANSFER_NO_DEVICE:
+    rc = LIBUSB_ERROR_NO_DEVICE;
+    break;
+  case LIBUSB_TRANSFER_TIMED_OUT:
+    rc = LIBUSB_ERROR_TIMEOUT;
+    break;
+  default:
+    rc = LIBUSB_ERROR_IO;
+    break;
+  }
+  if (rc == 4) {
+    const unsigned char *b = libusb_control_transfer_get_data(x->t);
+    *out = static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
+           (static_cast<uint32_t>(b[2]) << 16) |
+           (static_cast<uint32_t>(b[3]) << 24);
+  }
+  free_ctrl_read(x);
+  return rc;
+}
+
+} // namespace detail
+
+/* nullopt when the transfer fails after `attempts` tries. `ctx` is the
+ * context `h` was opened on: its events are pumped for the transfer. */
+inline std::optional<uint32_t>
+read_asic_version(libusb_context *ctx, libusb_device_handle *h,
+                  int attempts = 3, unsigned timeout_ms = 300) {
+  if (!h)
+    return std::nullopt;
   for (int i = 0; i < attempts; ++i) {
-    unsigned char b[4] = {0, 0, 0, 0};
-    const int rc = libusb_control_transfer(
-        h, type, kVendMultiRead,
-        static_cast<uint16_t>(kRegAsicVersion >> 16),
-        static_cast<uint16_t>(kRegAsicVersion & 0xffff), b, sizeof b,
-        timeout_ms);
-    if (rc == static_cast<int>(sizeof b))
-      return static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8) |
-             (static_cast<uint32_t>(b[2]) << 16) |
-             (static_cast<uint32_t>(b[3]) << 24);
+    uint32_t v = 0;
+    const int rc = detail::ctrl_read32(ctx, h, kRegAsicVersion, timeout_ms, &v);
+    if (rc == 4)
+      return v;
     if (rc == LIBUSB_ERROR_NO_DEVICE)
       break;
   }

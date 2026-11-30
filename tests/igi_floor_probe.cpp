@@ -1,6 +1,8 @@
-/* igi_floor_probe — drive IRtlRadio::SetWideTxIgiFloor from the tree.
+/* igi_floor_probe — drive IRtlRadio::SetWideTxIgiFloor and GetTxQueuePages
+ * from the tree.
  *
- * The in-tree caller for the run-time wide-TX IGI floor, and the reproducer
+ * The in-tree caller for the run-time wide-TX IGI floor and the PUB TX queue
+ * reading, and the reproducer
  * for the two tables in docs/experiments/8822c-ht40-tx-stall.md ("Edge per
  * channel, and what the floor costs"). It brings a Jaguar3 radio up on a
  * 40 MHz tune, sends --rate frames of --len bytes with no gap from the main
@@ -8,7 +10,8 @@
  * line per step:
  *
  *   STEP floor=0x22 ret=1 igi=0x22 sent=8370 failed=0 per_s=2790
- *        max_send_ms=3 rx=0 rx_rssi=0
+ *        max_send_ms=3 rx=0 rx_rssi=0 pub_total=1745 pub_min=17
+ *        pub_empty=0/30
  *
  * A floor below the unit's edge shows as a lower per_s, failed sends and a
  * long max_send_ms. `igi` is read at the END of the step through
@@ -17,6 +20,13 @@
  * floor lands at max(floor, DIG window top) at once and DIG walks it the
  * rest of the way one step per tick, so walk upward or dwell long. The setter
  * cannot take IGI below the channel's DIG window (non-DFS 0x1e, DFS 0x20).
+ *
+ * pub_*: GetTxQueuePages sampled every 100 ms from a second thread during
+ * the step — the configured pages, the fewest free seen, and how many samples
+ * read the queue empty (free == total). Under a no-gap flood the sender keeps
+ * the queue full whatever the floor; --gap-us N sleeps N us after each send,
+ * so the offered load sits under the air's ceiling and a stalled queue stands
+ * out from a busy one.
  *
  * --rx-ta MAC counts CRC-ok frames whose addr2 is MAC, and their mean RSSI
  * (max over paths, chip units): point a second card at the DUT sending
@@ -29,8 +39,8 @@
  *        --rx-ta 02:11:22:33:44:55 --floors 0x30,0x38,0x40,0x44,0x48,0x4c
  *
  * --offset: 1 = secondary channel above (157+), 2 = below (144-).
- * Exit 0 = the API checks held (a floor above 0x7f is refused, every step
- * accepted); 1 = a check failed; 3 = no adapter / bring-up; 4 = not a
+ * Exit 0 = the API checks held (a floor above 0x7f is refused, the queue
+ * reading refuses before bring-up and reads after it, every step accepted); 1 = a check failed; 3 = no adapter / bring-up; 4 = not a
  * Realtek radio; 5 = the backend has no setter (the not-ported default).
  */
 #include <algorithm>
@@ -68,7 +78,7 @@ std::atomic<unsigned long> g_rx_rssi_sum{0};
 
 int main(int argc, char **argv) {
   uint16_t vid = 0x0bda, pid = 0xa81a;
-  int channel = 157, offset = 1, dwell_ms = 3000, len = 1400;
+  int channel = 157, offset = 1, dwell_ms = 3000, len = 1400, gap_us = 0;
   std::string rate = "MCS2/40/LDPC", floors_arg = "0x1e,0x20,0x22,0x24,0x35";
   uint8_t rx_ta[6] = {};
   bool rx_on = false;
@@ -87,6 +97,8 @@ int main(int argc, char **argv) {
       dwell_ms = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--rate") && i + 1 < argc)
       rate = argv[++i];
+    else if (!std::strcmp(argv[i], "--gap-us") && i + 1 < argc)
+      gap_us = std::max(0, std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--len") && i + 1 < argc)
       len = std::max(24, std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--rx-ta") && i + 1 < argc)
@@ -143,10 +155,23 @@ int main(int argc, char **argv) {
     return 4;
   }
 
+  int fails = 0;
+  /* Poisoned so a refusal that writes its outputs anyway is visible. */
+  uint16_t pre_free = 0xbeef, pre_total = 0xbeef;
+  if (rtl->GetTxQueuePages(pre_free, pre_total) || pre_free != 0xbeef ||
+      pre_total != 0xbeef) {
+    std::printf("FAIL GetTxQueuePages before bring-up: must refuse and leave "
+                "its outputs alone (free=%u total=%u)\n", pre_free, pre_total);
+    fails++;
+  }
+
   dev->InitWrite(SelectedChannel{.Channel = static_cast<uint8_t>(channel),
                                  .ChannelOffset = static_cast<uint8_t>(offset),
                                  .ChannelWidth = CHANNEL_WIDTH_40});
-  int fails = 0;
+  uint16_t q_free = 0, q_total = 0;
+  const bool have_pub = rtl->GetTxQueuePages(q_free, q_total);
+  if (!have_pub)
+    std::printf("NOTE backend has no GetTxQueuePages: pub_* columns are 0\n");
   if (rtl->SetWideTxIgiFloor(0x80)) {
     std::printf("FAIL a floor above 0x7f is accepted\n");
     fails++;
@@ -192,6 +217,23 @@ int main(int argc, char **argv) {
     const unsigned long rx0 = g_rx, rssi0 = g_rx_rssi_sum;
     const auto t0 = Clock::now();
     const auto t_end = t0 + std::chrono::milliseconds(dwell_ms);
+    /* The sampler thread: never on the send path, never per frame. */
+    unsigned pub_total = 0, pub_min = 0xffff, pub_n = 0, pub_empty = 0;
+    std::thread sampler([&] {
+      while (have_pub && Clock::now() < t_end) {
+        uint16_t fr = 0, tot = 0;
+        try {
+          if (rtl->GetTxQueuePages(fr, tot)) {
+            pub_total = tot;
+            pub_min = std::min<unsigned>(pub_min, fr);
+            pub_n++;
+            pub_empty += fr == tot;
+          }
+        } catch (const std::exception &) {
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
+    });
     while (Clock::now() < t_end) {
       const auto s0 = Clock::now();
       (dev->send_packet(buf.data(), buf.size()) ? sent : failed)++;
@@ -199,16 +241,21 @@ int main(int argc, char **argv) {
           max_us, std::chrono::duration_cast<std::chrono::microseconds>(
                       Clock::now() - s0)
                       .count());
+      if (gap_us)
+        std::this_thread::sleep_for(std::chrono::microseconds(gap_us));
     }
+    sampler.join();
     const double secs =
         std::chrono::duration<double>(Clock::now() - t0).count();
     const RxEnergy e = rtl->GetRxEnergy(false);
     const unsigned long rx = g_rx - rx0;
     std::printf("STEP floor=0x%02x ret=%d igi=0x%02x sent=%lu failed=%lu "
-                "per_s=%.0f max_send_ms=%lld rx=%lu rx_rssi=%lu\n",
+                "per_s=%.0f max_send_ms=%lld rx=%lu rx_rssi=%lu "
+                "pub_total=%u pub_min=%u pub_empty=%u/%u\n",
                 f, ret ? 1 : 0, e.valid_igi ? e.igi : 0, sent, failed,
                 sent / secs, max_us / 1000, rx,
-                rx ? (g_rx_rssi_sum - rssi0) / rx : 0UL);
+                rx ? (g_rx_rssi_sum - rssi0) / rx : 0UL, pub_total,
+                pub_n ? pub_min : 0u, pub_empty, pub_n);
     std::fflush(stdout);
   }
 

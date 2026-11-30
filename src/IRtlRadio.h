@@ -261,8 +261,13 @@ public:
    * read. A stalled TX path shows as free_pages stuck well below total_pages
    * while bulk-OUT sends still return. Callable from any thread at the
    * caller's own cadence (never per frame), including while a sender is
-   * blocked in bulk-OUT (EP0 is separate from the bulk pipe). Returns false
-   * where unsupported (the outputs are untouched).
+   * blocked in bulk-OUT (EP0 is separate from the bulk pipe). Returns false,
+   * with the outputs untouched, where unsupported and before bring-up.
+   *
+   * It discriminates only below the TX ceiling: under a no-gap flood on a
+   * healthy link the sender itself keeps the queue full (one 8812EU read
+   * ~17 free of 1745 for a whole run with no failed send), so "stuck low"
+   * means stalled only when the offered load is under what the air carries.
    *
    * THROWS on a failed USB transfer - catch it. */
   virtual bool GetTxQueuePages(uint16_t& free_pages, uint16_t& total_pages) {

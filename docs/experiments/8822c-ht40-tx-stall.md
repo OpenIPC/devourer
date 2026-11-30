@@ -292,8 +292,12 @@ power at -20 dB.
 Reproduce: `tests/igi_floor_probe.cpp` (`IgiFloorProbe`) floods a 40 MHz
 tune and walks the floor through a list, one line per step with the rate,
 failed sends, longest send and the IGI at the end of the step; `--rx-ta`
-adds the witness-frame count and RSSI for the cost table. It reaches only
-floors at or above the channel's DIG window (0x1e non-DFS, 0x20 DFS).
+adds the witness-frame count and RSSI for the cost table. Each step also
+samples the PUB TX queue (`IRtlRadio::GetTxQueuePages`) at 10 Hz from a
+second thread; with `--gap-us` holding the offered load under the air's
+ceiling, a floor below the edge shows as a queue that is rarely empty even
+while every send returns. It reaches only floors at or above the channel's
+DIG window (0x1e non-DFS, 0x20 DFS).
 
 Open: 80 MHz is only partly working — the second bench's CU -> EU on
 149(+), VHT1SS_MCS3/80 with floor 0x26 ran 470 submitted / 10 failed /

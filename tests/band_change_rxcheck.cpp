@@ -15,6 +15,7 @@
 //   examples/common/env_config.cpp build/libdevourer.a \
 //   $(pkg-config --cflags --libs libusb-1.0) -lpthread -o build/band_change_rxcheck
 // Run: DEVOURER_VID=0x0bda DEVOURER_PID=0xb812 build/band_change_rxcheck <from> <to> [fast]
+//   (8812CU: DEVOURER_PID=0xc812 BAND_CHANGE_SETTLE_S=6)
 //   from/to: 20 MHz channel numbers, e.g. 36 1 (5G bring-up, then ch 1).
 #include <algorithm>
 #include <array>
@@ -92,7 +93,9 @@ int main(int argc, char **argv) {
     dev->Init(cb, SelectedChannel{(uint8_t)from, 0, CHANNEL_WIDTH_20});
     rx_done = true;
   });
-  std::this_thread::sleep_for(std::chrono::seconds(2)); // settle bring-up
+  /* settle bring-up (Jaguar3's is longer: BAND_CHANGE_SETTLE_S=6) */
+  const char *se = std::getenv("BAND_CHANGE_SETTLE_S");
+  std::this_thread::sleep_for(std::chrono::seconds(se ? atoi(se) : 2));
 
   auto second = [] {
     g_ok.store(0);

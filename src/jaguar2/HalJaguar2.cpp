@@ -974,7 +974,7 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
    * opened on 116 and set to 13, 39.5 against 46.0 (-6.5 dB). Writing the new band's switch gave
    * 25.8 and 46.1, and writing the old one back 39.0 and 39.4. Signals moved with the floor (an
    * AP at ch 1, 10 dB IGI: bursts +10.7, floor +12.7), so it is the path, not added noise.
-   * Not covered: the firmware cross-band hop (FastRetune, fastretune_fw=2), unmeasured. */
+   * The firmware cross-band hop (fastretune_fw=2) does the same after its switch (fast_retune). */
   if (_coex_ant_5g >= 0 && _coex_ant_5g != (cch > 14 ? 1 : 0))
     coex_switch_antenna(cch > 14);
 
@@ -1578,6 +1578,15 @@ bool HalJaguar2::fast_retune(uint8_t channel, uint8_t bw,
       _last_838_nib = nib;
       prof.mark("cca");
     }
+    /* The firmware's cross-band switch leaves the coex antenna switch on the old band, as
+     * set_channel_bw did. 8822BU (tests/band_change_rxcheck.cpp, fastretune_fw=2): 36 -> 1 read
+     * 0xcbc[9:8] = 1 and the ch-1 AP's beacons at RSSI 61.8 against 75.3 after a ch-1 bring-up;
+     * with this write 75.1-75.3. 1 -> 36: beacon RSSI -2.5/-5 dB (A/B) and SNR ~-10 dB under a
+     * ch-36 bring-up's; with it RSSI at the bring-up's, SNR and EVM still short of it (the IQK
+     * is the other band's, as on the sw path: src/jaguar2/CLAUDE.md). The 8821C's fw hop is
+     * unmeasured. */
+    if (band_change && _coex_ant_5g >= 0)
+      coex_switch_antenna(cch > 14);
     /* The firmware rewrote the channel-keyed state (AGC table, fc, RF 0xBE,
      * band) under the sw caches, on a same-band hop too — invalidate them
      * all, or a later sw hop that maps to a cached value skips its write and

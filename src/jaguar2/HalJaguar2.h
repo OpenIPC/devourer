@@ -251,6 +251,11 @@ public:
    * verbatim from ex_hal8822b_wifi_only_hw_config: switch to WL-side controller,
    * gnt_wl=1/gnt_bt=0, antenna mux to WL. Must run before enable_rx. */
   void coex_wlan_only(bool is_5g);
+  /* coex_wlan_only's per-band antenna switch alone (hal8822b/8821c_wifi_only_switch_antenna):
+   * the 8822B's 0xcbc[9:8], the 8821C's external switch at 0xcb4[29:28]. set_channel_bw
+   * re-applies it on a band change once bring-up has granted the antenna; nothing else did, so a
+   * retune across bands kept the bring-up band's front-end path. */
+  void coex_switch_antenna(bool is_5g);
 
   /* phydm_rfe_8822b_init: RFE chip-top-mux init (0x64/0x4c/0x40 top mux, 0x1990
    * s0/s1 select, 0x974 in/out). The kernel runs this from odm_dm_init
@@ -365,6 +370,7 @@ private:
   bool _cw_primed = false;
   uint32_t _cw_agc = 0, _cw_fc = 0, _cw_rfbe = 0, _cw_838 = 0;
   int _last_agc_bucket = -1;
+  int _coex_ant_5g = -1; /* band of the last coex_switch_antenna (1: 5G); -1: never (no grant, skip_coex) */
   uint32_t _last_fc = 0xffffffff;
   int _last_rf_be = -1;
   int _last_df18 = -1;   /* 8822B ch144 RF 0xdf[18] state */
@@ -407,6 +413,7 @@ private:
    * coex (GNT->WL + 0xcb4[29:28] SPDT antenna switch), distinct from the 8822B
    * coex_wlan_only register set. */
   void coex_wlan_only_8821c(bool is_5g);
+  void coex_switch_antenna_8821c(bool is_5g); /* its switch_antenna half (coex_switch_antenna) */
   /* _phy_lc_calibrate_8821c: RF-firmware LCK (RF 0xcc/0xc4), no poll. */
   void do_lck_8821c();
 

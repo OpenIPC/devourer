@@ -74,6 +74,20 @@ Jaguar1 (shared `PhyTableLoader`).
   measured (an RTL8821CE, 2.4 GHz, direct bring-up) reset last / first /
   absent all decode every bring-up. A runtime switch, 5 GHz and the USB
   8811CU/8821CU are untested.
+- **A band change through `set_channel_bw` (the pure tune) needs two
+  per-band writes the bring-up used to own.** `coex_wlan_only`'s antenna
+  switch (8822B `0xcbc[9:8]`, 8821C `0xcb4[29:28]`) was set once for the
+  bring-up band, and the 8822B's RF18 5G band bits (16, 8) were only kept
+  from the read, which a 2.4G write had cleared. One 8812BU (T4U, USB 3,
+  fixed IGI 0x30, CCA off, 20 MHz, LA capture, median of the 10th-percentile
+  PSD, DC excluded), opened on ch 13 vs 116 and measured on 13 / 116: before,
+  69.4 / 62.8 vs 62.9 / 45.1; with `coex_switch_antenna` re-applied on a band
+  change and RF18's band bits written, 69.3-69.7 / 45.1-45.2 vs 69.6-69.7 /
+  45.1-45.2 (two rounds). Against it: the IQK/LCK state still comes from the
+  bring-up band (0x1b20-0x1bf8, 0xc90/0xe90, RF 0x58 differ from a native
+  open) and showed nothing in the floor here, which is not a calibration
+  measurement; the 8821C half and the firmware cross-band hop
+  (`fastretune_fw=2`) are unmeasured.
 - 5 MHz at 5 GHz is CFO-limited: subcarrier spacing shrinks 4× and a
   far-offset TX/RX crystal pair syncs bimodally per bring-up — at 2.4 GHz
   the same pair is stable (`tests/narrowband_cross_rx.sh` header).

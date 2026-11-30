@@ -157,6 +157,7 @@ struct mt76x0u_rx_info {
 	unsigned stbc : 1;
 	unsigned crc_err : 1;
 	unsigned ampdu   : 1;
+	unsigned short_pre : 1; /* CCK sent with the short preamble */
 	/* Chain 0 (the only chain: 1T1R), dBm, corrected as
 	 * mt76x02_mac_get_rssi: raw + EFUSE rssi_offset[0] - per-channel LNA
 	 * gain. Whether it matches the kernel's reading is a bench question. */

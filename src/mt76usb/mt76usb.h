@@ -64,6 +64,11 @@
 
 #define MT76USB_MAC_CSR0      0x1000
 
+/* One RX transfer: [DMA header][RXWI][frame][FCE info]. */
+#define MT76USB_DMA_HDR_LEN   4
+#define MT76USB_RXWI_LEN      32
+#define MT76USB_FCE_INFO_LEN  4
+
 #define MT76USB_SYNC_POOL 4      /* pooled transfers for the sync helpers */
 #define MT76USB_RX_RING   16
 #define MT76USB_RX_BUFSZ  4096
@@ -216,6 +221,13 @@ int      mt76usb_bulk(struct mt76usb_dev *d, uint8_t ep, void *buf, int len,
  * counted (on one host, libusb 1.0.30 on xhci, an idle endpoint reports that
  * on timeout with no data). */
 size_t   mt76usb_rx_flush(struct mt76usb_dev *d, int *reads_left = nullptr);
+
+/* mt76u_get_rx_entry_len: the DMA header's length word (the bytes after the
+ * header: RXWI, frame and pad, not the FCE info), checked against the n bytes
+ * the transfer delivered. -1 where the kernel drops the transfer: shorter than
+ * header + RXWI + FCE info, a zero length, a length running past the
+ * transfer, or one that is not a multiple of 4. Pure. */
+int      mt76usb_rx_entry_len(const uint8_t *buf, int n);
 
 /* --- ring.cpp ------------------------------------------------------------ */
 typedef void (*mt76usb_fn)(void);

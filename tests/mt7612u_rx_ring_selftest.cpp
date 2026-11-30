@@ -56,7 +56,9 @@ int fill(uint8_t *buf, size_t size, unsigned phy) {
   buf[MT_DMA_HDR_LEN + 10] = (uint8_t)(rate & 0xff);
   buf[MT_DMA_HDR_LEN + 11] = (uint8_t)(rate >> 8);
   buf[MT_DMA_HDR_LEN + MT_RXWI_LEN] = 0x08; /* data frame */
-  return MT_DMA_HDR_LEN + MT_RXWI_LEN + 40;
+  /* DMA length word: RXWI + frame; the FCE info follows it. */
+  buf[0] = (uint8_t)(MT_RXWI_LEN + 40);
+  return MT_DMA_HDR_LEN + MT_RXWI_LEN + 40 + 4;
 }
 
 /* Runs the completion on its own thread: a self-deadlock must FAIL the cell,

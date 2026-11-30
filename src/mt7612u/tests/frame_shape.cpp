@@ -102,6 +102,14 @@ static void test_rx_l2pad(void)
 	memset(hdr + hdrlen, 0xaa, pad);            /* the pad the MAC inserted */
 	memcpy(hdr + hdrlen + pad, body, sizeof body);
 	n = MT_DMA_HDR_LEN + MT_RXWI_LEN + hdrlen + pad + (int)sizeof body;
+	/* The DMA length word (RXWI + frame + pad, whole words), then the FCE
+	 * info after it, as the hardware lays a transfer out. */
+	{
+		const int dma_len = (n - MT_DMA_HDR_LEN + 3) & ~3;
+		buf[0] = (uint8_t)dma_len;
+		buf[1] = (uint8_t)(dma_len >> 8);
+		n = MT_DMA_HDR_LEN + dma_len + 4;
+	}
 
 	len = mt_rx_parse(&d, buf, n, &frame, &info);
 
@@ -228,8 +236,9 @@ static void test_invalid_phy(void)
 		buf[MT_DMA_HDR_LEN + 10] = (uint8_t)(rate & 0xff);
 		buf[MT_DMA_HDR_LEN + 11] = (uint8_t)(rate >> 8);
 		buf[MT_DMA_HDR_LEN + MT_RXWI_LEN] = 0x08;  /* data frame */
+		buf[0] = (uint8_t)(MT_RXWI_LEN + 40);       /* DMA length word */
 
-		len = mt_rx_parse(&d, buf, MT_DMA_HDR_LEN + MT_RXWI_LEN + 40,
+		len = mt_rx_parse(&d, buf, MT_DMA_HDR_LEN + MT_RXWI_LEN + 40 + 4,
 		                  &frame, &info);
 		if (phy <= 4 && len != 40) {
 			printf("  FAIL phy %u is valid but was dropped\n", phy);

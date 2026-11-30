@@ -48,42 +48,62 @@ int mt0_hdrlen_from_fc(const uint8_t *f)
 	return len;
 }
 
-/* mt76x02_mac_process_rate. -1 for a PHY field naming no format (5-7),
- * which mt76 drops with -EINVAL. */
+/* mt76x02_mac_process_rate, arm for arm. -1 for a PHY field naming no
+ * format (5-7), which mt76 drops with -EINVAL.
+ *
+ * Legacy indices are mapped as the kernel maps them, not passed through: CCK
+ * 8-11 are the short-preamble forms of 0-3, and a CCK index still >= 4 or an
+ * OFDM index >= 8 names no rate, which the kernel reports as rate index 0.
+ * SGI, LDPC, STBC and the bandwidth are read only for HT and VHT - the
+ * kernel returns from the legacy arms before it looks at them, so a legacy
+ * frame is 20 MHz with none of the three. */
 static int decode_rate(uint16_t rate, struct mt76x0u_rx_info *out)
 {
-	const uint32_t idx = FIELD_GET(MT_RATE_INDEX, rate);
+	uint32_t idx = FIELD_GET(MT_RATE_INDEX, rate);
 	const uint32_t phy = FIELD_GET(MT_RATE_PHY, rate);
 
 	if (phy > MT76X0U_PHY_VHT)
 		return -1;
-	out->phy  = (enum mt76x0u_phy)phy;
-	out->bw   = (enum mt76x0u_bw)FIELD_GET(MT_RATE_BW, rate);
-	out->sgi  = !!(rate & MT_RATE_SGI);
-	out->ldpc = !!(rate & MT_RATE_LDPC);
-	out->stbc = !!(rate & MT_RATE_STBC);
+	out->phy = (enum mt76x0u_phy)phy;
+	out->nss = 1;
+	out->bw = MT76X0U_BW_20;
 	switch (out->phy) {
-	case MT76X0U_PHY_VHT:
-		out->mcs = (uint8_t)FIELD_GET(MT_RATE_VHT_IDX, idx);
-		out->nss = (uint8_t)(FIELD_GET(MT_RATE_VHT_NSS, idx) + 1);
-		break;
+	case MT76X0U_PHY_CCK:
+		if (idx >= 8) {
+			idx -= 8;
+			out->short_pre = 1;
+		}
+		out->mcs = (uint8_t)(idx >= 4 ? 0 : idx);
+		return 0;
+	case MT76X0U_PHY_OFDM:
+		out->mcs = (uint8_t)(idx >= 8 ? 0 : idx);
+		return 0;
 	case MT76X0U_PHY_HT:
 	case MT76X0U_PHY_HT_GF:
 		out->mcs = (uint8_t)idx;
 		out->nss = (uint8_t)(1 + (idx >> 3));
 		break;
-	default:
-		out->mcs = (uint8_t)idx;
+	case MT76X0U_PHY_VHT:
+		out->mcs = (uint8_t)FIELD_GET(MT_RATE_VHT_IDX, idx);
+		/* min(n_rxstream, NSS + 1): one chain. */
 		out->nss = 1;
 		break;
 	}
+	out->sgi  = !!(rate & MT_RATE_SGI);
+	out->ldpc = !!(rate & MT_RATE_LDPC);
+	out->stbc = !!(rate & MT_RATE_STBC);
+	out->bw   = (enum mt76x0u_bw)FIELD_GET(MT_RATE_BW, rate);
 	return 0;
 }
 
 int mt0_rx_parse(struct mt76x0u_dev *d, uint8_t *buf, int n,
                  const uint8_t **frame, struct mt76x0u_rx_info *info)
 {
-	if (n < MT_DMA_HDR_LEN + MT_RXWI_LEN)
+	/* mt76u_get_rx_entry_len: a transfer whose DMA length word does not
+	 * fit what arrived is dropped, as the kernel drops it. This part has no
+	 * FCS to catch a truncated or garbage completion further up. */
+	const int dma_len = mt76usb_rx_entry_len(buf, n);
+	if (dma_len < 0)
 		return 0;
 
 	const uint8_t *rxwi = buf + MT_DMA_HDR_LEN;
@@ -107,12 +127,14 @@ int mt0_rx_parse(struct mt76x0u_dev *d, uint8_t *buf, int n,
 	info->rssi_raw = (int8_t)rxwi[12];
 	info->rssi_dbm = (int8_t)(info->rssi_raw + offset - lna);
 
-	/* MPDU_LEN excludes the L2 pad: the buffer holds hdr + pad + body. */
+	/* MPDU_LEN excludes the L2 pad: the DMA length covers RXWI + hdr + pad
+	 * + body, and the FCE info after it is not frame. mt76x02_mac_process_rx
+	 * drops a frame whose MPDU_LEN exceeds what is left (len > skb->len)
+	 * rather than trimming it. */
 	const int pad = (rxinfo & MT_RXINFO_L2PAD) ? 2 : 0;
-	int len = (int)info->mpdu_len;
-	if (len > n - MT_DMA_HDR_LEN - MT_RXWI_LEN - pad)
-		len = n - MT_DMA_HDR_LEN - MT_RXWI_LEN - pad;
-	if (len <= 0)
+	const int avail = dma_len - MT_RXWI_LEN;
+	const int len = (int)info->mpdu_len;
+	if (len <= 0 || len > avail - pad)
 		return 0;
 
 	uint8_t *base = buf + MT_DMA_HDR_LEN + MT_RXWI_LEN;
@@ -122,9 +144,6 @@ int mt0_rx_parse(struct mt76x0u_dev *d, uint8_t *buf, int n,
 	 * is not 4-aligned (QoS 26, 4-address 30), and moving 24 would leave
 	 * the QoS Control bytes behind (the MT7612U bug this rule records). */
 	if (pad) {
-		const int avail = n - MT_DMA_HDR_LEN - MT_RXWI_LEN;
-		if (avail < 2)
-			return 0;
 		const int hdrlen = mt0_hdrlen_from_fc(base);
 		if (len < hdrlen || avail < hdrlen + pad)
 			return 0;

@@ -518,6 +518,19 @@ int mt76usb_bulk(struct mt76usb_dev *d, uint8_t ep, void *buf, int len,
 	return rc;
 }
 
+int mt76usb_rx_entry_len(const uint8_t *buf, int n)
+{
+	const int min_len = MT76USB_DMA_HDR_LEN + MT76USB_RXWI_LEN +
+	                    MT76USB_FCE_INFO_LEN;
+
+	if (n < min_len)
+		return -1;
+	const int dma_len = (int)(buf[0] | (buf[1] << 8));
+	if (!dma_len || dma_len + MT76USB_DMA_HDR_LEN > n || (dma_len & 3))
+		return -1;
+	return dma_len;
+}
+
 size_t mt76usb_rx_flush(struct mt76usb_dev *d, int *reads_left)
 {
 	uint8_t buf[MT76USB_RX_BUFSZ];

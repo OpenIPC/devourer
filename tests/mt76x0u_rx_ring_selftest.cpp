@@ -4,7 +4,10 @@
  * in, through mt76usb_ring_rx_done_for_test).
  *
  * Parser:
- *  - MPDU length from the RXWI, clamped to what the transfer holds;
+ *  - the kernel's drops: a DMA length word that is zero, not a multiple of 4,
+ *    or runs past the transfer (mt76u_get_rx_entry_len), and an MPDU length
+ *    longer than the DMA length leaves (mt76x02_mac_process_rx);
+ *  - legacy rate indices mapped as mt76x02_mac_process_rate maps them;
  *  - the L2 pad folded out by moving the REAL header length (a QoS frame's
  *    26 bytes, so the QoS Control bytes survive - the MT7612U bug);
  *  - RSSI = raw + rssi_offset[0] - lna_gain from the published word;
@@ -53,22 +56,27 @@ void put32(uint8_t *p, uint32_t v) {
   for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
 
-/* [DMA hdr 4][RXWI 32][frame], frame bytes taken from `f`. */
+/* [DMA hdr 4][RXWI 32][frame, padded to 4][FCE info 4], frame bytes taken
+ * from `f`. The DMA length word covers RXWI + frame (+ L2 pad), rounded up
+ * to a word, as the hardware writes it. Returns the transfer length. */
 int fill(uint8_t *buf, size_t size, unsigned phy, const uint8_t *f, int flen,
-         int l2pad, int8_t rssi) {
+         int l2pad, int8_t rssi, unsigned rate_idx = 7) {
   std::memset(buf, 0, size);
+  const int dma_len = (MT_RXWI_LEN + flen + (l2pad ? 2 : 0) + 3) & ~3;
+  buf[0] = (uint8_t)dma_len;
+  buf[1] = (uint8_t)(dma_len >> 8);
   uint8_t *rxwi = buf + MT_DMA_HDR_LEN;
   put32(rxwi, l2pad ? MT_RXINFO_L2PAD : 0);
   put32(rxwi + 4, FIELD_PREP(MT_RXWI_CTL_MPDU_LEN, (uint32_t)flen));
   const uint16_t rate = (uint16_t)(FIELD_PREP(MT_RATE_PHY, phy) |
-                                   FIELD_PREP(MT_RATE_INDEX, 7));
+                                   FIELD_PREP(MT_RATE_INDEX, rate_idx));
   rxwi[10] = (uint8_t)rate;
   rxwi[11] = (uint8_t)(rate >> 8);
   rxwi[12] = (uint8_t)rssi;
   uint8_t *body = rxwi + MT_RXWI_LEN;
   if (!l2pad) {
     std::memcpy(body, f, (size_t)flen);
-    return MT_DMA_HDR_LEN + MT_RXWI_LEN + flen + 4;
+    return MT_DMA_HDR_LEN + dma_len + 4;
   }
   /* hardware layout: header, 2 pad bytes, body */
   const int hdr = mt0_hdrlen_from_fc(f);
@@ -76,7 +84,12 @@ int fill(uint8_t *buf, size_t size, unsigned phy, const uint8_t *f, int flen,
   body[hdr] = 0xee;
   body[hdr + 1] = 0xee;
   std::memcpy(body + hdr + 2, f + hdr, (size_t)(flen - hdr));
-  return MT_DMA_HDR_LEN + MT_RXWI_LEN + flen + 2 + 4;
+  return MT_DMA_HDR_LEN + dma_len + 4;
+}
+
+void put16(uint8_t *p, unsigned v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
 }
 
 void complete(struct libusb_transfer *t, const char *what) {
@@ -140,10 +153,66 @@ int main() {
   n = fill(buf, sizeof buf, 5, frame, 36, 0, -40);
   expect("PHY 5 is invalid", mt0_rx_parse(&d, buf, n, &out, &info) == MT_RX_PARSE_INVALID);
 
+  /* The kernel's drops, one per condition. Each starts from a good frame
+   * (36-byte MPDU, DMA length 68, transfer 76) and breaks one thing. */
   n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 0, -40);
-  expect("MPDU length clamped to the transfer",
-         mt0_rx_parse(&d, buf, MT_DMA_HDR_LEN + MT_RXWI_LEN + 20, &out, &info) == 20);
+  expect("good frame parses", mt0_rx_parse(&d, buf, n, &out, &info) == 36);
+  n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 0, -40);
+  expect("transfer shorter than DMA hdr + RXWI + FCE info: dropped",
+         mt0_rx_parse(&d, buf, MT_DMA_HDR_LEN + MT_RXWI_LEN + 3, &out, &info) == 0);
+  n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 0, -40);
+  put16(buf, 0);
+  expect("DMA length 0: dropped", mt0_rx_parse(&d, buf, n, &out, &info) == 0);
+  n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 0, -40);
+  expect("DMA length past the transfer (truncated completion): dropped, not clamped",
+         mt0_rx_parse(&d, buf, MT_DMA_HDR_LEN + MT_RXWI_LEN + 20, &out, &info) == 0);
+  n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 0, -40);
+  put16(buf, 66);
+  expect("DMA length not a multiple of 4: dropped",
+         mt0_rx_parse(&d, buf, n, &out, &info) == 0);
+  n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 0, -40);
+  put32(buf + MT_DMA_HDR_LEN + 4, FIELD_PREP(MT_RXWI_CTL_MPDU_LEN, 40u));
+  expect("MPDU length beyond the DMA length: dropped, not clamped",
+         mt0_rx_parse(&d, buf, n, &out, &info) == 0);
+  n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 0, -40);
+  put32(buf + MT_DMA_HDR_LEN + 4, FIELD_PREP(MT_RXWI_CTL_MPDU_LEN, 33u));
+  expect("MPDU length inside the DMA length but into its word padding: kept",
+         mt0_rx_parse(&d, buf, n, &out, &info) == 33);
+  n = fill(buf, sizeof buf, MT76X0U_PHY_OFDM, frame, 36, 1, -40);
+  /* DMA length 72: 40 bytes after the RXWI, 2 of them pad, so 38 at most. */
+  put32(buf + MT_DMA_HDR_LEN + 4, FIELD_PREP(MT_RXWI_CTL_MPDU_LEN, 39u));
+  expect("L2PAD: the pad bytes are not frame (MPDU 39 > 40 - 2): dropped",
+         mt0_rx_parse(&d, buf, n, &out, &info) == 0);
   expect("short transfer unusable", mt0_rx_parse(&d, buf, 30, &out, &info) == 0);
+
+  /* Legacy rates, as mt76x02_mac_process_rate maps them. */
+  struct { unsigned phy, idx, mcs, short_pre; const char *what; } rates[] = {
+      {MT76X0U_PHY_CCK, 3, 3, 0, "CCK 3 = 11 Mb/s long preamble"},
+      {MT76X0U_PHY_CCK, 9, 1, 1, "CCK 9 = 2 Mb/s short preamble"},
+      {MT76X0U_PHY_CCK, 5, 0, 0, "CCK 5 names no rate: index 0"},
+      {MT76X0U_PHY_CCK, 13, 0, 1, "CCK 13 (short, 5) names no rate: index 0"},
+      {MT76X0U_PHY_OFDM, 7, 7, 0, "OFDM 7 = 54 Mb/s"},
+      {MT76X0U_PHY_OFDM, 9, 0, 0, "OFDM 9 names no rate: index 0"},
+  };
+  for (const auto &r : rates) {
+    n = fill(buf, sizeof buf, r.phy, frame, 36, 0, -40, r.idx);
+    /* SGI, LDPC, STBC and BW 40 set: a legacy frame reports none of them. */
+    buf[MT_DMA_HDR_LEN + 11] |= (uint8_t)((MT_RATE_SGI | MT_RATE_LDPC |
+                                           MT_RATE_STBC |
+                                           FIELD_PREP(MT_RATE_BW, 1u)) >> 8);
+    buf[MT_DMA_HDR_LEN + 10] |= (uint8_t)((MT_RATE_SGI | MT_RATE_LDPC |
+                                           MT_RATE_STBC |
+                                           FIELD_PREP(MT_RATE_BW, 1u)) & 0xff);
+    len = mt0_rx_parse(&d, buf, n, &out, &info);
+    expect(r.what, len == 36 && info.mcs == r.mcs && info.short_pre == r.short_pre);
+    expect("legacy: no SGI/LDPC/STBC, 20 MHz",
+           !info.sgi && !info.ldpc && !info.stbc && info.bw == MT76X0U_BW_20);
+  }
+  n = fill(buf, sizeof buf, MT76X0U_PHY_HT, frame, 36, 0, -40, 7);
+  buf[MT_DMA_HDR_LEN + 10] |= (uint8_t)(MT_RATE_SGI & 0xff);
+  buf[MT_DMA_HDR_LEN + 11] |= (uint8_t)(MT_RATE_SGI >> 8);
+  len = mt0_rx_parse(&d, buf, n, &out, &info);
+  expect("HT keeps SGI", len == 36 && info.sgi);
 
   /* --- ring --------------------------------------------------------------- */
   g_dev = &d;

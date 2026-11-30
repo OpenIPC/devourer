@@ -154,6 +154,12 @@ int rx_test(mt76x0u_dev *d, int ch, int secs) {
     last_f = f;
     last_c = cr;
   }
+  struct mt76x0u_stats st;
+  mt76x0u_get_stats(d, &st);
+  std::printf("  ring: %llu delivered, %llu dropped (%llu invalid PHY), %llu "
+              "transfer errors\n",
+              (unsigned long long)st.rx_frames, (unsigned long long)st.rx_dropped,
+              (unsigned long long)st.rx_invalid, (unsigned long long)st.rx_err);
   mt76x0u_rx_quiesce(d);
   mt76x0u_rx_stop(d);
   return c.frames ? 0 : 1;

@@ -12,6 +12,8 @@ linux-firmware's, under its own licence — and is searched for at runtime
 (`DeviceConfig.mt76x0u.firmware_dir`, `DEVOURER_MT76X0U_FW_DIR`).
 
 Code map and deliberate departures from the kernel: `src/mt76x0u/README.md`.
+The USB transport underneath (register access, sync transfers, the RX ring) is
+`src/mt76usb/`, shared with the MT7612U backend.
 
 ## Setup measured
 
@@ -21,7 +23,9 @@ Code map and deliberate departures from the kernel: `src/mt76x0u/README.md`.
   usbipd-win 5.3.
 - Reference: the kernel `mt76x0u` driver on **the same adapter**, run
   sequentially (one adapter, so never simultaneously).
-- Default configuration throughout (two-pass channel set, control frames kept).
+- Configuration: control frames kept. Everything below except the
+  "Review changes" section was measured with the channel set run twice, the
+  default at the time; the default is now one pass (see "Channel set").
 
 ## Bring-up
 
@@ -49,9 +53,13 @@ in three traces, not explained.
 
 **Warm start.** The kernel's warm path keeps running firmware; wifit3's forces
 a re-upload, which on this chip left EP0 silent for over 3 s and the RX DMA
-jammed on every later warm start. So a forced re-upload onto running firmware
-is refused, and every warm bring-up drains EP 0x84 if RX_BUSY and pulses the
-`MT_PBF_SYS_CTRL` DMA|PBF reset. devourer's USB reset at open is skipped for
+jammed on every later warm start (MCU commands timing out, then no frames over
+USB while the MAC's RX overflow counter climbed). One `MT_PBF_SYS_CTRL`
+DMA|PBF reset pulse, MCU untouched, cleared it. So there is no forced
+re-upload onto running firmware, every warm bring-up drains EP 0x84 if RX_BUSY
+and pulses that reset, and a warm start needs no firmware file at all.
+`Stop()` leaves the chip powered with its firmware running (the kernel powers
+it off at cleanup) so that the next start is warm. devourer's USB reset at open is skipped for
 this chip's exclusive ids: it rewinds the in-band command ring while the
 running firmware's index stays put, and bring-ups then alternated fail/ok.
 
@@ -86,14 +94,16 @@ not reception. Counterpart: two sequential windows, not one shared one.
 
 | | native | WSL2 + usbipd |
 |---|---|---|
-| two passes (default), median | 105 ms (0.130 s wall-clock per call) | 192 ms |
-| one pass (`DEVOURER_MT76X0U_TUNE_TWICE=0`), median | 51 ms | 102 ms |
+| one pass (default), median | 51 ms | 102 ms |
+| two passes (`DEVOURER_MT76X0U_TUNE_TWICE=1`), median | 105 ms (0.130 s wall-clock per call) | 192 ms |
 
-Two passes is the default because wifit3 reports that one pass "leaves the
+One pass is what the kernel's `mt76x0_set_channel` does per call; two is what
+mac80211 drives on the wire, and wifit3 reports that one pass "leaves the
 chip's MCU mid-state and the next channel switch's first command wedges".
-Counterpart: that wedge was **not** reproduced — 2,150 single-pass tunes over
-a 43-entry hop list, 0 failures — so the default is caution, not a measured
-need. There is no `FastRetune` (the base class falls back to the full path),
+That wedge was **not** reproduced: 2,150 single-pass tunes over a 43-entry hop
+list, then 400 more through devourerd after the review changes, 0 failures.
+Counterpart: one adapter, one host for the 400; the wedge may need a
+condition neither run hit, which is why the two-pass knob stays. There is no `FastRetune` (the base class falls back to the full path),
 and no 80 MHz (only the 20/40 MHz path is ported).
 
 DFS channels tune (52–64, 100–144 are flagged radar, fixed rather than asked
@@ -110,6 +120,27 @@ of a regdomain); RX on them is untested for lack of an AP.
 - usbipd detach/attach while running: recovered twice, 2.5–4 s after the
   adapter reappeared.
 
+## Review changes, re-checked on hardware
+
+After the shared transport and the review fixes, on the native host, one
+MT7610U, warm starts (the hub's port power switch did not cut VBUS, so no cold
+start was possible without a replug):
+
+- **RX length checks** (the kernel's DMA-length and MPDU_LEN drops): 6,862
+  frames over channels 6, 36 and 1, **0 dropped, 0 invalid PHY**, 0 transfer
+  errors. Counterpart: no malformed completion arrived to be dropped either,
+  so this shows the checks reject nothing real, not that they catch anything.
+- **`MT_TX_PIN_CFG`** reads `0x33150f0f` before the pa-lna write and after it:
+  TXANT, RXANT, RFTR_EN and TRSW_EN are already set on this board, so the
+  kernel's write changes nothing here and no RSSI A/B was run. Counterpart: a
+  board that comes up with them clear is exactly the case the write is for,
+  and none was available.
+- **Warm start with no firmware directory**: up, 0 I/O errors, RX at the usual
+  rate.
+- **devourerd**: 400 single-pass hops (2.4 GHz, 5 GHz, DFS, HT40±) in 30.4 s,
+  0 failures; three stop/start cycles, each receiving within 6 s, 0 errors.
+- Not re-checked here: a cold start (needs a replug) and the WSL2 host.
+
 ## Offline tests
 
 `ctest` with the option on: USB-id table vs the kernel's, channel math (every
@@ -117,7 +148,10 @@ entry of a 43-entry real hop list, HT40 groups, refusals), EEPROM decode,
 firmware image parsing and chunk framing, the firmware-start wait over a
 simulated USB/IP-style EP0, the RX ring, the RXWI mapping, and `mt76x0u_wire`
 — the library against a scripted MT7610U (`tests/mt76x0u_wire_model.py`):
-cold boot, warm start keeps the firmware, forced re-upload refused.
+cold boot, one- and two-pass channel sets, warm start keeps the firmware and
+needs no file. Also: one RX-parser case per kernel drop condition, the legacy
+rate mapping, and MCU replies arriving behind late replies to earlier
+commands.
 
 ## Open list
 

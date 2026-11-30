@@ -569,7 +569,7 @@ static void temp_sensor(struct mt76x0u_dev *d)
 	mt0_rf_wr(d, MT_RF(0, 67), 0x01);
 
 	mt0_wr(d, MT_BBP(CORE, 34), 0x00080055);
-	if (!mt0_poll(d, MT_BBP(CORE, 34), BIT(4), 0, 200000)) {
+	if (!mt0_poll_msec(d, MT_BBP(CORE, 34), BIT(4), 0, 200)) {
 		mt0_clear(d, MT_BBP(CORE, 34), BIT(4));
 	} else {
 		int8_t val = (int8_t)mt0_rr(d, MT_BBP(CORE, 35));

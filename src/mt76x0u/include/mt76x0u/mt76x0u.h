@@ -47,7 +47,9 @@ struct mt76x0u_dev;
  */
 struct mt76x0u_dev *mt76x0u_open_handle(void *h, void *ctx, int no_2ghz,
                                         const char **err);
-/* Stops the RX ring if one is running, then frees the device. Safe on NULL. */
+/* Stops the RX ring if one is running, then frees the device. Safe on NULL.
+ * Must not be called from the RX callback (see mt76x0u_rx_cb): there it
+ * refuses, logs, and frees nothing. */
 void mt76x0u_close(struct mt76x0u_dev *dev);
 
 /* MT_ASIC_VERSION as read at open, e.g. 0x76100044. 0 on NULL. */
@@ -170,6 +172,11 @@ struct mt76x0u_rx_info {
  * MT7612U, same MAC family, was measured: the 4 bytes after the MPDU are an
  * FCE trailer, not a CRC). Valid only for the call. Must not block: the ring
  * resubmits after it returns.
+ *
+ * Runs on the ring's event thread. It must not stop the ring or close the
+ * device: mt76x0u_rx_stop() and mt76x0u_close() refuse from this thread (the
+ * stop would wait on the very completion that is calling it, then join its
+ * own thread). Hand the frame off and stop from another thread.
  */
 typedef void (*mt76x0u_rx_cb)(void *user, const void *frame, size_t len,
                               const struct mt76x0u_rx_info *info);
@@ -179,7 +186,8 @@ typedef void (*mt76x0u_rx_cb)(void *user, const void *frame, size_t len,
 int mt76x0u_rx_start(struct mt76x0u_dev *dev, mt76x0u_rx_cb cb, void *user);
 /* Cancels and reaps the ring. 0 when every transfer came back, -1 when some
  * were stranded (the device is then unusable and leaks its USB objects
- * rather than freeing memory libusb still owns). Call mt76x0u_rx_quiesce()
+ * rather than freeing memory libusb still owns), -2 when called from the RX
+ * callback (refused; the ring keeps running). Call mt76x0u_rx_quiesce()
  * first when the MAC receiver is on. */
 int mt76x0u_rx_stop(struct mt76x0u_dev *dev);
 

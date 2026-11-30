@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause-Clear */
 /*
- * libusb transport for MT7612U. Replaces mt76/usb.c's vendor-request and URB
- * plumbing; the wire encoding is identical (verified against usbmon, see
+ * Open, identify, recover and close for the MT7612U, plus the subtree's log
+ * sink. The transport underneath - vendor-request register I/O, synchronous
+ * transfers, the async rings - is src/mt76usb, shared with the MT76x0U; its
+ * wire encoding is mt76/usb.c's (verified against usbmon, see
  * ../../INVESTIGATION.md §11).
  */
 #include <errno.h>
@@ -16,8 +18,6 @@
 #include <unistd.h>
 #endif
 
-#include <atomic>
-#include <new>
 #include "internal.h"
 
 /* See the LOG/WARN/ERR contract in internal.h. The whole line is formatted
@@ -78,456 +78,6 @@ void mt_diag(char level, const char *fmt, ...)
 		default_sink(NULL, level, msg);
 }
 
-/* Each operand is cast to the uint8_t that libusb's bmRequestType actually is:
- * these are three DIFFERENT libusb enum types, and C++20 deprecates a bitwise
- * operation between different enumeration types ([depr.ee.conv]). Casting keeps
- * the value identical while making the operation an ordinary integer OR. */
-#define REQ_IN   ((uint8_t)LIBUSB_ENDPOINT_IN  | (uint8_t)LIBUSB_REQUEST_TYPE_VENDOR | \
-                  (uint8_t)LIBUSB_RECIPIENT_DEVICE)
-#define REQ_OUT  ((uint8_t)LIBUSB_ENDPOINT_OUT | (uint8_t)LIBUSB_REQUEST_TYPE_VENDOR | \
-                  (uint8_t)LIBUSB_RECIPIENT_DEVICE)
-/* mt76's MT_VEND_REQ_TOUT_MS / MT_VEND_REQ_MAX_RETRY. The product of the two
- * is the worst-case cost of one register access, so it bounds every poll
- * loop below - which is why the timeout is 300 ms and not something longer. */
-#define CTRL_TIMEOUT_MS 300
-#define VEND_RETRIES 10
-
-void mt_usleep(unsigned us)
-{
-	/* Not interruptible, where nanosleep(&ts, NULL) was: libstdc++ retries
-	 * sleep_for on EINTR, so a signal no longer cuts the wait short (measured:
-	 * a 200 ms request under 100 Hz SIGALRM returned after 10 ms before, 201 ms
-	 * now). That is the behaviour this call wants — every use is a hardware
-	 * settle or poll interval, and a delivered signal is not a reason for the
-	 * chip to be ready sooner. Worth knowing if a caller ever wants to
-	 * interrupt a long bring-up. */
-	std::this_thread::sleep_for(std::chrono::microseconds(us));
-}
-
-static uint64_t now_us(void)
-{
-	/* steady_clock, matching CLOCK_MONOTONIC: never stepped by a wall-clock
-	 * adjustment, which is what an elapsed-time measurement needs. */
-	return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
-	           std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-/*
- * Synchronous transfers, built on libusb's async API.
- *
- * libusb's own libusb_control_transfer()/libusb_bulk_transfer() are not used
- * here because this library runs a second event thread (async.cpp) on the same
- * context. libusb's sync layer decides the transfer is over by reading its
- * completion flag with no synchronization against the thread that set it -
- * on the path where handle_events returns early for an expired timeout there
- * is no lock between the event thread's last touch of the transfer and the
- * caller's libusb_free_transfer(), which destroys the transfer's mutex. On
- * x86 program order hides it; on the ARM hosts this library is meant for
- * nothing does. ThreadSanitizer reports it against real hardware whenever a
- * register access runs while the RX ring is up (a retune, the 1 Hz tick).
- *
- * So: submit through the async API, and wait on our own flag with
- * acquire/release semantics. The callback's release store happens after
- * everything libusb did with the transfer on the event thread, and the
- * acquire load below orders the free after it. While waiting, this thread
- * pumps events itself when no one else is (a caller with no RX ring), or
- * parks as an event waiter when the ring's thread holds the events lock -
- * the same two behaviours the sync API has, minus the unordered read.
- *
- * A transfer that has not completed is never freed, and its callback never
- * outlives its state: everything the callback can touch - the transfer, its
- * buffer and the completion word - lives on the heap in one sync_xfer that
- * the LAST of the two parties to arrive frees. Past the transfer's own timeout
- * plus a margin the waiter cancels it; if even the cancellation does not come
- * back it hands ownership to the callback (state ABANDONED) and returns, and
- * the device is marked stranded so mt_close() leaks the USB handle and context
- * instead of closing underneath a transfer libusb still owns - the same policy
- * the async ring already has.
- */
-namespace {
-enum { XFER_PENDING = 0, XFER_DONE = 1, XFER_ABANDONED = 2 };
-
-struct sync_xfer {
-	std::atomic<int> state{XFER_PENDING};
-	struct mt7612u_dev *d = nullptr;
-	struct libusb_transfer *t = nullptr;
-	unsigned char *buf = nullptr;   /* heap copy the transfer reads/writes */
-};
-
-/* Return the transfer to the device pool (see mt7612u_dev::sync_pool) if
- * there is room, else free it. Never called on an in-flight transfer. */
-void sync_xfer_free(struct sync_xfer *x)
-{
-	free(x->buf);
-	bool pooled = false;
-	{
-		std::lock_guard<std::mutex> lk(x->d->sync_pool_mu);
-		if (x->d->sync_pool_n < MT_SYNC_POOL) {
-			x->d->sync_pool[x->d->sync_pool_n++] = x->t;
-			pooled = true;
-		}
-	}
-	if (!pooled)
-		libusb_free_transfer(x->t);
-	delete x;
-}
-
-void LIBUSB_CALL sync_done(struct libusb_transfer *t)
-{
-	auto *x = static_cast<struct sync_xfer *>(t->user_data);
-	/* Release: everything libusb did with the transfer on this thread is
-	 * ordered before the waiter's acquire load. If the waiter has already
-	 * given up, this callback is the last party and frees. */
-	if (x->state.exchange(XFER_DONE, std::memory_order_acq_rel) ==
-	    XFER_ABANDONED)
-		sync_xfer_free(x);
-}
-
-int status_to_rc(enum libusb_transfer_status st)
-{
-	switch (st) {
-	case LIBUSB_TRANSFER_COMPLETED: return 0;
-	case LIBUSB_TRANSFER_TIMED_OUT: return LIBUSB_ERROR_TIMEOUT;
-	case LIBUSB_TRANSFER_STALL:     return LIBUSB_ERROR_PIPE;
-	case LIBUSB_TRANSFER_NO_DEVICE: return LIBUSB_ERROR_NO_DEVICE;
-	case LIBUSB_TRANSFER_OVERFLOW:  return LIBUSB_ERROR_OVERFLOW;
-	default:                        return LIBUSB_ERROR_IO;
-	}
-}
-
-/* Allocate a sync_xfer with a `len`-byte heap buffer. NULL on allocation
- * failure. */
-struct sync_xfer *sync_xfer_new(struct mt7612u_dev *d, size_t len)
-{
-	auto *x = new (std::nothrow) sync_xfer;
-	if (!x)
-		return nullptr;
-	x->d = d;
-	{
-		std::lock_guard<std::mutex> lk(d->sync_pool_mu);
-		if (d->sync_pool_n > 0)
-			x->t = d->sync_pool[--d->sync_pool_n];
-	}
-	if (!x->t)
-		x->t = libusb_alloc_transfer(0);
-	x->buf = (unsigned char *)malloc(len ? len : 1);
-	if (!x->t || !x->buf) {
-		free(x->buf);
-		libusb_free_transfer(x->t);
-		delete x;
-		return nullptr;
-	}
-	/* A pooled transfer keeps its last actual_length, and libusb writes the
-	 * field only when a transfer completes - not when libusb_submit_transfer()
-	 * fails, as it does once the device has left the bus. sync_bulk() reads
-	 * it on every return but an abandon, so after a failed submit an IN read
-	 * reported the previous transfer's length and copied that many bytes from
-	 * its len-byte bounce buffer into the caller's: a 1428 B TX, the adapter
-	 * deauthorized, then a 64 B read wrote 1364 B past the end. */
-	x->t->actual_length = 0;
-	return x;
-}
-
-/* Submit x->t (already filled with callback sync_done and user_data x) and
- * wait for it. Returns a LIBUSB_ERROR_* code, 0 on completion; on any return
- * but LIBUSB_ERROR_OTHER the transfer is complete, still owned by the caller,
- * and may be read then freed with sync_xfer_free(). LIBUSB_ERROR_OTHER means
- * the transfer was abandoned to its callback: the caller owns nothing. */
-int submit_and_wait(struct mt7612u_dev *d, struct sync_xfer *x,
-                    unsigned timeout_ms)
-{
-	int rc = libusb_submit_transfer(x->t);
-	if (rc)
-		return rc;
-
-	const auto cancel_at = std::chrono::steady_clock::now() +
-	                       std::chrono::milliseconds(timeout_ms) +
-	                       std::chrono::seconds(2);
-	const auto give_up_at = cancel_at + std::chrono::seconds(2);
-	bool cancelled = false;
-
-	while (x->state.load(std::memory_order_acquire) != XFER_DONE) {
-		struct timeval tv = { 0, 20000 };
-		int r = libusb_handle_events_timeout_completed(d->ctx, &tv, NULL);
-		if (r < 0 && r != LIBUSB_ERROR_INTERRUPTED)
-			mt_usleep(1000);   /* a dead context: don't spin flat out */
-		const auto now = std::chrono::steady_clock::now();
-		if (!cancelled && now > cancel_at) {
-			libusb_cancel_transfer(x->t);
-			cancelled = true;
-		} else if (cancelled && now > give_up_at) {
-			ERR("transfer on ep %02x never completed after cancel: "
-			    "abandoning it to its callback and stranding the device",
-			    x->t->endpoint);
-			d->transfers_stranded = 1;
-			/* The callback may have landed between the loop test and
-			 * here; then WE are the last party and free. */
-			if (x->state.exchange(XFER_ABANDONED,
-			                      std::memory_order_acq_rel) == XFER_DONE)
-				sync_xfer_free(x);
-			return LIBUSB_ERROR_OTHER;
-		}
-	}
-	return status_to_rc(x->t->status);
-}
-
-/* libusb_control_transfer(), over submit_and_wait(). Same contract: the
- * number of data bytes transferred on success, a LIBUSB_ERROR_* otherwise. */
-int sync_control(struct mt7612u_dev *d, uint8_t type, uint8_t req,
-                 uint16_t val, uint16_t idx, unsigned char *data,
-                 uint16_t len, unsigned timeout_ms)
-{
-	const bool out = (type & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_OUT;
-	struct sync_xfer *x = sync_xfer_new(d, LIBUSB_CONTROL_SETUP_SIZE + len);
-	if (!x)
-		return LIBUSB_ERROR_NO_MEM;
-	libusb_fill_control_setup(x->buf, type, req, val, idx, len);
-	if (out && len)
-		memcpy(x->buf + LIBUSB_CONTROL_SETUP_SIZE, data, len);
-	libusb_fill_control_transfer(x->t, d->h, x->buf, sync_done, x,
-	                             timeout_ms);
-	x->t->flags = 0;
-
-	int rc = submit_and_wait(d, x, timeout_ms);
-	if (rc == LIBUSB_ERROR_OTHER)
-		return rc;
-	if (rc == 0) {
-		rc = x->t->actual_length;
-		if (!out && rc > 0)
-			memcpy(data, x->buf + LIBUSB_CONTROL_SETUP_SIZE, (size_t)rc);
-	}
-	sync_xfer_free(x);
-	return rc;
-}
-
-/* libusb_bulk_transfer(), over submit_and_wait(). *xfered is filled on a
- * timeout too, as libusb's is. The caller's buffer is copied both ways so
- * that an abandoned transfer holds no pointer into the caller's frame. */
-int sync_bulk(struct mt7612u_dev *d, uint8_t ep, unsigned char *buf, int len,
-              int *xfered, unsigned timeout_ms)
-{
-	const bool in = (ep & LIBUSB_ENDPOINT_DIR_MASK) == LIBUSB_ENDPOINT_IN;
-	struct sync_xfer *x = sync_xfer_new(d, (size_t)len);
-	if (!x)
-		return LIBUSB_ERROR_NO_MEM;
-	if (!in && len)
-		memcpy(x->buf, buf, (size_t)len);
-	libusb_fill_bulk_transfer(x->t, d->h, ep, x->buf, len, sync_done, x,
-	                          timeout_ms);
-	x->t->flags = 0;
-
-	int rc = submit_and_wait(d, x, timeout_ms);
-	if (rc == LIBUSB_ERROR_OTHER) {
-		if (xfered) *xfered = 0;
-		return rc;
-	}
-	const int n = x->t->actual_length;
-	if (in && n > 0)
-		memcpy(buf, x->buf, (size_t)n);
-	if (xfered)
-		*xfered = n;
-	sync_xfer_free(x);
-	return rc;
-}
-} /* namespace */
-
-int mt_vendor_req(struct mt7612u_dev *d, uint8_t req, uint8_t type,
-                  uint16_t val, uint16_t idx, void *buf, size_t len)
-{
-	int rc = LIBUSB_ERROR_OTHER;
-
-	/* One control transfer at a time.  Nothing contends in a single-threaded
-	 * consumer; one that sends from a second thread would otherwise
-	 * interleave two transfers on EP0. */
-	d->io_lock.lock();
-
-	for (int i = 0; i < VEND_RETRIES; i++) {
-		rc = sync_control(d, type, req, val, idx, (unsigned char *)buf,
-		                  (uint16_t)len, CTRL_TIMEOUT_MS);
-		if (rc >= 0 || rc == LIBUSB_ERROR_NO_DEVICE)
-			goto out;
-		mt_usleep(5000);
-	}
-	ERR("vendor req %02x idx %04x failed: %s", req, idx, libusb_error_name(rc));
-out:
-	d->io_lock.unlock();
-	return rc;
-}
-
-/* Address bits 31:30 select the space, exactly as mt76's __mt76u_rr/wr do. */
-static uint8_t rd_req(uint32_t addr)
-{
-	if (addr & MT_VEND_TYPE_EEPROM) return MT_VEND_READ_EEPROM;
-	if (addr & MT_VEND_TYPE_CFG)    return MT_VEND_READ_CFG;
-	return MT_VEND_MULTI_READ;
-}
-
-static uint8_t wr_req(uint32_t addr)
-{
-	if (addr & MT_VEND_TYPE_CFG) return MT_VEND_WRITE_CFG;
-	return MT_VEND_MULTI_WRITE;
-}
-
-/*
- * A register read that reports failure separately from the value. This matters
- * because 0xffffffff is a legitimate read on this part - MT_MAC_CSR0 returns
- * it while the core is still coming up - so it cannot double as a sentinel.
- * Returns 0 and fills *val on success, -1 on a transport failure.
- */
-int mt_rr_chk(struct mt7612u_dev *d, uint32_t addr, uint32_t *val)
-{
-	uint8_t req = rd_req(addr), b[4] = { 0 };
-	uint32_t a = addr & ~MT_VEND_TYPE_MASK;
-
-	if (mt_vendor_req(d, req, REQ_IN, (uint16_t)(a >> 16), (uint16_t)a,
-	                  b, sizeof b) != (int)sizeof b) {
-		d->io_err++;
-		return -1;
-	}
-	*val = (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
-	       ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
-	return 0;
-}
-
-/* Convenience form for the places that genuinely cannot act on a failure
- * (logging, one-shot identity reads). It still bumps d->io_err, so a caller
- * that cares can notice after the fact. */
-uint32_t mt_rr(struct mt7612u_dev *d, uint32_t addr)
-{
-	uint32_t v;
-
-	return mt_rr_chk(d, addr, &v) ? ~0u : v;
-}
-
-void mt_wr(struct mt7612u_dev *d, uint32_t addr, uint32_t val)
-{
-	uint8_t req = wr_req(addr), b[4];
-	uint32_t a = addr & ~MT_VEND_TYPE_MASK;
-
-	b[0] = val & 0xff; b[1] = (val >> 8) & 0xff;
-	b[2] = (val >> 16) & 0xff; b[3] = (val >> 24) & 0xff;
-	if (mt_vendor_req(d, req, REQ_OUT, (uint16_t)(a >> 16), (uint16_t)a,
-	                  b, sizeof b) != (int)sizeof b)
-		d->io_err++;
-
-	/* Oracle-diff log: same shape decode.py renders from usbmon. */
-	if (d->wrlog)
-		fprintf(d->wrlog, "req=0x%02x addr=0x%04x data=%02x%02x%02x%02x\n",
-		        req, (unsigned)(a & 0xffff), b[0], b[1], b[2], b[3]);
-}
-
-/*
- * Read-modify-write. A failed read MUST NOT be written back: mt_rr's ~0u would
- * turn the operation into "set every bit", and the addresses this is used on
- * (MT_WLAN_FUN_CTRL, MT_MAC_SYS_CTRL, the BBP AGC block) are exactly the ones
- * where that is destructive. Returns 0 on success, -1 if nothing was written.
- */
-/*
- * Register-I/O failures accumulate per device rather than being returned from
- * every accessor.
- *
- * mt_wr() discarded mt_vendor_req()'s result entirely, so a write that
- * exhausted its retries mid-bring-up left the hardware partly configured while
- * the public call still returned success. Threading a status through every
- * writer would touch several hundred call sites in an initialisation sequence
- * that is deliberately a verbatim port of mt76's, and that churn would bury
- * the thing it is meant to protect.
- *
- * So this follows the shape the reads already had - mt_rr_chk() has always
- * bumped this same counter. Writes stay best-effort at the call site, and a
- * SEQUENCE checks the accumulator at its boundary: mt_io_clear() on entry,
- * mt_io_errors() on exit, and the whole setup fails if any access failed.
- * Optional or diagnostic writes stay best-effort by not being bracketed.
- */
-void mt_io_clear(struct mt7612u_dev *d)      { d->io_err = 0; }
-/* Put the accumulator back to a value taken earlier.  For a nested retry that
- * must discard only its OWN failed attempt: there is one accumulator, and the
- * caller's bracket may already have counted failures before the retrying code
- * was reached, so zeroing would silently forgive those too. */
-void mt_io_restore(struct mt7612u_dev *d, unsigned v) { d->io_err = v; }
-unsigned mt_io_errors(struct mt7612u_dev *d) { return d->io_err; }
-
-/* Checked single write, for a caller that wants to fail at the write rather
- * than at a sequence boundary. */
-int mt_wr_chk(struct mt7612u_dev *d, uint32_t addr, uint32_t val)
-{
-	unsigned before = d->io_err;
-
-	mt_wr(d, addr, val);
-	return d->io_err == before ? 0 : -1;
-}
-
-int mt_rmw(struct mt7612u_dev *d, uint32_t addr, uint32_t mask, uint32_t val)
-{
-	uint32_t cur;
-
-	if (mt_rr_chk(d, addr, &cur)) {
-		ERR("rmw 0x%05x skipped: read failed", addr & ~MT_VEND_TYPE_MASK);
-		return -1;
-	}
-	mt_wr(d, addr, (cur & ~mask) | val);
-	return 0;
-}
-
-/*
- * Poll against a real deadline rather than a count of sleeps. One register
- * access can itself cost up to VEND_RETRIES * CTRL_TIMEOUT_MS, so counting
- * iterations would let a caller asking for 200 ms block for seconds.
- */
-int mt_poll(struct mt7612u_dev *d, uint32_t addr, uint32_t mask,
-            uint32_t val, int timeout_us)
-{
-	uint64_t deadline = now_us() + (uint64_t)(timeout_us < 0 ? 0 : timeout_us);
-
-	for (;;) {
-		uint32_t cur;
-
-		if (mt_rr_chk(d, addr, &cur)) {
-			ERR("poll 0x%05x aborted: read failed",
-			    addr & ~MT_VEND_TYPE_MASK);
-			return 0;
-		}
-		if ((cur & mask) == val)
-			return 1;
-		if (now_us() >= deadline)
-			return 0;
-		mt_usleep(1000);
-	}
-}
-
-void mt_single_wr(struct mt7612u_dev *d, uint8_t req, uint16_t off, uint32_t val)
-{
-	if (mt_vendor_req(d, req, REQ_OUT, (uint16_t)(val & 0xffff), off, NULL, 0) < 0)
-		d->io_err++;
-	if (mt_vendor_req(d, req, REQ_OUT, (uint16_t)(val >> 16),
-	                  (uint16_t)(off + 2), NULL, 0) < 0)
-		d->io_err++;
-}
-
-int mt_bulk(struct mt7612u_dev *d, uint8_t ep, void *buf, int len,
-            int *xfered, unsigned timeout_ms)
-{
-	int n = 0;
-	int rc = sync_bulk(d, ep, (unsigned char *)buf, len, &n, timeout_ms);
-	if (xfered) *xfered = n;
-	return rc;
-}
-
-/* mt76x02_wait_for_mac(): MAC_CSR0 reads 0 or ~0 until the core is alive.
- * Both are legitimate values here, which is why this uses the checked read -
- * a transport failure is a different condition from "still coming up". */
-int mt_wait_for_mac(struct mt7612u_dev *d)
-{
-	for (int i = 0; i < 500; i++) {
-		uint32_t v;
-
-		if (!mt_rr_chk(d, MT_MAC_CSR0, &v) && v != 0 && v != ~0u)
-			return 1;
-		mt_usleep(5000);
-	}
-	return 0;
-}
-
 /* Seed the TX power and confirm this really is an MT7612 before anything
  * writes to it. Shared by both open paths. */
 static int mt_identify(struct mt7612u_dev *d, const char **err)
@@ -543,35 +93,6 @@ static int mt_identify(struct mt7612u_dev *d, const char **err)
 		return -1;
 	}
 	return 0;
-}
-
-/*
- * Adopt a handle the caller opened, reset and claimed interface 0 on. No
- * reset here: it would invalidate the caller's own handle. No detach either -
- * a caller that got this far already dealt with the kernel driver.
- */
-void mt_dev_state_init(struct mt7612u_dev *d)
-{
-	/* io_lock is a std::recursive_mutex member, constructed with the device,
-	 * so it needs nothing here. What does: the sync helpers' transfer pool,
-	 * which has to exist before any event thread does (see the field). An
-	 * allocation failure leaves the pool short and the helpers allocate per
-	 * call instead - the cal sentinels (low_gain=-1 etc.) are reset per-tune
-	 * in mt_set_channel_ex(), which always runs before the first PHY tick. */
-	std::lock_guard<std::mutex> lk(d->sync_pool_mu);
-	while (d->sync_pool_n < MT_SYNC_POOL) {
-		struct libusb_transfer *t = libusb_alloc_transfer(0);
-		if (!t)
-			break;
-		d->sync_pool[d->sync_pool_n++] = t;
-	}
-}
-
-void mt_dev_state_destroy(struct mt7612u_dev *d)
-{
-	std::lock_guard<std::mutex> lk(d->sync_pool_mu);
-	while (d->sync_pool_n > 0)
-		libusb_free_transfer(d->sync_pool[--d->sync_pool_n]);
 }
 
 /*
@@ -663,8 +184,9 @@ int mt_adopt(struct mt7612u_dev *d, libusb_device_handle *h,
              libusb_context *ctx, const char **err)
 {
 	if (!h) { if (err) *err = "no USB handle"; return -1; }
-	/* Before mt_identify(): it reads a register, which locks io_lock. */
-	mt_dev_state_init(d);
+	d->diag = mt_diag;
+	/* Before mt_identify(): the sync transfers draw on the pool. */
+	mt76usb_state_init(d);
 	d->h = h;
 	d->ctx = ctx;
 	d->owns_handle = 0;
@@ -889,7 +411,8 @@ int mt_open(struct mt7612u_dev *d, const char **err)
 	int rc;
 
 	/* Both open paths init this before any register I/O; see mt_adopt(). */
-	mt_dev_state_init(d);
+	d->diag = mt_diag;
+	mt76usb_state_init(d);
 
 	if (libusb_init(&d->ctx)) { if (err) *err = "libusb_init failed"; return -1; }
 	d->owns_handle = 1;
@@ -962,7 +485,7 @@ void mt_close(struct mt7612u_dev *d)
 	 * itself takes no lock.  Guarded, so it is a no-op if open never got far
 	 * enough to init it.  Covers mt7612u_close() and bring_up()'s fail path;
 	 * the two open-failure returns that bypass mt_close destroy it directly. */
-	mt_dev_state_destroy(d);
+	mt76usb_state_destroy(d);
 	if (d->wrlog) { fclose(d->wrlog); d->wrlog = NULL; }
 	if (d->mculog) { fclose(d->mculog); d->mculog = NULL; }
 	if (d->transfers_stranded) {
@@ -992,31 +515,6 @@ void mt_close(struct mt7612u_dev *d)
 	if (d->ctx && d->owns_handle) libusb_exit(d->ctx);
 	d->ctx = NULL;
 	unlock_adapter(d);
-}
-
-/* Block write, as mt76u_copy(): one MULTI_WRITE per batch, wValue 0.
- * The kernel uses this for the WCID address table (8 B) and the shared-key
- * table (32 B) - 192 transfers that would otherwise be ~700 4-byte writes. */
-void mt_wr_copy(struct mt7612u_dev *d, uint32_t offset, const void *data, int len)
-{
-	const uint8_t *p = (const uint8_t *)data;
-	uint8_t buf[64];
-
-	/* The hardware wants whole 32-bit words, but only `len` bytes belong to
-	 * the caller. Round the *transfer* up and zero-fill the tail; rounding
-	 * `len` up instead reads past the end of the caller's buffer. */
-	for (int i = 0; i < len; ) {
-		int n = len - i, xfer;
-
-		if (n > (int)sizeof buf) n = (int)sizeof buf;
-		xfer = (n + 3) & ~3;
-		memset(buf, 0, (size_t)xfer);
-		memcpy(buf, p + i, (size_t)n);
-		if (mt_vendor_req(d, MT_VEND_MULTI_WRITE, REQ_OUT, 0,
-		                  (uint16_t)(offset + i), buf, (size_t)xfer) < 0)
-			return;
-		i += n;
-	}
 }
 
 /* --- public lifecycle helpers that belong with the transport --- */

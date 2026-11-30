@@ -1,6 +1,7 @@
 /* Headless guard for the MT76x0U receive path below the radio class: the RX
  * parser (src/mt76x0u/rx.cpp) and the ring's completion callback
- * (src/mt76x0u/async.cpp, through mt0_async_rx_done_for_test).
+ * (the shared ring in src/mt76usb/ring.cpp with this backend's parser plugged
+ * in, through mt76usb_ring_rx_done_for_test).
  *
  * Parser:
  *  - MPDU length from the RXWI, clamped to what the transfer holds;
@@ -81,7 +82,7 @@ int fill(uint8_t *buf, size_t size, unsigned phy, const uint8_t *f, int flen,
 void complete(struct libusb_transfer *t, const char *what) {
   std::atomic<bool> done{false};
   std::thread th([&] {
-    mt0_async_rx_done_for_test(t);
+    mt76usb_ring_rx_done_for_test(t);
     done = true;
   });
   const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -100,7 +101,6 @@ void complete(struct libusb_transfer *t, const char *what) {
 
 int main() {
   struct mt76x0u_dev d{};
-  struct mt0_async *a = new mt0_async{};
   struct libusb_transfer *t = libusb_alloc_transfer(0);
   static uint8_t buf[512];
   uint8_t frame[64];
@@ -147,8 +147,9 @@ int main() {
 
   /* --- ring --------------------------------------------------------------- */
   g_dev = &d;
+  struct mt76usb_ring *a = mt76usb_ring_new_for_test(
+      &mt0_rx_ops, reinterpret_cast<mt76usb_fn>(on_frame), nullptr);
   d.a = a;
-  a->cb = on_frame;
   a->rx_slot[0].d = &d;
   a->rx_slot[0].a = a;
   t->user_data = &a->rx_slot[0];
@@ -193,7 +194,7 @@ int main() {
 
   libusb_free_transfer(t);
   d.a = NULL;
-  delete a;
+  mt76usb_ring_free_for_test(a);
   if (fails) return 1;
   std::printf("mt76x0u_rx_ring: ok\n");
   return 0;

@@ -2,66 +2,27 @@
 #ifndef MT76X0U_INTERNAL_H
 #define MT76X0U_INTERNAL_H
 
-/* Private to src/mt76x0u. Shaped after src/mt7612u/internal.h, cut down to
- * what phase 1 uses: the device, the sync-transfer pool, the RX ring and the
- * MCU channel. Internal symbols are mt0_ (mt7612u's are mt_) so both subtrees
- * link into one libdevourer without colliding. */
+/* Private to src/mt76x0u. The USB transport (EP0 register access, the sync
+ * transfers, the RX ring) is src/mt76usb, shared with src/mt7612u; this
+ * subtree derives its device from mt76usb_dev and keeps the chip code.
+ * Internal symbols are mt0_ (mt7612u's are mt_) so both subtrees link into
+ * one libdevourer without colliding. */
 
-#if defined(__has_include)
-#  if __has_include(<libusb.h>)
-#    include <libusb.h>
-#  else
-#    include <libusb-1.0/libusb.h>
-#  endif
-#else
-#  include <libusb-1.0/libusb.h>
-#endif
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <mutex>
-#include <thread>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
+#include "../mt76usb/mt76usb.h"
 #include "regs.h"
 #include "include/mt76x0u/mt76x0u.h"
 
-#define MT_SYNC_POOL 4   /* pooled transfers for the sync helpers */
-#define MT_RX_RING  16
-#define MT_RX_BUFSZ 4096
+#define MT_EP4_NONE MT76USB_EP4_NONE   /* mt76usb_dev::ep4_owner values */
+#define MT_EP4_RING MT76USB_EP4_RING
+#define MT_EP4_SYNC MT76USB_EP4_SYNC
 
-struct mt76x0u_dev;
-struct mt0_async;
-/* Each slot names its own ring, not dev->a: if a teardown has to leak a ring
- * whose transfers are still in flight, their completions must keep touching
- * the leaked ring and never a replacement one (as in mt7612u). */
-struct mt0_slot {
-	struct mt76x0u_dev *d; struct mt0_async *a; int idx;
-};
-
-/* The MT7612U ring minus its TX half: the MT76x0U port is receive-only, and
- * MCU commands go out synchronously on EP 0x08 (mcu.cpp), not through here. */
-struct mt0_async {
-	struct libusb_transfer *rx[MT_RX_RING];
-	struct mt0_slot rx_slot[MT_RX_RING];
-	uint8_t rx_buf[MT_RX_RING][MT_RX_BUFSZ];
-	/* Guards running, rx_active, rx_inflight, rx_slot[].d and the counters. */
-	std::mutex lock;
-	std::condition_variable_any cv;
-	std::thread evt;
-	int evt_started;
-	int running, rx_active;
-	int rx_inflight;
-	mt76x0u_rx_cb cb;
-	void *cb_user;
-	uint64_t rx_frames, rx_err, rx_dropped, rx_invalid;
-	int no_device;            /* a transfer completed or resubmitted NO_DEVICE */
-};
-
-#define MT_EP4_NONE 0        /* mt76x0u_dev::ep4_owner values */
-#define MT_EP4_RING 1
-#define MT_EP4_SYNC 2
+/* The transport's test seam (tests/mt76x0u_wire_harness). */
+typedef struct mt76usb_io_hook mt0_io_hook;
 
 /* mt76_reg_pair: one register of a random read/write. `reg` is relative to
  * the base the call names (MT_MCU_MEMMAP_WLAN, MT_MCU_MEMMAP_RF). */
@@ -82,24 +43,7 @@ struct mt0_chan_shape {
 	int      radar;       /* a DFS channel (gain adjust, see chan.cpp) */
 };
 
-/* Test seam: when a device carries one, every EP0 vendor request and every
- * synchronous bulk transfer goes here instead of to libusb (the RX ring does
- * not - it is libusb's async API and is not used by the transfer-log tests).
- * Return values are libusb's: bytes transferred / 0, or LIBUSB_ERROR_*.
- * Production code never sets it. */
-struct mt0_io_hook {
-	int (*ctrl)(void *user, uint8_t type, uint8_t req, uint16_t val,
-	            uint16_t idx, uint8_t *data, uint16_t len);
-	int (*bulk)(void *user, uint8_t ep, uint8_t *buf, int len, int *xfered,
-	            unsigned timeout_ms);
-	void *user;
-};
-
-struct mt76x0u_dev {
-	libusb_context       *ctx;
-	libusb_device_handle *h;
-	const struct mt0_io_hook *io_hook;  /* tests only; see mt0_io_hook */
-
+struct mt76x0u_dev : mt76usb_dev {
 	uint32_t rev;             /* MT_ASIC_VERSION, e.g. 0x76100044 */
 	uint32_t mac_rev;         /* MT_MAC_CSR0 */
 	int      is_mt7630;       /* mt76_chip() == 0x7630 (mt76x0.h) */
@@ -153,58 +97,54 @@ struct mt76x0u_dev {
 	int      rp_len;
 	uint32_t rp_base;
 	int      rp_filled;
-	/* Who reads EP 4 (0x84): the RX ring, a synchronous drainer, or nobody.
-	 * mcu_wait_resp() drains EP 4 only when nobody does - data parked there
-	 * holds back MCU replies on EP 5 (measured on the MT7612U, same DMA). */
-	std::atomic<int> ep4_owner{MT_EP4_NONE};
-	/* Recursive: an MCU send holds it and nests vendor requests. */
-	std::recursive_mutex io_lock;
-
-	unsigned io_err;          /* EP0 transfers that exhausted their retries */
-	int      ep0_quiet;       /* set: an EP0 request that exhausts its retries
-	                           * is not logged (the caller expects some) */
-	int      ep0_tries;       /* 0: VEND_RETRIES; else this many attempts */
-	int      transfers_stranded; /* libusb still owns a cancelled transfer */
-	std::mutex sync_pool_mu;
-	struct libusb_transfer *sync_pool[MT_SYNC_POOL];
-	int      sync_pool_n;
-
-	struct mt0_async *a;
-	FILE    *wrlog;           /* oracle-diff log of EP0 writes, or NULL */
-	FILE    *mculog;          /* oracle-diff log of MCU commands, or NULL */
+	FILE    *mculog = nullptr;  /* oracle-diff log of MCU commands, or NULL */
 };
 
-/* --- usb.cpp --- */
+/* --- usb.cpp: open / close -------------------------------------------- */
 /* Open a device whose I/O all goes through `hook` (tests/mt76x0u_wire_harness). */
-struct mt76x0u_dev *mt0_open_hooked(const struct mt0_io_hook *hook, int no_2ghz,
+struct mt76x0u_dev *mt0_open_hooked(const mt0_io_hook *hook, int no_2ghz,
                                     const char **err);
-void     mt0_dev_state_init(struct mt76x0u_dev *d);
-void     mt0_dev_state_destroy(struct mt76x0u_dev *d);
 int      mt0_adopt(struct mt76x0u_dev *d, libusb_device_handle *h,
                    libusb_context *ctx, const char **err);
 void     mt0_close(struct mt76x0u_dev *d);
-int      mt0_rr_chk(struct mt76x0u_dev *d, uint32_t addr, uint32_t *val);
-uint32_t mt0_rr(struct mt76x0u_dev *d, uint32_t addr);
-void     mt0_wr(struct mt76x0u_dev *d, uint32_t addr, uint32_t val);
-int      mt0_rmw(struct mt76x0u_dev *d, uint32_t addr, uint32_t mask, uint32_t val);
-int      mt0_wr_chk(struct mt76x0u_dev *d, uint32_t addr, uint32_t val);
-void     mt0_io_clear(struct mt76x0u_dev *d);
-void     mt0_io_restore(struct mt76x0u_dev *d, unsigned v);
-unsigned mt0_io_errors(struct mt76x0u_dev *d);
+
+/* --- the shared transport (src/mt76usb), under this subtree's names ------ */
+inline int      mt0_rr_chk(struct mt76x0u_dev *d, uint32_t addr, uint32_t *val)
+{ return mt76usb_rr_chk(d, addr, val); }
+inline uint32_t mt0_rr(struct mt76x0u_dev *d, uint32_t addr) { return mt76usb_rr(d, addr); }
+inline void     mt0_wr(struct mt76x0u_dev *d, uint32_t addr, uint32_t val) { mt76usb_wr(d, addr, val); }
+inline int      mt0_rmw(struct mt76x0u_dev *d, uint32_t addr, uint32_t mask, uint32_t val)
+{ return mt76usb_rmw(d, addr, mask, val); }
+inline int      mt0_wr_chk(struct mt76x0u_dev *d, uint32_t addr, uint32_t val)
+{ return mt76usb_wr_chk(d, addr, val); }
+inline void     mt0_io_clear(struct mt76x0u_dev *d) { mt76usb_io_clear(d); }
+inline void     mt0_io_restore(struct mt76x0u_dev *d, unsigned v) { mt76usb_io_restore(d, v); }
+inline unsigned mt0_io_errors(struct mt76x0u_dev *d) { return mt76usb_io_errors(d); }
 #define  mt0_set(d, a, v)   mt0_rmw(d, a, v, v)
 #define  mt0_clear(d, a, v) mt0_rmw(d, a, v, 0)
-int      mt0_poll(struct mt76x0u_dev *d, uint32_t addr, uint32_t mask,
-                  uint32_t val, int timeout_us);
-int      mt0_vendor_req(struct mt76x0u_dev *d, uint8_t req, uint8_t type,
-                        uint16_t val, uint16_t idx, void *buf, size_t len);
-void     mt0_wr_copy(struct mt76x0u_dev *d, uint32_t offset, const void *data, int len);
-void     mt0_single_wr(struct mt76x0u_dev *d, uint8_t req, uint16_t off, uint32_t val);
-int      mt0_bulk(struct mt76x0u_dev *d, uint8_t ep, void *buf, int len,
-                  int *xfered, unsigned timeout_ms);
-int      mt0_wait_for_mac(struct mt76x0u_dev *d);
-void     mt0_usleep(unsigned us);
-/* Drain EP 4 synchronously; see the definition. */
-size_t   mt0_rx_flush(struct mt76x0u_dev *d, int *reads_left = nullptr);
+/* mt76_poll: at most timeout/10 + 1 reads (the kernel's read budget). */
+inline int      mt0_poll(struct mt76x0u_dev *d, uint32_t addr, uint32_t mask,
+                         uint32_t val, int timeout)
+{ return mt76usb_poll(d, addr, mask, val, timeout); }
+/* mt76_poll_msec: at most timeout_ms/10 + 1 reads, 10 ms apart. */
+inline int      mt0_poll_msec(struct mt76x0u_dev *d, uint32_t addr, uint32_t mask,
+                              uint32_t val, int timeout_ms)
+{ return mt76usb_poll_msec(d, addr, mask, val, timeout_ms); }
+inline int      mt0_vendor_req(struct mt76x0u_dev *d, uint8_t req, uint8_t type,
+                               uint16_t val, uint16_t idx, void *buf, size_t len)
+{ return mt76usb_vendor_req(d, req, type, val, idx, buf, len); }
+inline void     mt0_wr_copy(struct mt76x0u_dev *d, uint32_t offset, const void *data, int len)
+{ mt76usb_wr_copy(d, offset, data, len); }
+inline void     mt0_single_wr(struct mt76x0u_dev *d, uint8_t req, uint16_t off, uint32_t val)
+{ mt76usb_single_wr(d, req, off, val); }
+inline int      mt0_bulk(struct mt76x0u_dev *d, uint8_t ep, void *buf, int len,
+                         int *xfered, unsigned timeout_ms)
+{ return mt76usb_bulk(d, ep, buf, len, xfered, timeout_ms); }
+inline int      mt0_wait_for_mac(struct mt76x0u_dev *d) { return mt76usb_wait_for_mac(d); }
+inline void     mt0_usleep(unsigned us) { mt76usb_usleep(us); }
+/* Drain EP 4 synchronously; see mt76usb_rx_flush. */
+inline size_t   mt0_rx_flush(struct mt76x0u_dev *d, int *reads_left = nullptr)
+{ return mt76usb_rx_flush(d, reads_left); }
 
 /* --- mcu.cpp --- */
 int mt0_mcu_send(struct mt76x0u_dev *d, int cmd, const void *data, int len, int wait_resp);
@@ -316,7 +256,7 @@ int mt0_fw_load(struct mt76x0u_dev *d, const uint8_t *blob, size_t n,
                 int force, int *uploaded);
 
 /* --- rx.cpp --- */
-#define MT_RX_PARSE_INVALID (-2)  /* the rate word's PHY field is invalid */
+#define MT_RX_PARSE_INVALID MT76USB_RX_INVALID  /* the rate word's PHY field is invalid */
 /* One completed EP 0x84 transfer -> one MPDU. Returns its length (no FCS:
  * the MAC strips it), 0 if unusable, MT_RX_PARSE_INVALID for a bad PHY.
  * *frame points into buf (the L2 pad is folded out in place). Takes no lock
@@ -333,12 +273,13 @@ void mt0_mac_rx_disable(struct mt76x0u_dev *d);
 int  mt0_mac_stop(struct mt76x0u_dev *d);
 
 /* --- async.cpp --- */
+/* The shared ring (src/mt76usb/ring.cpp) with this backend's parser. */
 int  mt0_async_start(struct mt76x0u_dev *d, mt76x0u_rx_cb cb, void *user);
-/* 0 when every transfer came back, -1 when the ring had to be leaked. */
+/* 0 when every transfer came back, -1 when the ring had to be leaked,
+ * MT76USB_RING_STOP_REFUSED from inside the RX callback. */
 int  mt0_async_stop(struct mt76x0u_dev *d);
-/* Test hook: runs the RX completion callback on a hand-filled transfer.
- * Exists only for tests/mt76x0u_rx_ring_selftest.cpp; not API. */
-void mt0_async_rx_done_for_test(struct libusb_transfer *t);
+/* The parse/deliver pair the ring calls; exposed for the ring selftest. */
+extern const struct mt76usb_rx_ops mt0_rx_ops;
 
 /* Diagnostics: one line "devourer [X] mt76x0u: ..." on stderr unless a sink
  * is installed (mt76x0u_set_log_sink). */

@@ -16,7 +16,7 @@
 
 int mt0_mac_start(struct mt76x0u_dev *d)
 {
-	if (!(d->a && d->a->rx_active) ||
+	if (!mt76usb_ring_rx_active(d) ||
 	    d->ep4_owner.load(std::memory_order_acquire) != MT_EP4_RING) {
 		ERR("MAC start refused: no RX ring draining EP 0x84 - start it first");
 		return -1;
@@ -46,12 +46,12 @@ int mt0_mac_start(struct mt76x0u_dev *d)
 	 * with only one set. The TX engine idles - nothing is ever queued. */
 	mt0_wr(d, MT_MAC_SYS_CTRL, MT_MAC_SYS_CTRL_ENABLE_TX | MT_MAC_SYS_CTRL_ENABLE_RX);
 	d->mac_started = 1;
-	/* mt76x02_wait_for_wpdma(dev, 50): 50 us, i.e. one read over USB. */
+	/* mt76x02_wait_for_wpdma(dev, 50): six reads. */
 	if (!mt0_poll(d, MT_WPDMA_GLO_CFG,
 	              MT_WPDMA_GLO_CFG_TX_DMA_BUSY | MT_WPDMA_GLO_CFG_RX_DMA_BUSY,
 	              0, 50))
 		WARN("MAC start: WPDMA busy right after enabling RX (the kernel "
-		     "fails here; a USB read takes longer than its 50 us budget)");
+		     "fails the start here)");
 	return 0;
 }
 
@@ -133,8 +133,11 @@ int mt76x0u_stop(struct mt76x0u_dev *d)
 {
 	if (!d)
 		return -1;
-	/* The kernel checks the USB TX DMA first (mt76x0u_stop). */
+	/* mt76x0u_stop: the USB TX DMA, the MAC, then the USB RX DMA. */
 	if (!mt0_poll(d, MT_USB_DMA_CFG, MT_USB_DMA_CFG_TX_BUSY, 0, 1000))
 		WARN("TX DMA did not stop");
-	return mt0_mac_stop(d);
+	const int rc = mt0_mac_stop(d);
+	if (!mt0_poll(d, MT_USB_DMA_CFG, MT_USB_DMA_CFG_RX_BUSY, 0, 1000))
+		WARN("RX DMA did not stop");
+	return rc;
 }

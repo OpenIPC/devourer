@@ -2,24 +2,11 @@
 #ifndef MT7612U_INTERNAL_H
 #define MT7612U_INTERNAL_H
 
-/* The rest of this project includes <libusb.h> and lets the build system
- * supply the include directory; the standalone Makefile here has no
- * pkg-config step, and most distributions install the header under
- * libusb-1.0/. Try the project's spelling first, fall back to the
- * distribution path. */
-#if defined(__has_include)
-#  if __has_include(<libusb.h>)
-#    include <libusb.h>
-#  else
-#    include <libusb-1.0/libusb.h>
-#  endif
-#else
-#  include <libusb-1.0/libusb.h>
-#endif
-/* C++ only: the sync members below are std:: types, chosen over pthreads
- * because MSVC has no <pthread.h> and devourer builds Windows first-class.
- * Nothing outside this subtree includes this header; the public C ABI in
- * include/mt7612u/mt7612u.h is unaffected and stays C-includable. */
+/* The USB transport is src/mt76usb, shared with src/mt76x0u: this subtree
+ * derives its device from mt76usb_dev and calls the transport through the
+ * mt_ wrappers below. C++ only (std:: sync types: MSVC has no <pthread.h>);
+ * nothing outside the subtree includes this header, and the public C ABI in
+ * include/mt7612u/mt7612u.h stays C-includable. */
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -28,6 +15,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
+#include "../mt76usb/mt76usb.h"
 #include "StationIdentity.h"
 #include "regs.h"
 #include "Mt7612uRxCorr.h"
@@ -82,30 +70,23 @@ struct mt7612u_cal {
 	 * RX hot path does no cross-thread write at all. */
 };
 
-#define MT_SYNC_POOL 4   /* pooled transfers for the sync helpers */
-#define MT_RX_RING  16
-/* 16 slots, not 32: the slots now carry a full aggregate, so this is the
- * difference between 256 KB and 512 KB of ring. Depth is not what buys
- * throughput here - see "Async rings bought no throughput" in
- * docs/mt7612u.md - and soak/ampdu were re-measured after the change. */
-#define MT_TX_RING  16
-#define MT_RX_BUFSZ 4096
+#define MT_RX_RING  MT76USB_RX_RING
+#define MT_TX_RING  MT76USB_TX_RING
+#define MT_RX_BUFSZ MT76USB_RX_BUFSZ
 #define MT_USB_AGG_BUF  16384   /* one aggregated bulk-OUT transfer */
 
 /*
- * ONE ceiling for everything that reaches the async ring.
+ * ONE ceiling for everything that reaches the async ring (one slot of the
+ * shared ring's TX half, MT76USB_TX_BUFSZ).
  *
  * This was 2048 while mt_tx_raw() built up to MT_TX_BUF_MAX (4096) and
  * mt7612u_send_packets() up to MT_USB_AGG_BUF (16384), and both route through
  * the ring whenever an RX loop is running - which is the normal integrated
  * shape. So a frame over ~2 KB was refused after being built, and every
  * multi-frame batch reported zero accepted. The sync path has no ring, which
- * is exactly why the mtu sweep never saw it.
- *
- * Sized to the aggregate buffer and checked at compile time below, so a future
- * change to either builder cannot silently reintroduce the mismatch.
+ * is exactly why the mtu sweep never saw it. Checked at compile time below.
  */
-#define MT_TX_BUFSZ MT_USB_AGG_BUF
+#define MT_TX_BUFSZ MT76USB_TX_BUFSZ
 
 /*
  * One page, matching MT_RX_BUFSZ. The old 2048 silently capped a single frame
@@ -129,54 +110,14 @@ typedef char mt_tx_ceiling_covers_single_frame[MT_TX_BUF_MAX <= MT_TX_BUFSZ ? 1 
 typedef char mt_tx_ceiling_covers_aggregate[MT_USB_AGG_BUF <= MT_TX_BUFSZ ? 1 : -1];
 #define MT_USB_AGG_MAX  32      /* frames chained per transfer */
 
-struct mt7612u_dev;
-struct mt_async;
-/* Each slot names its own ring, not dev->a: if a teardown has to leak a ring
- * whose transfers are still in flight, their completions must keep touching
- * the leaked ring and never a replacement one. */
-struct mt_slot {
-	struct mt7612u_dev *d; struct mt_async *a; int idx;
-	int nframes;   /* TX: frames in the slot's transfer (an aggregate: >1) */
-	int submitted; /* TX: submitted since the slot was last reserved */
-};
+#define MT_EP4_NONE MT76USB_EP4_NONE   /* mt76usb_dev::ep4_owner values */
+#define MT_EP4_RING MT76USB_EP4_RING
+#define MT_EP4_SYNC MT76USB_EP4_SYNC
 
-struct mt_async {
-	struct libusb_transfer *rx[MT_RX_RING], *tx[MT_TX_RING];
-	struct mt_slot rx_slot[MT_RX_RING], tx_slot[MT_TX_RING];
-	uint8_t rx_buf[MT_RX_RING][MT_RX_BUFSZ];
-	uint8_t tx_buf[MT_TX_RING][MT_TX_BUFSZ];
-	int     tx_busy[MT_TX_RING];
-	/* Guards running, stopping, rx_active, tx_busy[], tx_inflight,
-	 * rx_inflight, tx_slot[].d/.nframes/.submitted and rx_slot[].d - all
-	 * of which the event thread reads or writes alongside the caller. */
-	std::mutex lock;
-	/* condition_variable_any, not condition_variable: it waits on any
-	 * BasicLockable, so every site below keeps the plain lock()/unlock()
-	 * shape the pthread code had instead of being restructured around
-	 * unique_lock. The waits here are teardown and TX back-pressure, not a
-	 * hot path, so the extra indirection costs nothing measurable. */
-	std::condition_variable_any cv;
-	std::thread evt;
-	int evt_started;
-	int running, rx_active;
-	/* Set by mt_async_stop() before its cancel pass: no TX transfer may be
-	 * submitted after it, since one would miss the cancel and, carrying no
-	 * timeout, could hold the ring past the stop's wait. */
-	int stopping;
-	int tx_inflight, rx_inflight;
-	mt7612u_rx_cb cb;
-	void *cb_user;
-	uint64_t tx_submitted, tx_done_n, tx_err, rx_frames, rx_err, rx_invalid;
-	uint64_t rx_dropped;      /* parser rejects: length, and invalid PHY too */
-};
-
-#define MT_EP4_NONE 0        /* mt7612u_dev::ep4_owner values */
-#define MT_EP4_RING 1
-#define MT_EP4_SYNC 2
-
-struct mt7612u_dev {
-	libusb_context       *ctx;
-	libusb_device_handle *h;
+/* The transport state (handle, context, io_lock, io_err, the EP 4 owner, the
+ * sync pool, the ring, tx_wire_failed) is the mt76usb_dev base; see
+ * src/mt76usb/mt76usb.h for each field's reasoning. */
+struct mt7612u_dev : mt76usb_dev {
 	int      kernel_was_attached;
 	int      keep_detached;
 	/* 0 when the handle and context were handed in by a caller that keeps
@@ -194,26 +135,8 @@ struct mt7612u_dev {
 	 * then: an unconditional drain costs a guaranteed 5 ms bulk timeout on
 	 * every command, including the 3-6 inside each tune. */
 	uint8_t  mcu_stale_pending;
-	/* Who reads EP 4: MT_EP4_NONE, _RING or _SYNC. On the device rather than
-	 * the ring because it must outlive mt_async_stop()'s free of d->a:
-	 * mcu_wait_resp() reads it from the PHY tick, which can overlap a ring
-	 * teardown (Mt7612uRadio::StopRxLoop runs that without _mu). RING is
-	 * claimed under io_lock before the first RX transfer is submitted, so it
-	 * cannot land between that check and its drain, and released only once
-	 * no RX transfer is left in flight; SYNC is held from
-	 * mt_mac_start(MT_RX_DRAIN_SYNC) until the receiver is switched off. Every
-	 * transition is a compare-exchange from the expected owner, so one owner
-	 * never clears another's claim. */
-	std::atomic<int> ep4_owner{MT_EP4_NONE};
 	uint8_t  chan;
 	uint8_t  bw;
-	/* Recursive: the PHY tick holds this and then nests mt_vendor_req /
-	 * mt_mcu_send, which take it again. As a member it is constructed with
-	 * the device, which is what retires the old io_lock_ready flag: a zeroed
-	 * pthread_mutex_t was a valid NON-recursive lock, so a path that skipped
-	 * the explicit init (the adopt path once did) self-deadlocked the tick.
-	 * That failure is now unrepresentable. */
-	std::recursive_mutex io_lock;
 	/* Observe-but-do-not-repair, for wedge experiments.  A field, not a
 	 * getenv - the tool that wants the behaviour sets it before mt_open()
 	 * (bringup does). True of the library as a whole now: the selector moved
@@ -244,24 +167,6 @@ struct mt7612u_dev {
 	struct mt_rate_power rate_power;
 	struct mt7612u_cal cal;
 
-	unsigned io_err;          /* EP0 transfers that exhausted their retries */
-	int      transfers_stranded; /* libusb still owns a cancelled ring */
-	/* Frames whose bulk transfer was submitted and then did not complete -
-	 * errored, cancelled at a ring stop, or stranded with it - so may not
-	 * have reached the chip: an upper bound, as mt7612u_tx_wire_failed()
-	 * documents. Per device, so it outlives a ring restart; counted in
-	 * FRAMES, not transfers. */
-	std::atomic<uint64_t> tx_wire_failed{0};
-	/* libusb_transfer objects for the synchronous helpers (usb.cpp), taken
-	 * from here rather than allocated per call. Allocated in
-	 * mt_dev_state_init(), i.e. before any event thread exists, so the
-	 * thread's first lock of a transfer's mutex is ordered after its
-	 * initialisation by thread creation - a per-call allocation is ordered
-	 * only through the kernel's URB handoff, which ThreadSanitizer cannot
-	 * see and reports. Empty pool = allocate fresh (correct, just noisier). */
-	std::mutex sync_pool_mu;
-	struct libusb_transfer *sync_pool[MT_SYNC_POOL];
-	int      sync_pool_n;
 	uint16_t max_mpdu_rx;     /* from MT_MAX_LEN_CFG at init, less the FCS */
 	uint64_t stats_last_us;   /* previous mt7612u_link_stats() mark */
 	int      ch_time_armed;   /* channel timers configured and zeroed */
@@ -301,23 +206,10 @@ struct mt7612u_dev {
 	 * (bytes 10 and 16 of the 24-byte management header beacon_split()
 	 * requires), so one memcpy covers them. */
 	uint8_t  beacon_ident[12];
-	struct mt_async *a;
-	FILE    *wrlog;
-	FILE    *mculog;
+	FILE    *mculog = nullptr;
 };
 
-/* --- usb.c --- */
-/* Per-device state both open paths need before ANY register I/O.
- *
- * This used to construct the recursive io_lock, and existed because both
- * mt_open() and mt_adopt() reach mt_vendor_req() (which locks it) during
- * identification, so a path that skipped it locked an uninitialised mutex.
- * io_lock is a std::recursive_mutex member now, constructed with the device,
- * so that hazard is gone and both functions are empty - kept as named seams
- * because the calibration sentinels belong to the same step, and because two
- * public open paths and one close path call them. */
-void     mt_dev_state_init(struct mt7612u_dev *d);
-void     mt_dev_state_destroy(struct mt7612u_dev *d);
+/* --- usb.cpp: open / close (the transport itself is src/mt76usb) --- */
 int      mt_open(struct mt7612u_dev *d, const char **err);
 /* Adopt a handle the caller already opened, reset and claimed. */
 int      mt_adopt(struct mt7612u_dev *d, libusb_device_handle *h,
@@ -331,15 +223,6 @@ int      mt_adopt(struct mt7612u_dev *d, libusb_device_handle *h,
  */
 void     mt_recover_usb(struct mt7612u_dev *d);
 void     mt_close(struct mt7612u_dev *d);
-/* Checked read: 0 on success with *val filled, -1 on transport failure.
- * Prefer this anywhere the value drives a decision - 0xffffffff is a real
- * register value here and cannot serve as an error sentinel. */
-int      mt_rr_chk(struct mt7612u_dev *d, uint32_t addr, uint32_t *val);
-uint32_t mt_rr(struct mt7612u_dev *d, uint32_t addr);
-void     mt_wr(struct mt7612u_dev *d, uint32_t addr, uint32_t val);
-/* Returns -1 without writing when the read half fails. */
-int      mt_rmw(struct mt7612u_dev *d, uint32_t addr, uint32_t mask, uint32_t val);
-int      mt_wr_chk(struct mt7612u_dev *d, uint32_t addr, uint32_t val);
 /* Re-check a station arm against what MT_MAC_ADDR holds after a write to it:
  * drop it on a verified move, keep it (and say so) when the register cannot
  * be read, and with `allow_restore` re-arm one this operation dropped once
@@ -350,25 +233,44 @@ void     mt7612u_station_identity_check(struct mt7612u_dev *d, const char *who,
  * beacon path takes MT_MAC_ADDR through here too. src/mt7612u/caps.cpp. */
 int      mt7612u_set_ack_responder_as(struct mt7612u_dev *d,
                                       const uint8_t mac[6], const char *who);
-/* Register-I/O failure accumulator; see the comment above mt_io_clear(). */
-void     mt_io_clear(struct mt7612u_dev *d);
-/* Restore a previously sampled accumulator; see the note in usb.c. */
-void     mt_io_restore(struct mt7612u_dev *d, unsigned v);
-unsigned mt_io_errors(struct mt7612u_dev *d);
+/* --- the shared transport (src/mt76usb), under this subtree's names ------ */
+/* Checked read: 0 on success with *val filled, -1 on transport failure.
+ * Prefer this anywhere the value drives a decision - 0xffffffff is a real
+ * register value here and cannot serve as an error sentinel. */
+inline int      mt_rr_chk(struct mt7612u_dev *d, uint32_t addr, uint32_t *val)
+{ return mt76usb_rr_chk(d, addr, val); }
+inline uint32_t mt_rr(struct mt7612u_dev *d, uint32_t addr) { return mt76usb_rr(d, addr); }
+inline void     mt_wr(struct mt7612u_dev *d, uint32_t addr, uint32_t val) { mt76usb_wr(d, addr, val); }
+/* Returns -1 without writing when the read half fails. */
+inline int      mt_rmw(struct mt7612u_dev *d, uint32_t addr, uint32_t mask, uint32_t val)
+{ return mt76usb_rmw(d, addr, mask, val); }
+inline int      mt_wr_chk(struct mt7612u_dev *d, uint32_t addr, uint32_t val)
+{ return mt76usb_wr_chk(d, addr, val); }
+/* Register-I/O failure accumulator; see mt76usb_io_clear(). */
+inline void     mt_io_clear(struct mt7612u_dev *d) { mt76usb_io_clear(d); }
+inline void     mt_io_restore(struct mt7612u_dev *d, unsigned v) { mt76usb_io_restore(d, v); }
+inline unsigned mt_io_errors(struct mt7612u_dev *d) { return mt76usb_io_errors(d); }
 #define  mt_set(d, a, v)   mt_rmw(d, a, v, v)
 #define  mt_clear(d, a, v) mt_rmw(d, a, v, 0)
-/* Poll until (rr(addr) & mask) == val. Returns 1 on success, 0 on timeout. */
-int      mt_poll(struct mt7612u_dev *d, uint32_t addr, uint32_t mask,
-                 uint32_t val, int timeout_us);
-int      mt_vendor_req(struct mt7612u_dev *d, uint8_t req, uint8_t type,
-                       uint16_t val, uint16_t idx, void *buf, size_t len);
+/* Poll until (rr(addr) & mask) == val against a wall-clock deadline: what
+ * this backend's call sites were measured with (mt76usb_poll_deadline).
+ * 1 on success, 0 on timeout. */
+inline int      mt_poll(struct mt7612u_dev *d, uint32_t addr, uint32_t mask,
+                        uint32_t val, int timeout_us)
+{ return mt76usb_poll_deadline(d, addr, mask, val, timeout_us); }
+inline int      mt_vendor_req(struct mt7612u_dev *d, uint8_t req, uint8_t type,
+                              uint16_t val, uint16_t idx, void *buf, size_t len)
+{ return mt76usb_vendor_req(d, req, type, val, idx, buf, len); }
 /* Two 16-bit halves, as mt76u_single_wr(). Used for the FCE DMA regs. */
-void     mt_wr_copy(struct mt7612u_dev *d, uint32_t offset, const void *data, int len);
-void     mt_single_wr(struct mt7612u_dev *d, uint8_t req, uint16_t off, uint32_t val);
-int      mt_bulk(struct mt7612u_dev *d, uint8_t ep, void *buf, int len,
-                 int *xfered, unsigned timeout_ms);
-int      mt_wait_for_mac(struct mt7612u_dev *d);
-void     mt_usleep(unsigned us);
+inline void     mt_wr_copy(struct mt7612u_dev *d, uint32_t offset, const void *data, int len)
+{ mt76usb_wr_copy(d, offset, data, len); }
+inline void     mt_single_wr(struct mt7612u_dev *d, uint8_t req, uint16_t off, uint32_t val)
+{ mt76usb_single_wr(d, req, off, val); }
+inline int      mt_bulk(struct mt7612u_dev *d, uint8_t ep, void *buf, int len,
+                        int *xfered, unsigned timeout_ms)
+{ return mt76usb_bulk(d, ep, buf, len, xfered, timeout_ms); }
+inline int      mt_wait_for_mac(struct mt7612u_dev *d) { return mt76usb_wait_for_mac(d); }
+inline void     mt_usleep(unsigned us) { mt76usb_usleep(us); }
 
 /* --- mcu.c --- */
 int mt_mcu_send(struct mt7612u_dev *d, int cmd, const void *data, int len, int wait_resp);
@@ -406,7 +308,8 @@ int mt_mac_start(struct mt7612u_dev *d, int enable_rx);
  * *reads_left reads (64 when reads_left is null), decrementing *reads_left per
  * read. Returns the bytes drained; a timed-out read reporting a full buffer is
  * not counted (see the definition). */
-size_t mt_rx_flush(struct mt7612u_dev *d, int *reads_left = nullptr);
+inline size_t mt_rx_flush(struct mt7612u_dev *d, int *reads_left = nullptr)
+{ return mt76usb_rx_flush(d, reads_left); }
 int mt_mac_stop(struct mt7612u_dev *d);
 /*
  * Silence the receiver while leaving TX up. Must run BEFORE the EP 4 ring is
@@ -470,17 +373,18 @@ struct mt_async_stats {
 };
 void mt_async_stats(struct mt7612u_dev *d, struct mt_async_stats *out);
 void mt_async_note_invalid(struct mt7612u_dev *d);
-/* Test hook: runs the RX ring's completion callback on `t`. Lets a headless
- * test drive rx_done with a hand-filled transfer - no context, no device.
- * Exists only for tests/mt7612u_rx_ring_selftest.cpp; not API. */
-void mt_async_rx_done_for_test(struct libusb_transfer *t);
+/* The parse/deliver pair the shared ring calls; exposed for the ring
+ * selftest (tests/mt7612u_rx_ring_selftest.cpp). */
+extern const struct mt76usb_rx_ops mt_rx_ops;
 int  mt_async_start(struct mt7612u_dev *d, mt7612u_rx_cb cb, void *user);
-void mt_async_stop(struct mt7612u_dev *d);
+/* 0, -1 when the ring had to be leaked, MT76USB_RING_STOP_REFUSED from the
+ * RX callback. */
+int  mt_async_stop(struct mt7612u_dev *d);
 int  mt_async_tx_submit(struct mt7612u_dev *d, const uint8_t *buf, int len,
                         int nframes);
 
 /* --- rx.c --- */
-#define MT_RX_PARSE_INVALID (-2)  /* mt_rx_parse: the rate word's PHY is invalid */
+#define MT_RX_PARSE_INVALID MT76USB_RX_INVALID  /* mt_rx_parse: the rate word's PHY is invalid */
 int mt_rx_parse(struct mt7612u_dev *d, uint8_t *buf, int n,
                 const uint8_t **frame, struct mt7612u_rx_info *info);
 int mt_rx_one(struct mt7612u_dev *d, uint8_t *buf, int bufsize,

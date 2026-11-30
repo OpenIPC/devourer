@@ -47,7 +47,7 @@ static void set_wlan_state(struct mt76x0u_dev *d, uint32_t val, int enable)
 	mt0_wr(d, MT_WLAN_FUN_CTRL, val);
 	mt0_usleep(20);
 
-	if (enable && !mt0_poll(d, MT_CMB_CTRL, mask, mask, 2000000))
+	if (enable && !mt0_poll(d, MT_CMB_CTRL, mask, mask, 2000))
 		ERR("PLL and XTAL check failed");
 }
 
@@ -258,7 +258,8 @@ static int init_hardware(struct mt76x0u_dev *d)
 	}
 	if (init_mac_registers(d))
 		return -1;
-	if (!mt0_poll(d, MT_MAC_STATUS, MT_MAC_STATUS_TX | MT_MAC_STATUS_RX, 0, 100000)) {
+	/* mt76x02_wait_for_txrx_idle */
+	if (!mt0_poll_msec(d, MT_MAC_STATUS, MT_MAC_STATUS_TX | MT_MAC_STATUS_RX, 0, 100)) {
 		ERR("MAC TX/RX not idle");
 		return -1;
 	}

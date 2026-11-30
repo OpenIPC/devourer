@@ -460,8 +460,6 @@ static void test_ht_bandwidth(void)
  */
 static void test_tx_ring_ceiling(void)
 {
-	struct mt_async probe;
-
 	printf("async ring ceiling:\n");
 
 	if (MT_TX_BUFSZ < MT_TX_BUF_MAX) {
@@ -476,9 +474,9 @@ static void test_tx_ring_ceiling(void)
 	}
 	/* A full 16 KB aggregate must fit one slot with nothing left over to
 	 * split, which is what mt_async_tx_submit() length-checks against. */
-	if (sizeof probe.tx_buf[0] < (size_t)MT_USB_AGG_BUF) {
-		printf("  FAIL slot storage %zu < aggregate %d\n",
-		       sizeof probe.tx_buf[0], MT_USB_AGG_BUF);
+	if ((size_t)MT76USB_TX_BUFSZ < (size_t)MT_USB_AGG_BUF) {
+		printf("  FAIL slot storage %d < aggregate %d\n",
+		       MT76USB_TX_BUFSZ, MT_USB_AGG_BUF);
 		fails++;
 	}
 	/* Negative control: if the ring were still 2048 the first two checks

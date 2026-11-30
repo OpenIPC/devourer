@@ -148,7 +148,7 @@ static int efuse_read(struct mt76x0u_dev *d, uint16_t addr, uint8_t *data,
 	val |= MT_EFUSE_CTRL_KICK;
 	mt0_wr(d, MT_EFUSE_CTRL, val);
 
-	if (!mt0_poll(d, MT_EFUSE_CTRL, MT_EFUSE_CTRL_KICK, 0, 1000000)) {
+	if (!mt0_poll_msec(d, MT_EFUSE_CTRL, MT_EFUSE_CTRL_KICK, 0, 1000)) {
 		ERR("EFUSE read at 0x%03x timed out", addr);
 		return -1;
 	}

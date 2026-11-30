@@ -383,6 +383,16 @@ if(DEVOURER_JAGUAR2_8821C)
     target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_JAGUAR2_8821C=1)
 endif()
 
+# --- MediaTek USB transport (shared) ---
+# The USB transport both MediaTek backends share (src/mt76usb): compiled once
+# when either is on.
+if(DEVOURER_MT7612U OR DEVOURER_MT76X0U)
+    target_sources(devourer PRIVATE
+        src/mt76usb/usb.cpp
+        src/mt76usb/ring.cpp
+        src/mt76usb/mt76usb.h)
+endif()
+
 # --- MediaTek MT7612U (MT7662 MAC) ---
 # Note the option gates only the COMPILE. Mt7612uUsbIds.h is header-only and is
 # included unconditionally by WiFiDriver.cpp, so a default OFF build still

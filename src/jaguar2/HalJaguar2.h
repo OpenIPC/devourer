@@ -256,6 +256,9 @@ public:
    * re-applies it on a band change once bring-up has granted the antenna; nothing else did, so a
    * retune across bands kept the bring-up band's front-end path. */
   void coex_switch_antenna(bool is_5g);
+  /* bring-up start: no grant yet, so its set_channel_bw must not write the switch (a re-Init in
+   * another band would otherwise write it before the grant and IQK) */
+  void coex_forget() { _coex_ant_5g = -1; }
 
   /* phydm_rfe_8822b_init: RFE chip-top-mux init (0x64/0x4c/0x40 top mux, 0x1990
    * s0/s1 select, 0x974 in/out). The kernel runs this from odm_dm_init

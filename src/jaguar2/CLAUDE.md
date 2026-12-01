@@ -87,7 +87,7 @@ Jaguar1 (shared `PhyTableLoader`).
   on 36 RSSI at the ch-36 bring-up's. Raw IQ (fixed IGI 0x30, CCA off,
   median of the 10th-percentile PSD, DC excluded), opened on ch 13 vs 116,
   measured on 13 / 116: before 69.4 / 62.8 vs 62.9 / 45.1, after
-  69.3-69.7 / 45.1-45.2 vs 69.5-69.7 / 44.9-45.2. The firmware cross-band
+  69.3-69.7 / 44.9-45.2 vs 69.5-69.7 / 44.9-45.2. The firmware cross-band
   hop (`fastretune_fw=2`) left the switch on the old band too (36 -> 1:
   RSSI 61.8); `fast_retune` re-applies it after the H2C (75.1-75.3).
   Against it: the IQK is the bring-up band's. On 36 after a ch-1 bring-up

@@ -9,7 +9,8 @@
 // A/B, EVM A/B and CFO tail of their beacons. EVM is the figure an RX IQ
 // imbalance or phase noise left by a calibration from the other band would
 // move; RSSI/SNR the front-end path. from == to is the fresh-bring-up
-// reference.
+// reference. The antenna switch and RF18 readouts are the 8822B's registers (on other
+// chips they mean nothing; the frame counts and beacon figures still hold).
 //
 // Build: g++ -std=c++20 -O2 -Isrc -Iexamples/common tests/band_change_rxcheck.cpp \
 //   examples/common/env_config.cpp build/libdevourer.a \
@@ -93,7 +94,10 @@ int main(int argc, char **argv) {
     dev->Init(cb, SelectedChannel{(uint8_t)from, 0, CHANNEL_WIDTH_20});
     rx_done = true;
   });
-  /* settle bring-up (Jaguar3's is longer: BAND_CHANGE_SETTLE_S=6) */
+  /* wait for the first frame (bring-up done: the coex grant comes before RX is enabled), then settle
+   * (Jaguar3's is longer: BAND_CHANGE_SETTLE_S=6) */
+  for (int i = 0; i < 300 && g_ok.load() == 0 && !rx_done; i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
   const char *se = std::getenv("BAND_CHANGE_SETTLE_S");
   std::this_thread::sleep_for(std::chrono::seconds(se ? atoi(se) : 2));
 

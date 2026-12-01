@@ -78,6 +78,7 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
    * hardware-bisected on the T3U with a known-good Jaguar3 NB peer). */
   const uint8_t bw_final = static_cast<uint8_t>(channel.ChannelWidth);
   const bool nb = (bw_final == 5 || bw_final == 6);
+  _hal.coex_forget();
   const uint8_t bw = nb ? 0 : bw_final;
   /* DLFW download BEFORE trx/queue config (HalMAC order): running init_trx first
    * over-allocates the FIFOPAGE queues and wedges the DLFW bcn-valid.

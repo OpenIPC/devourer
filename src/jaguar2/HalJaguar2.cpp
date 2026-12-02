@@ -1420,7 +1420,11 @@ bool HalJaguar2::fast_set_bandwidth(uint8_t bw) {
     _device.phy_set_bb_reg(0x08ac, 0xffffffff, v8ac);
     _device.phy_set_bb_reg(0x08c4, (1u << 30), 0x0);
     _device.phy_set_bb_reg(0x08c8, (1u << 31), 0x1);
-    /* CCK trio (band-keyed, exactly as the full narrowband branch). */
+    /* CCK trio (band-keyed, as the full narrowband branch). On 2.4G it leaves
+     * out that branch's 0x814 reset to 15: a fast toggle replays the last full
+     * set (the cache above), and a full set on 2.4G now leaves 0x814 at 15 at
+     * every width; the firmware cross-band hop writes 15 itself (read back
+     * after a 36 -> 1 hop, #615). */
     if (g2) {
       _device.phy_set_bb_reg(0x0808, (1u << 28), 0x1);
       _device.phy_set_bb_reg(0x0454, (1u << 7), 0x0);

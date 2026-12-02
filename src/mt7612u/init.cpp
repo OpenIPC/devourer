@@ -248,45 +248,6 @@ static void wcid_and_key_clear(struct mt7612u_dev *d)
 	}
 }
 
-/*
- * Drain and discard whatever is sitting in the RX bulk endpoint, and return
- * how many bytes that was. The MAC will happily fill its RX pool with ambient
- * frames the moment RX is enabled, and nothing reads EP 4 unless the caller
- * asked for RX - a full pool is the leading suspect for the chip wedging after
- * repeated TX cycles (see BRINGUP-RESULTS.md). Cheap insurance either way.
- * mcu_wait_resp() also calls it, but only while d->ep4_owner says nobody else
- * reads EP 4.
- */
-size_t mt_rx_flush(struct mt7612u_dev *d, int *reads_left)
-{
-	uint8_t buf[4096];
-	size_t total = 0;
-	int own = 64;
-	int *left = reads_left ? reads_left : &own;
-
-	while (*left > 0) {
-		int n = 0;
-		int rc = mt_bulk(d, MT_EP_IN_PKT_RX, buf, sizeof buf, &n, 10);
-
-		(*left)--;
-		/* Any error ends the drain, a timeout included: on one host a
-		 * timed-out read of an idle EP 4 reports n == len with no data,
-		 * so bytes moved is no reason to go on - continuing ran the whole
-		 * 64-read budget, 0.64 s, on every flush. Nor is such a read
-		 * counted: a read that really filled the buffer completes, so a
-		 * timeout reporting a full one is that artefact, and counting it
-		 * would make every mcu_wait_resp() drain look like data and
-		 * re-drain on each later reply timeout. A drain that ended on a
-		 * timeout with real data is re-run by mcu_wait_resp() on its next
-		 * reply timeout (ep4_last > 0), which covers a partial read. */
-		if (n > 0 && !(rc == LIBUSB_ERROR_TIMEOUT && n == (int)sizeof buf))
-			total += (size_t)n;
-		if (rc || n == 0)
-			break;
-	}
-	return total;
-}
-
 /* The value every station cell measured; the named bits must spell it. */
 static_assert(MT_RX_FILTR_CFG_MANAGED == 0x00015f97u,
               "MT_RX_FILTR_CFG_MANAGED must stay the measured 0x00015f97");
@@ -300,7 +261,7 @@ int mt_mac_start(struct mt7612u_dev *d, int enable_rx)
 	 * Measured: the inverted order delivers 3 frames where the correct one
 	 * delivers 5500/s.  mt7612u_start() has always derived this from
 	 * rx_active - this makes the internal entry point equally safe. */
-	if (enable_rx == MT_RX_DRAIN_RING && !(d->a && d->a->rx_active)) {
+	if (enable_rx == MT_RX_DRAIN_RING && !mt76usb_ring_rx_active(d)) {
 		ERR("mac_start(MT_RX_DRAIN_RING) with no ring draining EP4 - call "
 		    "mt7612u_rx_start() first, or pass MT_RX_DRAIN_SYNC");
 		return -1;
@@ -535,7 +496,7 @@ struct mt7612u_dev *mt7612u_open_selected(const char *selector,
 		return NULL;
 	}
 	d->dev_selector = selector;
-	if (mt_open(d, err)) { mt_dev_state_destroy(d); delete d; return NULL; }
+	if (mt_open(d, err)) { mt76usb_state_destroy(d); delete d; return NULL; }
 	return bring_up(d, fw_dir, err);
 }
 
@@ -557,7 +518,7 @@ struct mt7612u_dev *mt7612u_open_handle(void *h, void *ctx, const char *fw_dir,
 		return NULL;
 	}
 	if (mt_adopt(d, (libusb_device_handle *)h, (libusb_context *)ctx, err)) {
-		mt_dev_state_destroy(d);
+		mt76usb_state_destroy(d);
 		delete d;
 		return NULL;
 	}
@@ -570,6 +531,12 @@ void mt7612u_close(struct mt7612u_dev *d)
 	/* RX off BEFORE the ring is cancelled - mt_async_stop() reaps the EP 4
 	 * drainer, and mt_mac_stop() would not clear ENABLE_RX until after its
 	 * flush and TX-idle wait. See mt_mac_rx_disable(). */
+	/* From the RX callback the ring cannot be stopped (the stop would wait
+	 * on the completion that is calling it), so the device is not freed. */
+	if (mt76usb_ring_on_event_thread(d)) {
+		ERR("close refused: called from the RX callback");
+		return;
+	}
 	if (d->h) mt_mac_rx_disable(d);
 	mt_async_stop(d);
 	if (d->h) mt_mac_stop(d);
@@ -586,7 +553,7 @@ void mt7612u_close(struct mt7612u_dev *d)
 int mt7612u_start(struct mt7612u_dev *d)
 {
 	if (!d) return -1;
-	return mt_mac_start(d, d->a && d->a->rx_active);
+	return mt_mac_start(d, mt76usb_ring_rx_active(d));
 }
 
 int mt7612u_stop(struct mt7612u_dev *d)

@@ -45,11 +45,18 @@ int find_wifi_interface(libusb_device_handle *handle);
  * without touching the device. On success `out_lock` holds the exclusive lock
  * (or is null if the lock could only degrade to a warning — e.g. a read-only
  * tmpdir — in which case the kernel claim still guards). `lock_dir` is the
- * lock-file directory (empty = "/tmp"; see UsbDeviceLock::try_acquire). */
+ * lock-file directory (empty = "/tmp"; see UsbDeviceLock::try_acquire).
+ *
+ * `ctx` is the context `handle` was opened on. Only a MediaTek id that both
+ * the MT76x0U and MT7612U tables list needs it: the reset decision for that
+ * id reads MT_ASIC_VERSION (MediatekProbe.h), which pumps the context's
+ * events. Without it such an id keeps the reset, as the MT7612U was validated
+ * with. */
 int claim_interface_then_reset(libusb_device_handle *handle, int iface,
                                const Logger_t &logger, bool do_reset,
                                std::shared_ptr<UsbDeviceLock> &out_lock,
-                               const std::string &lock_dir = {});
+                               const std::string &lock_dir = {},
+                               libusb_context *ctx = nullptr);
 
 /* claim_interface_then_reset plus transparent recovery from the reset
  * re-enumeration: on some chips (Kestrel 35bc:xxxx) libusb_reset_device on a

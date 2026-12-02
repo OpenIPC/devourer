@@ -1,6 +1,6 @@
 /* Headless guard for the MT7612U async RX ring's completion callback
  * (rx_done in src/mt7612u/async.cpp, reached through the test hook
- * mt_async_rx_done_for_test).
+ * mt76usb_ring_rx_done_for_test).
  *
  * rx_done parses a completed bulk-IN transfer under the ring's lock, so the
  * parser must never take that lock itself. A parser that counted rx_invalid
@@ -56,7 +56,9 @@ int fill(uint8_t *buf, size_t size, unsigned phy) {
   buf[MT_DMA_HDR_LEN + 10] = (uint8_t)(rate & 0xff);
   buf[MT_DMA_HDR_LEN + 11] = (uint8_t)(rate >> 8);
   buf[MT_DMA_HDR_LEN + MT_RXWI_LEN] = 0x08; /* data frame */
-  return MT_DMA_HDR_LEN + MT_RXWI_LEN + 40;
+  /* DMA length word: RXWI + frame; the FCE info follows it. */
+  buf[0] = (uint8_t)(MT_RXWI_LEN + 40);
+  return MT_DMA_HDR_LEN + MT_RXWI_LEN + 40 + 4;
 }
 
 /* Runs the completion on its own thread: a self-deadlock must FAIL the cell,
@@ -65,7 +67,7 @@ int fill(uint8_t *buf, size_t size, unsigned phy) {
 void complete(struct libusb_transfer *t, const char *what) {
   std::atomic<bool> done{false};
   std::thread th([&] {
-    mt_async_rx_done_for_test(t);
+    mt76usb_ring_rx_done_for_test(t);
     done = true;
   });
   const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -84,7 +86,6 @@ void complete(struct libusb_transfer *t, const char *what) {
 
 int main() {
   struct mt7612u_dev d{};
-  struct mt_async *a = new mt_async{};
   struct libusb_transfer *t = libusb_alloc_transfer(0);
   static uint8_t buf[256];
 
@@ -96,8 +97,9 @@ int main() {
   /* As in a live session: the device points at its ring. A counting helper
    * reaches the lock through d->a, so without this the cell cannot see the
    * deadlock it exists for. */
+  struct mt76usb_ring *a = mt76usb_ring_new_for_test(
+      &mt_rx_ops, reinterpret_cast<mt76usb_fn>(on_frame), nullptr);
   d.a = a;
-  a->cb = on_frame;
   a->rx_slot[0].d = &d;
   a->rx_slot[0].a = a;
   t->user_data = &a->rx_slot[0];
@@ -134,7 +136,7 @@ int main() {
 
   libusb_free_transfer(t);
   d.a = NULL;
-  delete a;
+  mt76usb_ring_free_for_test(a);
   if (fails) return 1;
   std::printf("mt7612u_rx_ring: ok\n");
   return 0;

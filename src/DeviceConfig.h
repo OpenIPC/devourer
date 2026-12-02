@@ -716,6 +716,33 @@ struct DeviceConfig {
      * consumer that opens the device itself; MT7612U_DEV drives the bring-up
      * tool, not devourer. */
   } mt7612u;
+
+  /* ---- MediaTek MT76x0U (DEVOURER_MT76X0U builds) ---------------------- */
+  struct Mt76x0u {
+    /* env: DEVOURER_MT76X0U_FW_DIR — directory holding mt7610e.bin and/or
+     * mt7610u.bin. Unset = search /lib/firmware/mediatek then ./firmware.
+     * The kernel (mt76x0/usb_mcu.c) tries mt7610e.bin first and falls back to
+     * mt7610u.bin; the backend keeps that order. A path for the same reasons
+     * as mt7612u.firmware_dir: linux-firmware licence, zstd on most
+     * distributions. */
+    std::optional<std::string> firmware_dir;
+    /* env: DEVOURER_MT76X0U_CAL_TICK — 0 disables the backend's 1 Hz
+     * calibration tick (the port of mt76x0_phy_calibration_work: RX gain
+     * update and temperature-triggered recalibration). Measurement control
+     * only, as mt7612u.phy_tick is. Default on. */
+    bool cal_tick = true;
+    /* env: DEVOURER_MT76X0U_MONITOR_CONTROL — 0 drops control frames (ACK,
+     * CTS, block-ack, PS-Poll) at the MAC. Default keeps them, which is what
+     * a mac80211 monitor interface created without flags gets (control +
+     * otherbss) - the usual `iw ... add mon0 type monitor` setup. */
+    bool monitor_control = true;
+    /* env: DEVOURER_MT76X0U_TUNE_TWICE — 1 runs each channel set twice (what
+     * mac80211 drives on the wire, and wifit3's advice) instead of once (what
+     * mt76x0_set_channel does per call). Default once: 51 ms vs 105 ms, and
+     * the wedge a single pass was said to cause was not reproduced in 2,150
+     * single-pass tunes (docs/mt76x0u.md). */
+    bool tune_twice = false;
+  } mt76x0u;
 };
 
 } // namespace devourer

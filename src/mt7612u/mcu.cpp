@@ -39,6 +39,12 @@ static int mcu_wait_resp(struct mt7612u_dev *d, uint8_t seq, int cmd, int len,
 	 * That signature matches the parked-EP-4 stall drained below, so it is
 	 * probably the same mechanism; the budget is left at ten reads because
 	 * five has not been re-measured with the drain in place. */
+	/* A reply with another sequence number is a predecessor's that landed
+	 * after its own wait gave up - the pre-send drain cannot prove none is
+	 * still in flight, only that none was queued for 5 ms. It is discarded
+	 * without spending one of the ten reads, up to a bound, so a late reply
+	 * cannot run this command out of its wait. */
+	int late = 0;
 	for (int i = 0; i < 10; i++) {
 		rc = mt_bulk(d, MT_EP_IN_CMD_RESP, buf, sizeof buf, &got, 300);
 		if (rc == LIBUSB_ERROR_TIMEOUT) {
@@ -75,6 +81,13 @@ static int mcu_wait_resp(struct mt7612u_dev *d, uint8_t seq, int cmd, int len,
 		if (FIELD_GET(MT_RX_FCE_INFO_CMD_SEQ, rxfce) == seq &&
 		    FIELD_GET(MT_RX_FCE_INFO_EVT_TYPE, rxfce) == MT_EVT_CMD_DONE)
 			return 0;
+		if (late++ < 16) {
+			WARN("mcu: discarding a late reply evt=%u seq=%u (want %u)",
+			     FIELD_GET(MT_RX_FCE_INFO_EVT_TYPE, rxfce),
+			     FIELD_GET(MT_RX_FCE_INFO_CMD_SEQ, rxfce), seq);
+			i--;
+			continue;
+		}
 		ERR("mcu resp mismatch: evt=%u seq=%u (want %u)",
 		    FIELD_GET(MT_RX_FCE_INFO_EVT_TYPE, rxfce),
 		    FIELD_GET(MT_RX_FCE_INFO_CMD_SEQ, rxfce), seq);

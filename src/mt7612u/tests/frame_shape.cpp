@@ -102,6 +102,14 @@ static void test_rx_l2pad(void)
 	memset(hdr + hdrlen, 0xaa, pad);            /* the pad the MAC inserted */
 	memcpy(hdr + hdrlen + pad, body, sizeof body);
 	n = MT_DMA_HDR_LEN + MT_RXWI_LEN + hdrlen + pad + (int)sizeof body;
+	/* The DMA length word (RXWI + frame + pad, whole words), then the FCE
+	 * info after it, as the hardware lays a transfer out. */
+	{
+		const int dma_len = (n - MT_DMA_HDR_LEN + 3) & ~3;
+		buf[0] = (uint8_t)dma_len;
+		buf[1] = (uint8_t)(dma_len >> 8);
+		n = MT_DMA_HDR_LEN + dma_len + 4;
+	}
 
 	len = mt_rx_parse(&d, buf, n, &frame, &info);
 
@@ -228,8 +236,9 @@ static void test_invalid_phy(void)
 		buf[MT_DMA_HDR_LEN + 10] = (uint8_t)(rate & 0xff);
 		buf[MT_DMA_HDR_LEN + 11] = (uint8_t)(rate >> 8);
 		buf[MT_DMA_HDR_LEN + MT_RXWI_LEN] = 0x08;  /* data frame */
+		buf[0] = (uint8_t)(MT_RXWI_LEN + 40);       /* DMA length word */
 
-		len = mt_rx_parse(&d, buf, MT_DMA_HDR_LEN + MT_RXWI_LEN + 40,
+		len = mt_rx_parse(&d, buf, MT_DMA_HDR_LEN + MT_RXWI_LEN + 40 + 4,
 		                  &frame, &info);
 		if (phy <= 4 && len != 40) {
 			printf("  FAIL phy %u is valid but was dropped\n", phy);
@@ -460,8 +469,6 @@ static void test_ht_bandwidth(void)
  */
 static void test_tx_ring_ceiling(void)
 {
-	struct mt_async probe;
-
 	printf("async ring ceiling:\n");
 
 	if (MT_TX_BUFSZ < MT_TX_BUF_MAX) {
@@ -476,9 +483,9 @@ static void test_tx_ring_ceiling(void)
 	}
 	/* A full 16 KB aggregate must fit one slot with nothing left over to
 	 * split, which is what mt_async_tx_submit() length-checks against. */
-	if (sizeof probe.tx_buf[0] < (size_t)MT_USB_AGG_BUF) {
-		printf("  FAIL slot storage %zu < aggregate %d\n",
-		       sizeof probe.tx_buf[0], MT_USB_AGG_BUF);
+	if ((size_t)MT76USB_TX_BUFSZ < (size_t)MT_USB_AGG_BUF) {
+		printf("  FAIL slot storage %d < aggregate %d\n",
+		       MT76USB_TX_BUFSZ, MT_USB_AGG_BUF);
 		fails++;
 	}
 	/* Negative control: if the ring were still 2048 the first two checks

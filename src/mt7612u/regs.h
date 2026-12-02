@@ -203,8 +203,8 @@ enum mt_mcu_cr_mode { MT_RF_CR, MT_BBP_CR, MT_RF_BBP_CR, MT_HL_TEMP_CR_UPDATE };
 #define MT_TSF_TIMER_DW0     0x111c
 #define MT_TSF_TIMER_DW1     0x1120
 #define MT_MAC_STATUS        0x1200
-#define MT_MAC_STATUS_TX     BIT(1)
-#define MT_MAC_STATUS_RX     BIT(0)
+#define MT_MAC_STATUS_TX     BIT(0)   /* mt76x02_regs.h */
+#define MT_MAC_STATUS_RX     BIT(1)
 
 #define MT_WPDMA_GLO_CFG     0x0208
 #define MT_WPDMA_GLO_CFG_TX_DMA_BUSY BIT(1)

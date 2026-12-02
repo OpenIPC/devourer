@@ -100,6 +100,22 @@ Jaguar1 (shared `PhyTableLoader`).
   in 8 s) in 4 of 7 changes into 2.4 GHz (0 of 5 without it; 0 of 7 into
   5 GHz), so it is not done. LCK: the CFO tail matched the bring-up's (37.0)
   in every case. The 8821C half is unmeasured.
+- **8822B: the CCK block follows the band only through the 5/10 MHz branch.**
+  `set_channel_bw` writes the CCK trio (`0x808[28]`, `0x454[7]`, `0xa80[18]`)
+  and the CCA mask (`0x814[15:10]`) in its narrowband branch only, so a 5G
+  5/10 MHz tune turned CCK off and a later 20 MHz change to 2.4G kept it
+  off. One 8812BU (`tests/band_change_rxcheck.cpp 36 36/5 1`, and `36/5 1`,
+  2 runs each): 0 CCK frames and no beacons on ch 1 from two CCK-beaconing
+  APs, against 153-199 CCK frames and both APs for `36 1`, `1 1` and, with
+  the fix, the narrowband cells (also `36 36/10 1`). 2.4G at 20/40/80 now
+  writes the values a 2.4G bring-up leaves (`0x808[28]` 1, `0x454[7]` 0,
+  `0x814` 15); the 2.4G narrowband branch also resets `0x814` to 15 (a 5G
+  narrowband tune left 34 there; 5 MHz frames from an 8812CU on ch 1 were
+  received at 88-98/s of 100 either way). Against it: `0xa80[18]` (BB CCK
+  check) is left at the bring-up's 1, where the vendor writes 0; CCK
+  receives with it. Not measured: 40 MHz on 2.4G, the `FastRetune` and
+  `fast_bw` paths into this state, TX after it. The 8821C writes its CCK
+  block at every width (`set_channel_bw_8821c`).
 - 5 MHz at 5 GHz is CFO-limited: subcarrier spacing shrinks 4× and a
   far-offset TX/RX crystal pair syncs bimodally per bring-up — at 2.4 GHz
   the same pair is stable (`tests/narrowband_cross_rx.sh` header).

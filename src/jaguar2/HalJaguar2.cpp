@@ -1128,6 +1128,7 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
       _device.phy_set_bb_reg(0x0808, (1u << 28), 0x1); /* CCK block on */
       _device.phy_set_bb_reg(0x0454, (1u << 7), 0x0);  /* MAC CCK check off */
       _device.phy_set_bb_reg(0x0a80, (1u << 18), 0x0); /* BB CCK check off */
+      _device.phy_set_bb_reg(0x0814, 0x0000FC00, 15);  /* CCA mask default (a 5G tune left 34) */
     } else {
       _device.phy_set_bb_reg(0x0a80, (1u << 18), 0x1);
       _device.phy_set_bb_reg(0x0454, (1u << 7), 0x1);
@@ -1141,21 +1142,32 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
     _device.phy_set_bb_reg(0x08c4, (1u << 30), 0x1);
     rf18 |= (1u << 11) | (1u << 10); /* RF BW 20M */
   }
+  /* 2.4G at 20/40/80: undo a 5G narrowband tune's CCK-off (the branch above). Only the 5/10 MHz
+   * branch writes the CCK block, so a 5G 5/10 MHz tune followed by a 20 MHz change to 2.4G kept CCK
+   * off: one 8812BU, set to ch 36 at 5 MHz (or brought up there), then ch 1 at 20 MHz: 0 CCK frames
+   * and no beacons from two CCK-beaconing APs (2 of 2 runs each), 0x808[28] 0, 0x454[7] 1,
+   * 0x814[15:10] 34; 36 -> 1 at 20 MHz alone: 172-199 CCK frames. These are the values a 2.4G
+   * bring-up leaves (read back on that unit), so elsewhere the writes change nothing. 0xa80[18] is
+   * left alone: the bring-up leaves it 1 (vendor config_phydm_switch_band_8822b writes 0) and CCK
+   * receives with it. 5G at 20/40/80 keeps the bring-up's CCK block, as before. */
+  if (g2 && bw != 5 && bw != 6) {
+    _device.phy_set_bb_reg(0x0808, (1u << 28), 0x1); /* CCK block on */
+    _device.phy_set_bb_reg(0x0454, (1u << 7), 0x0);  /* MAC CCK check off */
+    _device.phy_set_bb_reg(0x0814, 0x0000FC00, 15);  /* CCA mask default */
+  }
 
-  /* RF18 final value. The vendor (config_phydm_switch_channel_8822b) preserves
-   * bits 8-16 from the read and never masks — its RF18 comes out clean on 2.4G
-   * (0x0c09) and with the 5G band bits (8+16) set on 5G (0x10d24). devourer's
-   * direct RF18 read carries SPURIOUS bits 8/16 on 2.4G (an upstream RF-state
-   * quirk), so on 2.4G we clear them to reproduce the vendor's clean value; on
-   * 5G those bits are the real band indicator and must be kept (masking them was
-   * what left the 5G synth in 2.4G mode -> dead 5G RX). Net: devourer's RF18 now
-   * matches the vendor's per-band value. */
+  /* RF18 band bits, as the vendor's config_phydm_switch_band_8822b writes them
+   * (reference/rtl88x2bu/hal/phydm/rtl8822b/phydm_hal_api8822b.c): bits 16, 9
+   * and 8 cleared, then 16 and 8 set on 5G (0x10d24 at ch 36), none on 2.4G
+   * (0x00c01 at ch 1). The 2.4G mask also clears bits 12-14 and 19, which the
+   * vendor keeps (they read 0 on both bands). On 5G the bits cannot be kept from the
+   * read: after a 2.4G bring-up bit 8 (on some reads bit 16 too) is missing.
+   * Opened on ch 13 and set to 116, an 8812BU read RF18 0x10c74 / 0x30c74
+   * (A / B) against 0x30d74 after an open on 116, and its floor sat ~5 dB under
+   * the native open's. */
   if (g2)
     rf18 &= 0x00060cffu;
-  else /* RF18_BAND_5G, as rtw88 and the 8821C path write it. Kept from the read alone, bit 8 (and on
-        * some reads bit 16) is missing after a 2.4G bring-up (its write cleared them): opened on
-        * ch 13 and set to 116, an 8812BU read RF18 0x10c74 / 0x30c74 (A / B) against 0x30d74 after
-        * an open on 116, and its floor sat ~5 dB under the native open's. */
+  else
     rf18 = (rf18 & ~((1u << 16) | (1u << 9) | (1u << 8))) | (1u << 16) | (1u << 8);
 
   /* The RF synth only reliably re-latches its internal channel state on a

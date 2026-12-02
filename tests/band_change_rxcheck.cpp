@@ -77,6 +77,12 @@ int main(int argc, char **argv) {
   if (hops.empty()) hops.push_back(chan("36"));
   if (hops.size() == 1) hops.push_back(hops[0].Channel == 1 ? chan("36") : chan("1"));
   const SelectedChannel first = hops.front(), last = hops.back();
+  /* FastRetune takes a channel only and keeps the width in effect: refuse a fast hop that would
+   * also have to change the width, rather than report a width it never set. */
+  if (fast && last.ChannelWidth != hops[hops.size() - 2].ChannelWidth) {
+    fprintf(stderr, "fast: the last hop must keep the width of the one before it\n");
+    return 2;
+  }
   const int from = first.Channel, to = last.Channel;
   auto wtag = [](const SelectedChannel &c) {
     return c.ChannelWidth == CHANNEL_WIDTH_5 ? "/5" : c.ChannelWidth == CHANNEL_WIDTH_10 ? "/10" : "";
@@ -143,8 +149,8 @@ int main(int argc, char **argv) {
       dev->SetMonitorChannel(last);
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  g_cck.store(0); // before g_after: no frame of the target counted and then erased
   g_after = true;
-  g_cck.store(0);
   printf(" | -> ch %d%s%s:", to, wtag(last), !moved ? " (bring-up)" : fast ? " (FastRetune)" : "");
   for (int i = 0; i < 8; i++) printf(" %llu", second());
   const uint32_t r808 = rd32(h, 0x0808), r454 = rd32(h, 0x0454), ra80 = rd32(h, 0x0a80), r814 = rd32(h, 0x0814);

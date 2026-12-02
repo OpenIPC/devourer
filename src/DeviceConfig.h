@@ -522,12 +522,22 @@ struct DeviceConfig {
      * never stalls at its normal 0x20; a second 8812EU hangs at 0x20, clean
      * at 0x2c and 0x35. The default is the lowest value measured to clear
      * every unit so far, not a margin over a characterized edge — a further
-     * unit may need more. Cost: idle-channel RX sensitivity at 40/80 MHz on
-     * a wide-transmitting device, estimated from the ~1 dB IGI step and NOT
-     * measured: 0x35 is 21 steps over the DFS floor 0x20 and 19-23 over the
-     * 0x1e..0x22 non-DFS window. Lower it to a unit's own measured edge to
-     * buy that back. 80 MHz carries the same floor, only partially
-     * validated. docs/experiments/8822c-ht40-tx-stall.md. */
+     * unit may need more. The edge also moves with the CHANNEL: a fifth unit
+     * (8812EU, MCS2/40, IGI pinned) kept full rate down to 0x20 everywhere
+     * but collapsed at 0x1f on 144(-) and only at 0x1c on 157(+) and 100(+).
+     *
+     * Cost, measured on that one 8812EU at 40 MHz: it goes deaf to a
+     * 20 MHz frame once the floor is ~19-23 IGI above the frame's RSSI
+     * (chip units; cliffs at 0x52/0x46/0x44 for RSSI 62/47/44). Below RSSI
+     * 44 the line is extrapolated, not measured: 0x35 deafens below ~28-30
+     * and 0x22-0x24 below ~9-11, while the unit decoded frames down to
+     * RSSI 16 at its normal IGI — so 0x35 costs at least ~12 dB to weak
+     * frames, a floor just above the edge 0-4 dB. No single value fits every
+     * unit and channel at low cost: start low and raise it at run time
+     * (IRtlRadio::SetWideTxIgiFloor) or set a unit's own measured edge.
+     * 80 MHz carries the same floor, only partially validated.
+     * docs/experiments/8822c-ht40-tx-stall.md; tests/igi_floor_probe.cpp
+     * reproduces both measurements. */
     uint8_t wide_tx_igi_floor = 0x35;
     /* env: DEVOURER_TXPKT_STEP_QDB — Jaguar3 per-packet power-bank step size
      * in quarter-dB: the dB weight of one 0x1e70 offset-index step

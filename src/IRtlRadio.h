@@ -217,6 +217,31 @@ public:
   virtual uint32_t GetTxDmaStatus() { return 0; }
   /* True where GetTxDmaStatus reads the real latch (Jaguar2, Jaguar3). */
   virtual bool HasTxDmaStatus() const { return false; }
+  /* Set the wide-TX IGI floor (raw IGI, 0 = off) at run time. It applies under
+   * the same rule as DeviceConfig::Tuning::wide_tx_igi_floor: after the
+   * session's first 40 MHz or wider frame, while tuned that wide; every retune
+   * re-applies it. Takes effect at once both ways (raised or lowered, IGI is
+   * clamped immediately). Callable from any thread, including while another
+   * thread is blocked in a bulk-OUT send. Returns false where unsupported or
+   * for a value the chip cannot take (Jaguar3: above 0x7f).
+   *
+   * A non-zero floor at or below the bottom of the channel's DIG window
+   * (Jaguar3: 0x1e non-DFS, 0x20 DFS) returns true and acts like no floor:
+   * IGI is clamped into the normal window and DIG never takes it below that
+   * bottom (0x1c set on a non-DFS channel holds IGI at 0x1e).
+   *
+   * The value outlives the session: Stop / Init / InitWrite clear the
+   * first-wide-frame arm but keep the last floor set here, so a re-init on the
+   * same object keeps it rather than returning to DeviceConfig::Tuning::
+   * wide_tx_igi_floor. A new object starts from DeviceConfig.
+   *
+   * THROWS on a failed register READ (the current IGI) - catch it. The read
+   * comes before anything is applied, so a throw leaves the chip and DIG on
+   * the previous floor; the new one is kept here and applies on a retry or at
+   * the next retune. The IGI writes drop their transfer result, as every BB
+   * write in the tree does, so a failed write returns true with IGI unchanged
+   * until the next DIG tick (none under DeviceConfig::Tuning::skip_dig). */
+  virtual bool SetWideTxIgiFloor(uint8_t floor) { (void)floor; return false; }
   /* The MAC registers in the rtl88x2cu vendor driver's /proc/.../
    * mac_reg_dump layout: the same two ranges it dumps on the 88xx parts,
    * 0x0000..0x07FF and 0x1000..0x17FF, a "======= MAC REG =======" banner,
@@ -231,6 +256,23 @@ public:
    * nothing - where not ported (the default; only Jaguar3 implements it). A
    * failed register read throws, like every register read, mid-dump. */
   virtual bool DumpMacRegisters() { return false; }
+  /* The chip's PUB TX queue: pages free right now and pages configured
+   * (REG_FIFOPAGE_INFO_5: bits 27:16 free, 11:0 configured). One control
+   * read. A stalled TX path shows as free_pages stuck well below total_pages
+   * while bulk-OUT sends still return. Callable from any thread at the
+   * caller's own cadence (never per frame), including while a sender is
+   * blocked in bulk-OUT (EP0 is separate from the bulk pipe). Returns false,
+   * with the outputs untouched, where unsupported and before bring-up.
+   *
+   * It discriminates only below the TX ceiling: under a no-gap flood on a
+   * healthy link the sender itself keeps the queue full (one 8812EU read
+   * ~17 free of 1745 for a whole run with no failed send), so "stuck low"
+   * means stalled only when the offered load is under what the air carries.
+   *
+   * THROWS on a failed USB transfer - catch it. */
+  virtual bool GetTxQueuePages(uint16_t& free_pages, uint16_t& total_pages) {
+    (void)free_pages; (void)total_pages; return false;
+  }
   /* Read the chip's internal packet memory through the debug window
    * (REG_PKTBUF_DBG_CTRL + 0x8000..0x8FFF), a port of halmac read_buf_88xx.
    * `sel` 0 = TX FIFO, 1 = the LLT (the linked list that chains TX pages).

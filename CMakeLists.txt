@@ -920,6 +920,16 @@ add_executable(CcaGatesProbe
 target_include_directories(CcaGatesProbe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples/common)
 target_link_libraries(CcaGatesProbe PUBLIC devourer PRIVATE PkgConfig::libusb)
 
+# The in-tree caller for IRtlRadio::SetWideTxIgiFloor and GetTxQueuePages:
+# floods a 40 MHz tune and walks the floor, reporting rate, failed sends,
+# witness RX and the PUB TX queue's fill per step.
+# Needs hardware, so a tool rather than an add_test.
+add_executable(IgiFloorProbe
+    tests/igi_floor_probe.cpp
+)
+target_include_directories(IgiFloorProbe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples/common)
+target_link_libraries(IgiFloorProbe PUBLIC devourer PRIVATE PkgConfig::libusb)
+
 # On-air driver for IRadio::ArmChannelBusy, through the public contract only
 # (arm + GetChannelBusy). tests/busy_window_probe.sh runs its arms and asserts
 # the separations; a spoiled window must come back INVALID with its reason,
@@ -1348,6 +1358,14 @@ target_include_directories(BusyWindowSelftest PRIVATE
 target_compile_features(BusyWindowSelftest PRIVATE cxx_std_20)
 
 add_test(NAME busy_window_state COMMAND BusyWindowSelftest)
+
+# The IGI write a changed wide-TX floor implies (src/jaguar3/IgiFloor.h).
+add_executable(IgiFloorSelftest tests/igi_floor_selftest.cpp)
+target_include_directories(IgiFloorSelftest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_features(IgiFloorSelftest PRIVATE cxx_std_20)
+
+add_test(NAME igi_floor COMMAND IgiFloorSelftest)
 
 # Headless round-trip guard for the 802.11ax HE TX radiotap path
 # (src/RadiotapBuilder.cpp build_he + the shared Radiotap.c field-23 size entry

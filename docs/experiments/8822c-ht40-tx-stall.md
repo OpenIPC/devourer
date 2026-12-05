@@ -114,11 +114,13 @@ tuned to 40/80 MHz, dropped at a narrower width, with IGI clamped straight
 back into the normal window. `Init`, `InitWrite` and `Stop()` clear the
 arm.
 
-Cost: idle-channel RX sensitivity at those widths, estimated from the
-~1 dB IGI step, **not measured**: 0x35 is 21 steps over the DFS floor 0x20
-(144, 52) and 19-23 over the 0x1e..0x22 coverage window on a non-DFS
-channel (36, 149). Only on a device that transmits wide frames; a ground
-station (40 MHz receive, 20 MHz control frames) never arms it. An earlier
+Cost: idle-channel RX sensitivity at those widths, measured on one
+8812EU in "Edge per channel, and what the floor costs" below: at least
+~12 dB to weak frames at 0x35, 0-4 dB for a floor just above that unit's
+edge. Only on a device that transmits wide frames; a ground station
+(40 MHz receive, 20 MHz control frames) never arms it. Because the edge
+moves with the unit and the channel, `IRtlRadio::SetWideTxIgiFloor` moves
+the floor at run time: a caller can start low and raise it on a stall. An earlier
 revision used 0x26 on the C die only — one step over this bench's CU, and
 inert on the second bench's.
 
@@ -224,17 +226,76 @@ What this does not show:
 - Every row is a single run, so the 0x2c and the partial rows are
   indicative; the 0-vs-7.8k rows are outside any noise band. Both local
   benches are near-field, so the rows are pass/fail, not range numbers.
-- The RX-sensitivity cost of the floor — the thing a lower default would
-  buy back — is estimated, not measured.
+- The RX-sensitivity cost of the floor is measured on one 8812EU only
+  (next section).
 - The 36(+) GS row's lower decode count (96.3 % vs ~99.5 % elsewhere) was
   not repeated.
 - The send rate is gap-limited (~460 fps), so a per-frame lock cost would
   not show in `submitted`.
-- Not exercised on air: the IGI clamp when the floor drops (no demo
-  changes width mid-session), and the retune/first-wide-frame race, which
-  rests on lock ordering.
+- Not exercised on air: the IGI clamp when the floor drops on a width
+  change (no demo changes width mid-session), and the retune/first-wide-
+  frame race, which rests on lock ordering. A floor lowered through
+  `SetWideTxIgiFloor` was exercised (next section).
 - Only one silent non-DFS channel (157(+)) was available; 36(+) is the
   only lightly-loaded one run.
+
+## Edge per channel, and what the floor costs
+
+A fifth unit: one 8812EU on a drone (USB high speed), MCS2/40/LDPC,
+1400-byte frames sent with no gap (ceiling ~2790 frames/s), IGI pinned with
+DIG off. Share of the ceiling per IGI:
+
+| IGI | 144(-) | 157(+) | 100(+) |
+|---|---|---|---|
+| 0x24, 0x22 | 100 % | 100 % | 100 % |
+| 0x20 | 98-99 % | 100 % | 100 % |
+| 0x1f | 41-47 % | 94 % | 97 % |
+| 0x1e | 40-45 % | 95 % | 97 % |
+| 0x1c | 44-56 % | 35 % | 54 % |
+
+This unit never stops outright the way the CUs above do; it loses
+throughput. Its edge is 0x1f on 144 and 0x1c on 157 and 100, so the edge
+moves with the channel as well as the unit. 20 MHz frames ran at full rate
+at every IGI from 0x08 to 0x24. Unchanged after a 10-minute TX soak, but
+the thermal meter moved only 21 -> 22-23.
+
+**What the floor costs the receiver.** A second card sent MCS0/20 frames
+at three levels while the 8812EU transmitted at 40 MHz and counted them per
+floor. Reception falls from ~99 % to 0 in one floor step, about 19-23 IGI
+above the frames' RSSI (chip units):
+
+| RSSI | last floor that hears | first floor that is deaf |
+|---|---|---|
+| 62 | 0x51 | 0x52 |
+| 47 | 0x45 | 0x46 |
+| 44 | 0x43 | 0x44 |
+
+Extended down the same line, 0x35 is deaf below an RSSI of about 28-30 and
+0x22-0x24 below about 9-11. The weakest frames either card decoded at IGI
+0x1e-0x20 were at RSSI 16 (13-15 dB SNR). So on this unit 0x35 costs at
+least ~12 dB to weak frames, against 0-4 dB for a floor just above its edge.
+
+Scope: one unit; the 0x1c-0x1f rows on DFS channels need a pinned IGI
+below the DIG window, which no public API offers. The cost rows stop at
+RSSI 44 because the sender could not be turned down further without an
+attenuator; everything below is extrapolated, not measured. 80 MHz and the
+8812CU were not run.
+
+**At run time.** The #609 review repeated the setter on a second 8812EU
+(BL-M8812EU2) on 157(+), MCS2/40: 0x35 at the first wide frame, 0x35 ->
+0x24 at once, 0x24 -> 0x1e landed at 0x22 at once and DIG walked it to
+0x1e, raises landed at once, 0x80 refused. At 0x1e that unit fell to 2381
+and then 1590 frames/s with failed sends, and recovered to 2746 in the step
+that raised the floor to 0x22. A second session on the same unit, through
+the probe below, kept full rate at 0x1e (2792 frames/s, 0 failed sends), so
+that unit's behaviour at 0x1e is not stable between sessions. One unit, one
+channel, one run per arm each time, TX power at -20 dB (`--pwr-qdb -80`).
+
+Reproduce: `tests/igi_floor_probe.cpp` (`IgiFloorProbe`) floods a 40 MHz
+tune and walks the floor through a list, one line per step with the rate,
+failed sends, longest send and the IGI at the end of the step; `--rx-ta`
+adds the witness-frame count and RSSI for the cost table. It reaches only
+floors at or above the channel's DIG window (0x1e non-DFS, 0x20 DFS).
 
 Open: 80 MHz is only partly working — the second bench's CU -> EU on
 149(+), VHT1SS_MCS3/80 with floor 0x26 ran 470 submitted / 10 failed /

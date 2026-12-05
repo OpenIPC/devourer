@@ -286,8 +286,10 @@ attenuator; everything below is extrapolated, not measured. 80 MHz and the
 0x24 at once, 0x24 -> 0x1e landed at 0x22 at once and DIG walked it to
 0x1e, raises landed at once, 0x80 refused. At 0x1e that unit fell to 2381
 and then 1590 frames/s with failed sends, and recovered to 2746 in the step
-that raised the floor to 0x22. One unit, one channel, one run per arm, TX
-power at -20 dB.
+that raised the floor to 0x22. A second session on the same unit, through
+the probe below, kept full rate at 0x1e (2792 frames/s, 0 failed sends), so
+that unit's behaviour at 0x1e is not stable between sessions. One unit, one
+channel, one run per arm each time, TX power at -20 dB (`--pwr-qdb -80`).
 
 Reproduce: `tests/igi_floor_probe.cpp` (`IgiFloorProbe`) floods a 40 MHz
 tune and walks the floor through a list, one line per step with the rate,

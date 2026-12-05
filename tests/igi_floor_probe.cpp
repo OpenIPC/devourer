@@ -39,10 +39,19 @@
  *        --rx-ta 02:11:22:33:44:55 --floors 0x30,0x38,0x40,0x44,0x48,0x4c
  *
  * --offset: 1 = secondary channel above (157+), 2 = below (144-).
+ * --pwr-qdb N applies SetTxPowerOffsetQdb(N) after bring-up (quarter-dB,
+ * relative to the efuse table): -80 = the -20 dB of the doc's "At run time"
+ * row, and a bench whose supply sags under a full-power flood.
+ * A step whose register access throws prints `FAIL step ... threw` and the
+ * walk goes on to the next floor (the setter records the floor first).
  * Exit 0 = the API checks held (a floor above 0x7f is refused, the queue
  * reading refuses before bring-up and reads after it, every step accepted); 1 = a check failed; 3 = no adapter / bring-up; 4 = not a
  * Realtek radio; 5 = the backend has no setter (the not-ported default).
  */
+#ifdef _WIN32
+#define NOMINMAX /* keep windows.h (via libusb.h) from defining min/max macros */
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -78,7 +87,8 @@ std::atomic<unsigned long> g_rx_rssi_sum{0};
 
 int main(int argc, char **argv) {
   uint16_t vid = 0x0bda, pid = 0xa81a;
-  int channel = 157, offset = 1, dwell_ms = 3000, len = 1400, gap_us = 0;
+  int channel = 157, offset = 1, dwell_ms = 3000, len = 1400, gap_us = 0,
+      pwr_qdb = 0;
   std::string rate = "MCS2/40/LDPC", floors_arg = "0x1e,0x20,0x22,0x24,0x35";
   uint8_t rx_ta[6] = {};
   bool rx_on = false;
@@ -101,6 +111,8 @@ int main(int argc, char **argv) {
       gap_us = std::max(0, std::atoi(argv[++i]));
     else if (!std::strcmp(argv[i], "--len") && i + 1 < argc)
       len = std::max(24, std::atoi(argv[++i]));
+    else if (!std::strcmp(argv[i], "--pwr-qdb") && i + 1 < argc)
+      pwr_qdb = std::atoi(argv[++i]);
     else if (!std::strcmp(argv[i], "--rx-ta") && i + 1 < argc)
       rx_on = std::sscanf(argv[++i], "%hhx:%hhx:%hhx:%hhx:%hhx:%hhx", &rx_ta[0],
                           &rx_ta[1], &rx_ta[2], &rx_ta[3], &rx_ta[4],
@@ -168,6 +180,9 @@ int main(int argc, char **argv) {
   dev->InitWrite(SelectedChannel{.Channel = static_cast<uint8_t>(channel),
                                  .ChannelOffset = static_cast<uint8_t>(offset),
                                  .ChannelWidth = CHANNEL_WIDTH_40});
+  if (pwr_qdb)
+    std::printf("NOTE tx power offset %d qdB applied\n",
+                dev->SetTxPowerOffsetQdb(pwr_qdb));
   uint16_t q_free = 0, q_total = 0;
   const bool have_pub = rtl->GetTxQueuePages(q_free, q_total);
   if (!have_pub)
@@ -209,54 +224,68 @@ int main(int argc, char **argv) {
   buf.resize(rt.size() + (size_t)len, 0x5a);
 
   for (const int f : floors) {
-    const bool ret = rtl->SetWideTxIgiFloor((uint8_t)f);
-    if (!ret)
-      fails++;
-    unsigned long sent = 0, failed = 0;
-    long long max_us = 0;
-    const unsigned long rx0 = g_rx, rssi0 = g_rx_rssi_sum;
-    const auto t0 = Clock::now();
-    const auto t_end = t0 + std::chrono::milliseconds(dwell_ms);
-    /* The sampler thread: never on the send path, never per frame. */
-    unsigned pub_total = 0, pub_min = 0xffff, pub_n = 0, pub_empty = 0;
-    std::thread sampler([&] {
-      while (have_pub && Clock::now() < t_end) {
-        uint16_t fr = 0, tot = 0;
-        try {
-          if (rtl->GetTxQueuePages(fr, tot)) {
-            pub_total = tot;
-            pub_min = std::min<unsigned>(pub_min, fr);
-            pub_n++;
-            pub_empty += fr == tot;
+    try {
+      const bool ret = rtl->SetWideTxIgiFloor((uint8_t)f);
+      if (!ret)
+        fails++;
+      unsigned long sent = 0, failed = 0;
+      long long max_us = 0;
+      const unsigned long rx0 = g_rx, rssi0 = g_rx_rssi_sum;
+      const auto t0 = Clock::now();
+      const auto t_end = t0 + std::chrono::milliseconds(dwell_ms);
+      /* The sampler thread: never on the send path, never per frame. */
+      unsigned pub_total = 0, pub_min = 0xffff, pub_n = 0, pub_empty = 0;
+      std::thread sampler([&] {
+        while (have_pub && Clock::now() < t_end) {
+          uint16_t fr = 0, tot = 0;
+          try {
+            if (rtl->GetTxQueuePages(fr, tot)) {
+              pub_total = tot;
+              pub_min = std::min<unsigned>(pub_min, fr);
+              pub_n++;
+              pub_empty += fr == tot;
+            }
+          } catch (const std::exception &) {
           }
-        } catch (const std::exception &) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      });
+      /* A throw below must not destroy a joinable thread (terminate). */
+      struct JoinOnExit {
+        std::thread &t;
+        ~JoinOnExit() {
+          if (t.joinable())
+            t.join();
+        }
+      } join_sampler{sampler};
+      while (Clock::now() < t_end) {
+        const auto s0 = Clock::now();
+        (dev->send_packet(buf.data(), buf.size()) ? sent : failed)++;
+        max_us = std::max<long long>(
+            max_us, std::chrono::duration_cast<std::chrono::microseconds>(
+                        Clock::now() - s0)
+                        .count());
+        if (gap_us)
+          std::this_thread::sleep_for(std::chrono::microseconds(gap_us));
       }
-    });
-    while (Clock::now() < t_end) {
-      const auto s0 = Clock::now();
-      (dev->send_packet(buf.data(), buf.size()) ? sent : failed)++;
-      max_us = std::max<long long>(
-          max_us, std::chrono::duration_cast<std::chrono::microseconds>(
-                      Clock::now() - s0)
-                      .count());
-      if (gap_us)
-        std::this_thread::sleep_for(std::chrono::microseconds(gap_us));
+      sampler.join();
+      const double secs =
+          std::chrono::duration<double>(Clock::now() - t0).count();
+      const RxEnergy e = rtl->GetRxEnergy(false);
+      const unsigned long rx = g_rx - rx0;
+      std::printf("STEP floor=0x%02x ret=%d igi=0x%02x sent=%lu failed=%lu "
+                  "per_s=%.0f max_send_ms=%lld rx=%lu rx_rssi=%lu "
+                  "pub_total=%u pub_min=%u pub_empty=%u/%u\n",
+                  f, ret ? 1 : 0, e.valid_igi ? e.igi : 0, sent, failed,
+                  sent / secs, max_us / 1000, rx,
+                  rx ? (g_rx_rssi_sum - rssi0) / rx : 0UL, pub_total,
+                  pub_n ? pub_min : 0u, pub_empty, pub_n);
+      std::fflush(stdout);
+    } catch (const std::exception &e) {
+      std::printf("FAIL step floor=0x%02x threw: %s\n", f, e.what());
+      std::fflush(stdout);
+      fails++;
     }
-    sampler.join();
-    const double secs =
-        std::chrono::duration<double>(Clock::now() - t0).count();
-    const RxEnergy e = rtl->GetRxEnergy(false);
-    const unsigned long rx = g_rx - rx0;
-    std::printf("STEP floor=0x%02x ret=%d igi=0x%02x sent=%lu failed=%lu "
-                "per_s=%.0f max_send_ms=%lld rx=%lu rx_rssi=%lu "
-                "pub_total=%u pub_min=%u pub_empty=%u/%u\n",
-                f, ret ? 1 : 0, e.valid_igi ? e.igi : 0, sent, failed,
-                sent / secs, max_us / 1000, rx,
-                rx ? (g_rx_rssi_sum - rssi0) / rx : 0UL, pub_total,
-                pub_n ? pub_min : 0u, pub_empty, pub_n);
-    std::fflush(stdout);
   }
 
   if (rx_thread.joinable()) {

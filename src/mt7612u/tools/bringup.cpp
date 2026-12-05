@@ -237,8 +237,8 @@ static int gate_swreset(int apply)
 		 * drain before touching the DMA.  Bounded - this is the fault
 		 * under investigation, so it must not become an infinite wait. */
 		mt_wr(&dev, MT_MAC_SYS_CTRL, 0);
-		/* MT_MAC_STATUS_TX, not BIT(0) - BIT(0) is _RX.  Waiting on RX
-		 * idle pulsed the UDMA TX reset with TX possibly still in
+		/* MT_MAC_STATUS_TX (BIT(0), mt76x02_regs.h), not _RX.  Waiting on
+		 * RX idle pulsed the UDMA TX reset with TX possibly still in
 		 * flight, which is the one precondition the vendor sequence
 		 * states, so a FAIL below could not separate "the sequence does
 		 * not work" from "it ran too early".  Same test init.c polls,

@@ -27,7 +27,8 @@ LDLIBS   = -lusb-1.0 -lpthread
 # which this standalone build has no include path for and should not - the point
 # of this Makefile is that the library builds with nothing but libusb. CMake
 # compiles that file; this does not.
-LIBSRCS  = $(filter-out Mt7612uRadio.cpp,$(wildcard *.cpp))
+# ../mt76usb is the USB transport this subtree shares with src/mt76x0u.
+LIBSRCS  = $(filter-out Mt7612uRadio.cpp,$(wildcard *.cpp)) $(wildcard ../mt76usb/*.cpp)
 TESTS    = tests/api_link tests/frame_shape tests/field_macros tests/log_sink
 CXXSRCS  = $(LIBSRCS) tools/bringup.cpp tests/frame_shape.cpp tests/field_macros.cpp \
            tests/log_sink.cpp

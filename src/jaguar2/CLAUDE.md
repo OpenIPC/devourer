@@ -74,6 +74,48 @@ Jaguar1 (shared `PhyTableLoader`).
   measured (an RTL8821CE, 2.4 GHz, direct bring-up) reset last / first /
   absent all decode every bring-up. A runtime switch, 5 GHz and the USB
   8811CU/8821CU are untested.
+- **A band change through `set_channel_bw` (the pure tune) needs two
+  per-band writes the bring-up used to own.** `coex_wlan_only`'s antenna
+  switch (8822B `0xcbc[9:8]`, 8821C `0xcb4[29:28]`) was set once for the
+  bring-up band, and the 8822B's RF18 5G band bits (16, 8) were only kept
+  from the read, which a 2.4G write had cleared. One 8812BU (T4U, USB 3),
+  `tests/band_change_rxcheck.cpp` (beacons after `SetMonitorChannel`, 2
+  runs each): brought up on 1 and set to 36, master decoded 0 frames in 8 s
+  (RF18 0x00c24); brought up on 36 and set to 1, the ch-1 AP's beacons read
+  RSSI 61.6 against 75.3 after a ch-1 bring-up. With `coex_switch_antenna`
+  re-applied on a band change and RF18's band bits written, 75.3-75.5, and
+  on 36 RSSI at the ch-36 bring-up's. Raw IQ (fixed IGI 0x30, CCA off,
+  median of the 10th-percentile PSD, DC excluded), opened on ch 13 vs 116,
+  measured on 13 / 116: before 69.4 / 62.8 vs 62.9 / 45.1, after
+  69.3-69.7 / 44.9-45.2 vs 69.5-69.7 / 44.9-45.2. The firmware cross-band
+  hop (`fastretune_fw=2`) left the switch on the old band too (36 -> 1:
+  RSSI 61.8); `fast_retune` re-applies it after the H2C (75.1-75.3).
+  Against it: the IQK is the bring-up band's. On 36 after a ch-1 bring-up
+  the strong AP's beacon EVM (raw phy-status byte) reads -54.9..-56.0
+  against -58.2..-58.6 for a ch-36 bring-up (sw and fw paths alike), SNR A
+  median 52.3 (50.4-63.8) against 60.2 (56.0-62.8), while same-band
+  retunes (44 -> 36, 149 -> 36) read EVM -58.3..-58.9. Re-running
+  `iqk_trigger` + `config_trx_mode` on the band change in `SetMonitorChannel`
+  (~44 ms) gave EVM -58.5..-58.8 and SNR A 58-65, but with RX running it left RX deaf (0 frames
+  in 8 s) in 4 of 7 changes into 2.4 GHz (0 of 5 without it; 0 of 7 into
+  5 GHz), so it is not done. LCK: the CFO tail matched the bring-up's (37.0)
+  in every case. The 8821C half is unmeasured.
+- **8822B: the CCK block follows the band only through the 5/10 MHz branch.**
+  `set_channel_bw` writes the CCK trio (`0x808[28]`, `0x454[7]`, `0xa80[18]`)
+  and the CCA mask (`0x814[15:10]`) in its narrowband branch only, so a 5G
+  5/10 MHz tune turned CCK off and a later 20 MHz change to 2.4G kept it
+  off. One 8812BU (`tests/band_change_rxcheck.cpp 36 36/5 1`, and `36/5 1`,
+  2 runs each): 0 CCK frames and no beacons on ch 1 from two CCK-beaconing
+  APs, against 153-199 CCK frames and both APs for `36 1`, `1 1` and, with
+  the fix, the narrowband cells (also `36 36/10 1`). 2.4G at 20/40/80 now
+  writes the values a 2.4G bring-up leaves (`0x808[28]` 1, `0x454[7]` 0,
+  `0x814` 15); the 2.4G narrowband branch also resets `0x814` to 15 (a 5G
+  narrowband tune left 34 there; 5 MHz frames from an 8812CU on ch 1 were
+  received at 88-98/s of 100 either way). Against it: `0xa80[18]` (BB CCK
+  check) is left at the bring-up's 1, where the vendor writes 0; CCK
+  receives with it. Not measured: 40 MHz on 2.4G, the `FastRetune` and
+  `fast_bw` paths into this state, TX after it. The 8821C writes its CCK
+  block at every width (`set_channel_bw_8821c`).
 - 5 MHz at 5 GHz is CFO-limited: subcarrier spacing shrinks 4× and a
   far-offset TX/RX crystal pair syncs bimodally per bring-up — at 2.4 GHz
   the same pair is stable (`tests/narrowband_cross_rx.sh` header).

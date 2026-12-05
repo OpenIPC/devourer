@@ -73,7 +73,10 @@ int mt_rx_parse(struct mt7612u_dev *d, uint8_t *buf, int n,
 	uint32_t rxinfo, ctl;
 	const uint8_t *rxwi;
 
-	if (n < MT_DMA_HDR_LEN + MT_RXWI_LEN) return 0;
+	/* mt76u_get_rx_entry_len (src/mt76usb): a transfer whose DMA length
+	 * word does not fit what arrived is dropped, as the kernel drops it. */
+	const int dma_len = mt76usb_rx_entry_len(buf, n);
+	if (dma_len < 0) return 0;
 
 	rxwi   = buf + MT_DMA_HDR_LEN;
 	rxinfo = get_le32(rxwi);
@@ -126,11 +129,12 @@ int mt_rx_parse(struct mt7612u_dev *d, uint8_t *buf, int n,
 		pad = 2;
 
 	/* MPDU_LEN excludes the pad: mt76 trims to it only after removing the
-	 * pad (mt76x02_mac_process_rx), so the buffer holds hdrlen + pad + body. */
+	 * pad (mt76x02_mac_process_rx), so the DMA length covers RXWI + hdrlen
+	 * + pad + body; the FCE info after it is not frame. A MPDU_LEN longer
+	 * than that is dropped (the kernel's len > skb->len), not trimmed. */
+	const int avail = dma_len - MT_RXWI_LEN;
 	len = (int)info->mpdu_len;
-	if (len > n - MT_DMA_HDR_LEN - MT_RXWI_LEN - pad)
-		len = n - MT_DMA_HDR_LEN - MT_RXWI_LEN - pad;
-	if (len < 0) return 0;
+	if (len <= 0 || len > avail - pad) return 0;
 
 	*frame = buf + MT_DMA_HDR_LEN + MT_RXWI_LEN;
 	/*
@@ -145,10 +149,8 @@ int mt_rx_parse(struct mt7612u_dev *d, uint8_t *buf, int n,
 	 */
 	if (pad) {
 		uint8_t *base = buf + MT_DMA_HDR_LEN + MT_RXWI_LEN;
-		int avail = n - MT_DMA_HDR_LEN - MT_RXWI_LEN, hdrlen;
+		const int hdrlen = mt_hdrlen_from_fc(base);
 
-		if (avail < 2) return 0;
-		hdrlen = mt_hdrlen_from_fc(base);
 		if (len < hdrlen || avail < hdrlen + pad) return 0;
 		memmove(base + pad, base, (size_t)hdrlen);
 		*frame = base + pad;

@@ -968,6 +968,15 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
 
   const uint8_t cch = central_ch(channel, bw, primary_ch_idx);
   warn_uncharacterized(channel, cch);
+  /* The bring-up band's antenna switch must follow a band change. Measured on one 8812BU (T4U,
+   * USB 3, fixed IGI 0x30, CCA off, 20 MHz, path A, LA capture): opened on ch 13 and set to ch 116,
+   * the floor read 39.0 dB against 26.2 for an open on 116 (+13 dB, all of it the 2.4 G path's);
+   * opened on 116 and set to 13, 39.5 against 46.0 (-6.5 dB). Writing the new band's switch gave
+   * 25.8 and 46.1, and writing the old one back 39.0 and 39.4. Signals moved with the floor (an
+   * AP at ch 1, IGI 0x45: bursts +10.7, floor +12.7), so it is the path, not added noise.
+   * The firmware cross-band hop (fastretune_fw=2) does the same after its switch (fast_retune). */
+  if (_coex_ant_5g >= 0 && _coex_ant_5g != (cch > 14 ? 1 : 0))
+    coex_switch_antenna(cch > 14);
 
   if (_variant == ChipVariant::C8821C) {
     set_channel_bw_8821c(channel, bw, rfe_type, primary_ch_idx);
@@ -1119,6 +1128,7 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
       _device.phy_set_bb_reg(0x0808, (1u << 28), 0x1); /* CCK block on */
       _device.phy_set_bb_reg(0x0454, (1u << 7), 0x0);  /* MAC CCK check off */
       _device.phy_set_bb_reg(0x0a80, (1u << 18), 0x0); /* BB CCK check off */
+      _device.phy_set_bb_reg(0x0814, 0x0000FC00, 15);  /* CCA mask default (a 5G tune left 34) */
     } else {
       _device.phy_set_bb_reg(0x0a80, (1u << 18), 0x1);
       _device.phy_set_bb_reg(0x0454, (1u << 7), 0x1);
@@ -1132,17 +1142,33 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
     _device.phy_set_bb_reg(0x08c4, (1u << 30), 0x1);
     rf18 |= (1u << 11) | (1u << 10); /* RF BW 20M */
   }
+  /* 2.4G at 20/40/80: undo a 5G narrowband tune's CCK-off (the branch above). Only the 5/10 MHz
+   * branch writes the CCK block, so a 5G 5/10 MHz tune followed by a 20 MHz change to 2.4G kept CCK
+   * off: one 8812BU, set to ch 36 at 5 MHz (or brought up there), then ch 1 at 20 MHz: 0 CCK frames
+   * and no beacons from two CCK-beaconing APs (2 of 2 runs each), 0x808[28] 0, 0x454[7] 1,
+   * 0x814[15:10] 34; 36 -> 1 at 20 MHz alone: 172-199 CCK frames. These are the values a 2.4G
+   * bring-up leaves (read back on that unit), so elsewhere the writes change nothing. 0xa80[18] is
+   * left alone: the bring-up leaves it 1 (vendor config_phydm_switch_band_8822b writes 0) and CCK
+   * receives with it. 5G at 20/40/80 keeps the bring-up's CCK block, as before. */
+  if (g2 && bw != 5 && bw != 6) {
+    _device.phy_set_bb_reg(0x0808, (1u << 28), 0x1); /* CCK block on */
+    _device.phy_set_bb_reg(0x0454, (1u << 7), 0x0);  /* MAC CCK check off */
+    _device.phy_set_bb_reg(0x0814, 0x0000FC00, 15);  /* CCA mask default */
+  }
 
-  /* RF18 final value. The vendor (config_phydm_switch_channel_8822b) preserves
-   * bits 8-16 from the read and never masks — its RF18 comes out clean on 2.4G
-   * (0x0c09) and with the 5G band bits (8+16) set on 5G (0x10d24). devourer's
-   * direct RF18 read carries SPURIOUS bits 8/16 on 2.4G (an upstream RF-state
-   * quirk), so on 2.4G we clear them to reproduce the vendor's clean value; on
-   * 5G those bits are the real band indicator and must be kept (masking them was
-   * what left the 5G synth in 2.4G mode -> dead 5G RX). Net: devourer's RF18 now
-   * matches the vendor's per-band value. */
+  /* RF18 band bits, as the vendor's config_phydm_switch_band_8822b writes them
+   * (reference/rtl88x2bu/hal/phydm/rtl8822b/phydm_hal_api8822b.c): bits 16, 9
+   * and 8 cleared, then 16 and 8 set on 5G (0x10d24 at ch 36), none on 2.4G
+   * (0x00c01 at ch 1). The 2.4G mask also clears bits 12-14 and 19, which the
+   * vendor keeps (they read 0 on both bands). On 5G the bits cannot be kept from the
+   * read: after a 2.4G bring-up bit 8 (on some reads bit 16 too) is missing.
+   * Opened on ch 13 and set to 116, an 8812BU read RF18 0x10c74 / 0x30c74
+   * (A / B) against 0x30d74 after an open on 116, and its floor sat ~5 dB under
+   * the native open's. */
   if (g2)
     rf18 &= 0x00060cffu;
+  else
+    rf18 = (rf18 & ~((1u << 16) | (1u << 9) | (1u << 8))) | (1u << 16) | (1u << 8);
 
   /* The RF synth only reliably re-latches its internal channel state on a
    * change of RF18's CHANNEL BYTE — a rewrite with the same byte is not
@@ -1394,7 +1420,11 @@ bool HalJaguar2::fast_set_bandwidth(uint8_t bw) {
     _device.phy_set_bb_reg(0x08ac, 0xffffffff, v8ac);
     _device.phy_set_bb_reg(0x08c4, (1u << 30), 0x0);
     _device.phy_set_bb_reg(0x08c8, (1u << 31), 0x1);
-    /* CCK trio (band-keyed, exactly as the full narrowband branch). */
+    /* CCK trio (band-keyed, as the full narrowband branch). On 2.4G it leaves
+     * out that branch's 0x814 reset to 15: a fast toggle replays the last full
+     * set (the cache above), and a full set on 2.4G now leaves 0x814 at 15 at
+     * every width; the firmware cross-band hop writes 15 itself (read back
+     * after a 36 -> 1 hop, #615). */
     if (g2) {
       _device.phy_set_bb_reg(0x0808, (1u << 28), 0x1);
       _device.phy_set_bb_reg(0x0454, (1u << 7), 0x0);
@@ -1564,6 +1594,15 @@ bool HalJaguar2::fast_retune(uint8_t channel, uint8_t bw,
       _last_838_nib = nib;
       prof.mark("cca");
     }
+    /* The firmware's cross-band switch leaves the coex antenna switch on the old band, as
+     * set_channel_bw did. 8822BU (tests/band_change_rxcheck.cpp, fastretune_fw=2): 36 -> 1 read
+     * 0xcbc[9:8] = 1 and the ch-1 AP's beacons at RSSI 61.8 against 75.3 after a ch-1 bring-up;
+     * with this write 75.1-75.3. 1 -> 36: beacon RSSI -2.5/-5 dB (A/B) and SNR ~-10 dB under a
+     * ch-36 bring-up's; with it RSSI at the bring-up's, SNR and EVM still short of it (the IQK
+     * is the other band's, as on the sw path: src/jaguar2/CLAUDE.md). The 8821C's fw hop is
+     * unmeasured. */
+    if (band_change && _coex_ant_5g >= 0)
+      coex_switch_antenna(cch > 14);
     /* The firmware rewrote the channel-keyed state (AGC table, fc, RF 0xBE,
      * band) under the sw caches, on a same-band hop too — invalidate them
      * all, or a later sw hop that maps to a cached value skips its write and
@@ -2090,10 +2129,19 @@ void HalJaguar2::coex_wlan_only(bool is_5g) {
   _device.phy_set_bb_reg(0x0070, 0xff000000, 0x0e); /* WL-side controller */
   _device.phy_set_bb_reg(0x1704, 0xffffffff, 0x7700);     /* gnt_wl=1 gnt_bt=0 */
   _device.phy_set_bb_reg(0x1700, 0xffffffff, 0xc00f0038);
-  /* hal8822b_wifi_only_switch_antenna(is_5g): 0xcbc[9:8] = 1 (5G) / 2 (2.4G) */
-  _device.phy_set_bb_reg(0x0cbc, 0x300, is_5g ? 0x1 : 0x2);
+  coex_switch_antenna(is_5g);
   _logger->info("Jaguar2: coex WL-only antenna grant applied (is_5g={})",
                 is_5g ? 1 : 0);
+}
+
+void HalJaguar2::coex_switch_antenna(bool is_5g) {
+  _coex_ant_5g = is_5g ? 1 : 0;
+  if (_variant == ChipVariant::C8821C) {
+    coex_switch_antenna_8821c(is_5g);
+    return;
+  }
+  /* hal8822b_wifi_only_switch_antenna(is_5g): 0xcbc[9:8] = 1 (5G) / 2 (2.4G) */
+  _device.phy_set_bb_reg(0x0cbc, 0x300, is_5g ? 0x1 : 0x2);
 }
 
 /* ex_hal8821c_wifi_only_hw_config + hal8821c_wifi_only_switch_antenna
@@ -2109,15 +2157,19 @@ void HalJaguar2::coex_wlan_only_8821c(bool is_5g) {
   _device.phy_set_bb_reg(0x1700, 0xffffffff, 0xc00f0038);
   _device.phy_set_bb_reg(0x06c0, 0xffffffff, 0xaaaaaaaa);
   _device.phy_set_bb_reg(0x06c4, 0xffffffff, 0xaaaaaaaa);
+  coex_switch_antenna(is_5g);
+  _logger->info("Jaguar2/8821C: coex WL-only antenna grant applied (is_5g={})", is_5g ? 1 : 0);
+}
 
+void HalJaguar2::coex_switch_antenna_8821c(bool is_5g) {
   /* switch_antenna: rfe_module_type = efuse RFE & 0x1f decides the ext-ant
    * switch existence + polarity. */
   const uint8_t rfe_mod =
       static_cast<uint8_t>((_efuse_valid ? _efuse_map[0xCA] : 0) & 0x1f);
   const bool exist = !(rfe_mod == 5 || rfe_mod == 6);
   if (!exist) {
-    _logger->info("Jaguar2/8821C: coex WL-only (rfe_mod={} no ext-ant switch)",
-                  rfe_mod);
+    _logger->debug("Jaguar2/8821C: coex WL-only (rfe_mod={} no ext-ant switch)",
+                   rfe_mod);
     return;
   }
   const bool wlg_at_btg = (rfe_mod == 2 || rfe_mod == 4 || rfe_mod == 7);
@@ -2133,9 +2185,10 @@ void HalJaguar2::coex_wlan_only_8821c(bool is_5g) {
   _device.phy_set_bb_reg(0x004c, 0x01800000, 0x2);
   _device.phy_set_bb_reg(0x0cb4, 0x000000ff, 0x77);
   _device.phy_set_bb_reg(0x0cb4, 0x30000000, inv ? 0x2 : 0x1);
-  _logger->info("Jaguar2/8821C: coex WL-only antenna (rfe_mod={} wlg@btg={} "
-                "main={} inv={} is_5g={})",
-                rfe_mod, wlg_at_btg, ant_at_main, inv, is_5g ? 1 : 0);
+  /* (debug: it runs again on every band change) */
+  _logger->debug("Jaguar2/8821C: coex WL-only antenna (rfe_mod={} wlg@btg={} "
+                 "main={} inv={} is_5g={})",
+                 rfe_mod, wlg_at_btg, ant_at_main, inv, is_5g ? 1 : 0);
 }
 
 /* rtl8821c_phy_bf_init (reference/8821cu/hal/rtl8821c/rtl8821c_phy.c): MU-MIMO /

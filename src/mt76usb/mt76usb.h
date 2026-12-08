@@ -299,13 +299,15 @@ int  mt76usb_ring_start(struct mt76usb_dev *d, const struct mt76usb_rx_ops *ops,
  * the device, d->transfers_stranded is set, and -1 is returned. 0 when there
  * was nothing to stop or it stopped cleanly.
  *
- * MT76USB_RING_STOP_REFUSED when called on the event thread - that is, from
- * the consumer's RX callback: the wait could not finish (the calling
- * completion is itself in flight) and the thread cannot join itself. The ring
- * is left running. */
+ * MT76USB_RING_STOP_REFUSED when called from the consumer's RX callback, on
+ * whichever thread delivered it (the event thread, or one pumping events in a
+ * synchronous transfer), or on the event thread: the wait could not finish
+ * (the calling completion is itself in flight) and the event thread cannot
+ * join itself. The ring is left running. */
 #define MT76USB_RING_STOP_REFUSED (-2)
 int  mt76usb_ring_stop(struct mt76usb_dev *d);
-/* True on the ring's event thread (inside an RX callback). */
+/* True on the ring's event thread, or inside this ring's RX callback on any
+ * thread. */
 int  mt76usb_ring_on_event_thread(const struct mt76usb_dev *d);
 /* Hand a framed buffer of `nframes` frames to the TX ring. Blocks only while
  * every slot is in flight, and then at most 1 s. 0 on submit, -1 otherwise.

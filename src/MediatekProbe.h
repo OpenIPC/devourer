@@ -26,13 +26,15 @@
  * API and waited on with an acquire/release flag instead, pumping the
  * context's events itself or waiting as an event waiter, as the backends do.
  * A transfer that does not come back even after a cancel is abandoned to its
- * callback, which frees it. */
+ * callback, which frees it, and the read is not retried: a chip that ignores
+ * EP0 would only cost another ~4 s and leave another transfer behind. */
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <new>
 #include <optional>
+#include <thread>
 
 #include <libusb.h>
 
@@ -87,7 +89,12 @@ inline void LIBUSB_CALL ctrl_read_done(libusb_transfer *t) {
     free_ctrl_read(x);
 }
 
-/* One MULTI_READ of four bytes at `addr`. LIBUSB_ERROR_* or the byte count. */
+/* ctrl_read32's return for a transfer abandoned to its callback, as in
+ * src/mt76usb/usb.cpp submit_and_wait. */
+constexpr int kAbandonedRc = LIBUSB_ERROR_OTHER;
+
+/* One MULTI_READ of four bytes at `addr`. LIBUSB_ERROR_* or the byte count;
+ * kAbandonedRc when the transfer never came back, even after a cancel. */
 inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
                        uint32_t addr, unsigned timeout_ms, uint32_t *out) {
   auto *x = new (std::nothrow) CtrlRead;
@@ -117,7 +124,9 @@ inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
   bool cancelled = false;
   while (x->state.load(std::memory_order_acquire) != kDone) {
     struct timeval tv = {0, 20000};
-    libusb_handle_events_timeout_completed(ctx, &tv, nullptr);
+    const int r = libusb_handle_events_timeout_completed(ctx, &tv, nullptr);
+    if (r < 0 && r != LIBUSB_ERROR_INTERRUPTED) /* a dead context: don't spin */
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     const auto now = std::chrono::steady_clock::now();
     if (!cancelled && now > cancel_at) {
       libusb_cancel_transfer(x->t);
@@ -125,7 +134,7 @@ inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
     } else if (cancelled && now > give_up_at) {
       if (x->state.exchange(kAbandoned, std::memory_order_acq_rel) == kDone)
         free_ctrl_read(x);
-      return LIBUSB_ERROR_OTHER;
+      return kAbandonedRc;
     }
   }
   switch (x->t->status) {
@@ -154,8 +163,11 @@ inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
 
 } // namespace detail
 
-/* nullopt when the transfer fails after `attempts` tries. `ctx` is the
- * context `h` was opened on: its events are pumped for the transfer. */
+/* nullopt when the transfer fails after `attempts` tries, or at once when the
+ * device is gone or a transfer had to be abandoned (one abandoned control
+ * transfer on EP0 is enough: the caller falls through to a backend that
+ * identifies the chip itself). `ctx` is the context `h` was opened on: its
+ * events are pumped for the transfer. */
 inline std::optional<uint32_t>
 read_asic_version(libusb_context *ctx, libusb_device_handle *h,
                   int attempts = 3, unsigned timeout_ms = 300) {
@@ -166,7 +178,7 @@ read_asic_version(libusb_context *ctx, libusb_device_handle *h,
     const int rc = detail::ctrl_read32(ctx, h, kRegAsicVersion, timeout_ms, &v);
     if (rc == 4)
       return v;
-    if (rc == LIBUSB_ERROR_NO_DEVICE)
+    if (rc == LIBUSB_ERROR_NO_DEVICE || rc == detail::kAbandonedRc)
       break;
   }
   return std::nullopt;

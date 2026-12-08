@@ -139,6 +139,13 @@ struct mt7612u_dev *mt7612u_open_selected(const char *selector,
 struct mt7612u_dev *mt7612u_open_handle(void *h, void *ctx, const char *fw_dir,
                                         const char **err);
 
+/* Stops the rings and the MAC, then frees the device. Safe on NULL.
+ * From the RX callback it refuses: it logs and returns WITHOUT freeing
+ * anything. The device, the ring and its event thread stay live and the RX
+ * callback keeps being called with its `user`, so a caller must not free
+ * `user` after a close made from the callback; close again from another
+ * thread. (The return type stays void for the ABI; mt7612u_rx_stop() does
+ * report the refusal.) */
 void mt7612u_close(struct mt7612u_dev *dev);
 
 /*
@@ -225,9 +232,10 @@ int mt7612u_tx(struct mt7612u_dev *dev, const void *frame, size_t len,
  * cannot make progress from the event thread at all.
  *
  * In particular it must not stop the ring or close the device:
- * mt7612u_rx_stop() and mt7612u_close() refuse from the event thread (the
- * stop would wait on the very completion that is calling it, then join its
- * own thread). Stop from another thread.
+ * mt7612u_rx_stop() and mt7612u_close() refuse from inside the callback,
+ * whichever thread delivered it: the ring's event thread, or a thread pumping
+ * the same context's events in a synchronous transfer (the stop would wait on
+ * the very completion that is calling it). Stop from another thread.
  */
 typedef void (*mt7612u_rx_cb)(void *user, const void *frame, size_t len,
                               const struct mt7612u_rx_info *info);

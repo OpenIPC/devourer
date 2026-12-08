@@ -218,7 +218,7 @@ int main(int argc, char **argv) {
   const uint8_t address = libusb_get_device_address(opened);
 
   std::shared_ptr<devourer::UsbDeviceLock> lock;
-  if (devourer::claim_interface_then_reset(handle, 0, logger, true, lock) !=
+  if (devourer::claim_interface_then_reset(handle, 0, logger, true, lock, {}, ctx) !=
       0) {
     session.adopt_handle(handle, 0);
     return 1;

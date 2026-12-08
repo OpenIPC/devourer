@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
   }
 
   std::shared_ptr<devourer::UsbDeviceLock> lock;
-  if (devourer::claim_interface_then_reset(handle, 0, logger, true, lock) !=
+  if (devourer::claim_interface_then_reset(handle, 0, logger, true, lock, {}, ctx) !=
       0) {
     /* The claim failed, so nothing owns the handle yet — hand it to the
      * session purely so the unwind closes it. */

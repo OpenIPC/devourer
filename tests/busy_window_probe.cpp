@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
   std::shared_ptr<devourer::UsbDeviceLock> lock;
   if (devourer::claim_interface_then_reset(
           handle, devourer::find_wifi_interface(handle), logger,
-          /*do_reset=*/true, lock) != 0) {
+          /*do_reset=*/true, lock, {}, ctx) != 0) {
     session.adopt_handle(handle);
     return 3;
   }

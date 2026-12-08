@@ -366,7 +366,8 @@ static bool open_adapter(Adapter &a, uint16_t vid, uint16_t pid,
   }
   std::shared_ptr<devourer::UsbDeviceLock> lock;
   int rc = devourer::claim_interface_then_reset(
-      handle, devourer::find_wifi_interface(handle), logger, true, lock);
+      handle, devourer::find_wifi_interface(handle), logger, true, lock, {},
+      ctx);
   if (rc != 0) {
     /* The claim failed, so nothing owns the handle yet — hand it to the
      * session purely so the unwind closes it. */

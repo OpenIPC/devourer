@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
   if (!h) { fprintf(stderr, "open fail %04x:%04x\n", vid, pid); return 1; }
   const int iface = devourer::find_wifi_interface(h);
   std::shared_ptr<devourer::UsbDeviceLock> lk;
-  if (devourer::claim_interface_then_reset(h, iface, logger, true, lk) != 0) {
+  if (devourer::claim_interface_then_reset(h, iface, logger, true, lk, {}, ctx) != 0) {
     session.adopt_handle(h);
     return 1;
   }

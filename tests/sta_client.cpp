@@ -1295,7 +1295,7 @@ int main(int argc, char** argv) {
   session.adopt_handle(h);
   std::shared_ptr<devourer::UsbDeviceLock> lk;
   if (devourer::claim_interface_then_reset(
-          h, devourer::find_wifi_interface(h), logger, true, lk) != 0)
+          h, devourer::find_wifi_interface(h), logger, true, lk, {}, ctx) != 0)
     return 1;
   session.adopt_lock(lk);
   WiFiDriver wifi(logger);

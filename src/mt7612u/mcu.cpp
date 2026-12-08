@@ -53,8 +53,10 @@ static int mcu_wait_resp(struct mt7612u_dev *d, uint8_t seq, int cmd, int len,
 			 * on a timeout - again on a later one only if the previous
 			 * drain found data (the channel can refill EP 4 while the
 			 * MCU works) - all drains of one command sharing one 64-read
-			 * budget, so a command costs at most the 3 s of reply reads
-			 * plus 64 drain reads of 10 ms, as with a single drain. And
+			 * budget, as a single drain had. A command therefore holds
+			 * io_lock for at most 26 reply reads of 300 ms (the ten, plus
+			 * up to 16 discarded late replies) and 64 drain reads of
+			 * 10 ms: about 8.5 s. And
 			 * only while nobody else reads EP 4: an RX ring or a
 			 * synchronous drainer owns what arrives there. io_lock is
 			 * held from this check through the drain, and both claim

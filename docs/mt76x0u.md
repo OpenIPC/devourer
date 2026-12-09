@@ -24,10 +24,11 @@ The USB transport underneath (register access, sync transfers, the RX ring) is
 - Reference: the kernel `mt76x0u` driver on **the same adapter**, run
   sequentially (one adapter, so never simultaneously).
 - Configuration: control frames kept. The channel set ran twice per tune
-  for every figure below except four, which ran once (the default): the RX
-  length-check run, the `MT_TX_PIN_CFG` read, the warm start with no firmware
-  directory, and the 400-hop run. Those four were taken on the native host
-  with one MT7610U and warm starts only.
+  for every figure below except those that ran once (the default): the
+  one-pass rows and the 2,150 tunes under *Channel set*, and four more - the
+  RX length-check run, the `MT_TX_PIN_CFG` read, the warm start with no
+  firmware directory, and the 400-hop run. Those four were taken on the
+  native host with one MT7610U and warm starts only.
 
 ## Bring-up
 

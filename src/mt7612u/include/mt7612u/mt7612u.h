@@ -220,7 +220,10 @@ int mt7612u_tx(struct mt7612u_dev *dev, const void *frame, size_t len,
                const struct mt7612u_tx_rate *rate);
 
 /*
- * RX callback, invoked from the libusb event thread. `frame`/`len` are the
+ * RX callback, invoked on whichever thread is servicing the libusb context
+ * the device was opened on: usually the ring's event thread, but also a thread
+ * pumping that context's events (a synchronous transfer, or another ring on
+ * the same context). `frame`/`len` are the
  * 802.11 MPDU with the RXWI removed and **without the trailing FCS** - the
  * MAC strips it, and the four bytes that follow the MPDU in the DMA buffer
  * are the FCE info trailer, not a checksum (measured: CRC-32 matched them on
@@ -233,9 +236,8 @@ int mt7612u_tx(struct mt7612u_dev *dev, const void *frame, size_t len,
  *
  * In particular it must not stop the ring or close the device:
  * mt7612u_rx_stop() and mt7612u_close() refuse from inside the callback,
- * whichever thread delivered it: the ring's event thread, or a thread pumping
- * the same context's events in a synchronous transfer (the stop would wait on
- * the very completion that is calling it). Stop from another thread.
+ * whichever thread delivered it (the stop would wait on the very completion
+ * that is calling it). Stop from another thread.
  */
 typedef void (*mt7612u_rx_cb)(void *user, const void *frame, size_t len,
                               const struct mt7612u_rx_info *info);

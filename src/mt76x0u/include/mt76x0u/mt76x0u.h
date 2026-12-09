@@ -175,18 +175,20 @@ struct mt76x0u_rx_info {
 };
 
 /*
- * RX callback, on the libusb event thread. `frame`/`len` are one 802.11 MPDU
+ * RX callback, on whichever thread is servicing the libusb context the device
+ * was opened on (see below). `frame`/`len` are one 802.11 MPDU
  * with the L2 pad folded out and WITHOUT an FCS: this MAC strips it (the
  * MT7612U, same MAC family, was measured: the 4 bytes after the MPDU are an
  * FCE trailer, not a CRC). Valid only for the call. Must not block: the ring
  * resubmits after it returns.
  *
- * Runs on the ring's event thread, or on a thread of the caller's that is
- * pumping the same context's events (a synchronous register access while the
- * ring is up). It must not stop the ring or close the device:
- * mt76x0u_rx_stop() and mt76x0u_close() refuse from inside the callback, on
- * either thread (the stop would wait on the very completion that is calling
- * it). Hand the frame off and stop from another thread.
+ * Usually that is the ring's event thread, but any thread pumping the same
+ * context's events can deliver it: a synchronous register access while the
+ * ring is up, or another ring on the same context. It must not stop the ring
+ * or close the device: mt76x0u_rx_stop() and mt76x0u_close() refuse from
+ * inside the callback, whichever thread delivered it (the stop would wait on
+ * the very completion that is calling it). Hand the frame off and stop from
+ * another thread.
  */
 typedef void (*mt76x0u_rx_cb)(void *user, const void *frame, size_t len,
                               const struct mt76x0u_rx_info *info);

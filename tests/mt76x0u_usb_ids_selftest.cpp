@@ -2,7 +2,7 @@
  * and the MediaTek chip-family router (src/MediatekProbe.h), both consulted by
  * WiFiDriver::CreateRadio before the Realtek SYS_CFG2 read.
  *
- * Three properties, each of which would misroute a real adapter if broken:
+ * Four properties, each of which would misroute a real adapter if broken:
  *
  *  1. The MT76x0U pair set never claims a device a Realtek backend owns. Like
  *     the MT7612U cell, the cross-check covers all 91 Realtek ids including
@@ -12,7 +12,10 @@
  *     kFlagSharedWithMt7612u, so every other id routes without a register
  *     read and the shared one never routes on the id alone.
  *  3. family_of() is mt76x02.h's is_mt76x0()/is_mt76x2(), so a shared id
- *     reaches the backend that will accept the chip. */
+ *     reaches the backend that will accept the chip.
+ *  4. The MT_ASIC_VERSION read's retry policy: a failed submission and a
+ *     returned timeout are retried, an abandoned transfer and a gone device
+ *     are not, and only the abandon is reported as one. */
 #include "MediatekProbe.h"
 #include "kestrel/KestrelUsbIds.h"
 #include "mt7612u/Mt7612uUsbIds.h"
@@ -21,6 +24,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <vector>
 
 namespace {
 
@@ -144,6 +149,48 @@ int main() {
   check(family_of(0x76010000) == Family::Unknown, "0x7601 (MT7601U) is neither");
   check(family_of(0xffffffff) == Family::Unknown, "an all-ones read is neither");
   check(family_of(0) == Family::Unknown, "a zero read is neither");
+
+  /* 4. The probe's retry policy (read_asic_version_with): a scripted
+   * sequence of attempt outcomes, how many attempts were made, the result. */
+  {
+    using devourer::mediatek::ProbeAttempt;
+    using devourer::mediatek::read_asic_version_with;
+    struct Script {
+      std::vector<ProbeAttempt> steps;
+      size_t calls = 0;
+      ProbeAttempt operator()(uint32_t *v) {
+        const ProbeAttempt r = steps[calls++];
+        if (r.rc == 4)
+          *v = 0x76100002;
+        return r;
+      }
+    };
+    bool ab = true;
+
+    /* A failed submission (LIBUSB_ERROR_OTHER, no transfer left behind) is
+     * retried, and a later success returns the version. */
+    Script s1{{{LIBUSB_ERROR_OTHER, false}, {4, false}}};
+    auto r1 = read_asic_version_with(std::ref(s1), 3, &ab);
+    check(r1 && *r1 == 0x76100002 && s1.calls == 2 && !ab,
+          "a submit error is retried, then the read succeeds");
+
+    /* An abandoned transfer stops at once and says so. */
+    Script s2{{{LIBUSB_ERROR_TIMEOUT, true}, {4, false}}};
+    auto r2 = read_asic_version_with(std::ref(s2), 3, &ab);
+    check(!r2 && s2.calls == 1 && ab, "an abandoned transfer is not retried");
+
+    /* A plain timeout (the transfer came back) is retried up to the limit. */
+    Script s3{{{LIBUSB_ERROR_TIMEOUT, false},
+               {LIBUSB_ERROR_TIMEOUT, false},
+               {LIBUSB_ERROR_TIMEOUT, false}}};
+    auto r3 = read_asic_version_with(std::ref(s3), 3, &ab);
+    check(!r3 && s3.calls == 3 && !ab, "a returned timeout is retried 3 times");
+
+    /* A gone device stops at once without claiming an abandon. */
+    Script s4{{{LIBUSB_ERROR_NO_DEVICE, false}, {4, false}}};
+    auto r4 = read_asic_version_with(std::ref(s4), 3, &ab);
+    check(!r4 && s4.calls == 1 && !ab, "no device is not retried");
+  }
 
   std::printf("mt76x0u_usb_ids: %d MT76x0U ids vs %d Realtek ids, %d shared "
               "with MT7612U\n",

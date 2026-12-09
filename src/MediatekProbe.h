@@ -89,14 +89,15 @@ inline void LIBUSB_CALL ctrl_read_done(libusb_transfer *t) {
     free_ctrl_read(x);
 }
 
-/* ctrl_read32's return for a transfer abandoned to its callback, as in
- * src/mt76usb/usb.cpp submit_and_wait. */
-constexpr int kAbandonedRc = LIBUSB_ERROR_OTHER;
-
-/* One MULTI_READ of four bytes at `addr`. LIBUSB_ERROR_* or the byte count;
- * kAbandonedRc when the transfer never came back, even after a cancel. */
+/* One MULTI_READ of four bytes at `addr`. LIBUSB_ERROR_* or the byte count.
+ * When the transfer never came back, even after a cancel, it is left to its
+ * callback to free, *abandoned is set and LIBUSB_ERROR_TIMEOUT returned: only
+ * that path sets the flag, so a submit error (which may also be
+ * LIBUSB_ERROR_OTHER) is never mistaken for it. */
 inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
-                       uint32_t addr, unsigned timeout_ms, uint32_t *out) {
+                       uint32_t addr, unsigned timeout_ms, uint32_t *out,
+                       bool *abandoned) {
+  *abandoned = false;
   auto *x = new (std::nothrow) CtrlRead;
   if (!x)
     return LIBUSB_ERROR_NO_MEM;
@@ -132,9 +133,13 @@ inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
       libusb_cancel_transfer(x->t);
       cancelled = true;
     } else if (cancelled && now > give_up_at) {
-      if (x->state.exchange(kAbandoned, std::memory_order_acq_rel) == kDone)
-        free_ctrl_read(x);
-      return kAbandonedRc;
+      int expect = kPending;
+      if (x->state.compare_exchange_strong(expect, kAbandoned,
+                                           std::memory_order_acq_rel)) {
+        *abandoned = true; /* the callback frees it */
+        return LIBUSB_ERROR_TIMEOUT;
+      }
+      break; /* completed after the check above: read it as usual */
     }
   }
   switch (x->t->status) {
@@ -163,25 +168,58 @@ inline int ctrl_read32(libusb_context *ctx, libusb_device_handle *h,
 
 } // namespace detail
 
-/* nullopt when the transfer fails after `attempts` tries, or at once when the
- * device is gone or a transfer had to be abandoned (one abandoned control
- * transfer on EP0 is enough: the caller falls through to a backend that
- * identifies the chip itself). `ctx` is the context `h` was opened on: its
- * events are pumped for the transfer. */
-inline std::optional<uint32_t>
-read_asic_version(libusb_context *ctx, libusb_device_handle *h,
-                  int attempts = 3, unsigned timeout_ms = 300) {
-  if (!h)
-    return std::nullopt;
+/* Outcome of one probe attempt, as read_asic_version's retry policy sees it. */
+struct ProbeAttempt {
+  int rc;         /* byte count or LIBUSB_ERROR_* */
+  bool abandoned; /* the transfer is still with libusb */
+};
+
+/* The retry policy, separate from the transfer so it can be tested:
+ * `attempt(&v)` makes one read. nullopt when every attempt fails, or at once
+ * when the device is gone or a transfer had to be abandoned (one abandoned
+ * control transfer on EP0 is enough: the caller falls through to a backend
+ * that identifies the chip itself). Other errors, a failed submission
+ * included, are retried. `*abandoned`, if given, says whether the last attempt
+ * left a transfer with libusb. */
+template <typename Attempt>
+std::optional<uint32_t> read_asic_version_with(Attempt &&attempt, int attempts,
+                                               bool *abandoned = nullptr) {
+  if (abandoned)
+    *abandoned = false;
   for (int i = 0; i < attempts; ++i) {
     uint32_t v = 0;
-    const int rc = detail::ctrl_read32(ctx, h, kRegAsicVersion, timeout_ms, &v);
-    if (rc == 4)
+    const ProbeAttempt r = attempt(&v);
+    if (r.rc == 4)
       return v;
-    if (rc == LIBUSB_ERROR_NO_DEVICE || rc == detail::kAbandonedRc)
+    if (r.abandoned) {
+      if (abandoned)
+        *abandoned = true;
+      break;
+    }
+    if (r.rc == LIBUSB_ERROR_NO_DEVICE)
       break;
   }
   return std::nullopt;
+}
+
+/* MT_ASIC_VERSION, by read_asic_version_with's policy. `ctx` is the context
+ * `h` was opened on: its events are pumped for the transfer. */
+inline std::optional<uint32_t>
+read_asic_version(libusb_context *ctx, libusb_device_handle *h,
+                  int attempts = 3, unsigned timeout_ms = 300,
+                  bool *abandoned = nullptr) {
+  if (abandoned)
+    *abandoned = false;
+  if (!h)
+    return std::nullopt;
+  return read_asic_version_with(
+      [&](uint32_t *v) {
+        ProbeAttempt r{};
+        r.rc = detail::ctrl_read32(ctx, h, kRegAsicVersion, timeout_ms, v,
+                                   &r.abandoned);
+        return r;
+      },
+      attempts, abandoned);
 }
 
 } // namespace mediatek

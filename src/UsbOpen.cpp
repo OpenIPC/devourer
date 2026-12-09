@@ -158,7 +158,9 @@ int claim_interface_then_reset(libusb_device_handle *handle, int iface,
    * An id the MT7612U table lists too (7392:b711) is decided by the chip
    * behind it, read here the way WiFiDriver routes it: an mt76x0 skips the
    * reset like the exclusive ids, an MT7612U keeps it (that backend was
-   * validated with it), and so does an id whose chip cannot be read. */
+   * validated with it), and so does an id whose chip cannot be read - unless
+   * the read was abandoned with its transfer still in flight, when the reset
+   * is skipped too. */
   if (do_reset) {
     libusb_device_descriptor dd{};
     if (libusb_get_device_descriptor(dev, &dd) == 0 &&
@@ -166,9 +168,19 @@ int claim_interface_then_reset(libusb_device_handle *handle, int iface,
       bool skip = mt76x0u::is_exclusive_usb_id(dd.idVendor, dd.idProduct);
 #if defined(DEVOURER_HAVE_MT76X0U)
       if (!skip && ctx) {
-        const std::optional<uint32_t> rev =
-            mediatek::read_asic_version(ctx, handle);
+        bool abandoned = false;
+        const std::optional<uint32_t> rev = mediatek::read_asic_version(
+            ctx, handle, 3, 300, &abandoned);
         skip = rev && mediatek::family_of(*rev) == mediatek::Family::Mt76x0;
+        if (abandoned) {
+          /* A control transfer is still with libusb on this handle: do not
+           * re-enumerate the device under it. */
+          logger->warn("MediaTek {:04x}:{:04x}: MT_ASIC_VERSION read never "
+                       "came back, even after a cancel; skipping the USB "
+                       "reset",
+                       dd.idVendor, dd.idProduct);
+          do_reset = false;
+        }
       }
 #endif
       if (skip) {

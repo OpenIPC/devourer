@@ -43,6 +43,27 @@ static int locked_get(struct mt76usb_ring *a, const int *field)
 	return *field;
 }
 
+/* The rings whose RX callback is running on this thread, innermost first.
+ * The ring's own event thread is not the only one that delivers: any thread
+ * pumping the context's events (a register access in submit_and_wait while
+ * the ring is up) runs rx_done, and the callback with it. A stop or close from
+ * inside such a callback must be refused just as on the event thread - it
+ * would wait on the completion that is calling it. A list, not one pointer:
+ * a callback that pumps events itself can nest another ring's delivery. */
+struct cb_frame {
+	const struct mt76usb_ring *a;
+	const struct cb_frame *outer;
+};
+static thread_local const struct cb_frame *tl_in_cb = nullptr;
+
+static int in_callback_of(const struct mt76usb_ring *a)
+{
+	for (const struct cb_frame *f = tl_in_cb; f; f = f->outer)
+		if (f->a == a)
+			return 1;
+	return 0;
+}
+
 /* Takes the ring, not the device: the thread must never read d->a, which a
  * stop clears while the thread may still be running. */
 static void evt_thread(struct mt76usb_ring *a, libusb_context *ctx)
@@ -85,8 +106,13 @@ static void LIBUSB_CALL rx_done(struct libusb_transfer *t)
 		a->lock.unlock();
 		/* Outside the lock: a callback may call back in (transmit, read
 		 * the stats), and both take this lock. */
-		if (len > 0 && a->cb && a->ops.deliver)
+		if (len > 0 && a->cb && a->ops.deliver) {
+			const struct cb_frame f = { a, tl_in_cb };
+
+			tl_in_cb = &f;
 			a->ops.deliver(a->cb, a->cb_user, frame, (size_t)len, info);
+			tl_in_cb = f.outer;
+		}
 	} else if (t->status != LIBUSB_TRANSFER_CANCELLED) {
 		a->lock.lock();
 		a->rx_err++;
@@ -277,8 +303,10 @@ int mt76usb_ring_on_event_thread(const struct mt76usb_dev *d)
 {
 	const struct mt76usb_ring *a = d->a;
 
-	return a && a->evt_started &&
-	       a->evt.get_id() == std::this_thread::get_id();
+	if (!a)
+		return 0;
+	return (a->evt_started && a->evt.get_id() == std::this_thread::get_id()) ||
+	       in_callback_of(a);
 }
 
 int mt76usb_ring_stop(struct mt76usb_dev *d)
@@ -288,13 +316,14 @@ int mt76usb_ring_stop(struct mt76usb_dev *d)
 
 	if (!a) return 0;
 
-	/* From the consumer's RX callback: this thread is the event thread, the
-	 * completion that called it is itself in flight (so the wait below
-	 * cannot finish), and std::thread::join on itself throws - across the C
-	 * callback boundary. Refuse and leave the ring running. */
+	/* From the consumer's RX callback, on whichever thread delivered it: the
+	 * completion that called it is itself in flight, so the wait below
+	 * cannot finish, and on the event thread std::thread::join on itself
+	 * throws - across the C callback boundary. Also refused on the event
+	 * thread outside a callback. Leave the ring running. */
 	if (mt76usb_ring_on_event_thread(d)) {
 		DIAG(d, 'E', "ring stop refused: called from the RX callback "
-		     "(the event thread); stop the ring from another thread");
+		     "(or the event thread); stop the ring from another thread");
 		return MT76USB_RING_STOP_REFUSED;
 	}
 

@@ -50,8 +50,12 @@ int find_wifi_interface(libusb_device_handle *handle);
  * `ctx` is the context `handle` was opened on. Only a MediaTek id that both
  * the MT76x0U and MT7612U tables list needs it: the reset decision for that
  * id reads MT_ASIC_VERSION (MediatekProbe.h), which pumps the context's
- * events. Without it such an id keeps the reset, as the MT7612U was validated
- * with. */
+ * events. Without it (the default, nullptr) such an id keeps the reset, as the
+ * MT7612U was validated with - and an MT76x0U behind it then gets the reset it
+ * must not have: its warm bring-ups alternate fail/ok (UsbOpen.cpp). So a
+ * caller that may open 7392:b711 passes `ctx`. Every in-tree caller does
+ * (claim_interface_reset_reopen(), examples/, tests/), except
+ * examples/chipstate, which never resets. */
 int claim_interface_then_reset(libusb_device_handle *handle, int iface,
                                const Logger_t &logger, bool do_reset,
                                std::shared_ptr<UsbDeviceLock> &out_lock,

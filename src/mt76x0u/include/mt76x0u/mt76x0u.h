@@ -49,7 +49,11 @@ struct mt76x0u_dev *mt76x0u_open_handle(void *h, void *ctx, int no_2ghz,
                                         const char **err);
 /* Stops the RX ring if one is running, then frees the device. Safe on NULL.
  * Must not be called from the RX callback (see mt76x0u_rx_cb): there it
- * refuses, logs, and frees nothing. */
+ * refuses, logs and returns WITHOUT freeing anything. The device, the ring
+ * and its event thread stay live and the RX callback keeps being called with
+ * its `user`, so a caller must not free `user` after a close made from the
+ * callback; close again from another thread. (Void, as mt7612u_close();
+ * mt76x0u_rx_stop() does report the refusal, as -2.) */
 void mt76x0u_close(struct mt76x0u_dev *dev);
 
 /* MT_ASIC_VERSION as read at open, e.g. 0x76100044. 0 on NULL. */
@@ -171,16 +175,20 @@ struct mt76x0u_rx_info {
 };
 
 /*
- * RX callback, on the libusb event thread. `frame`/`len` are one 802.11 MPDU
+ * RX callback, on whichever thread is servicing the libusb context the device
+ * was opened on (see below). `frame`/`len` are one 802.11 MPDU
  * with the L2 pad folded out and WITHOUT an FCS: this MAC strips it (the
  * MT7612U, same MAC family, was measured: the 4 bytes after the MPDU are an
  * FCE trailer, not a CRC). Valid only for the call. Must not block: the ring
  * resubmits after it returns.
  *
- * Runs on the ring's event thread. It must not stop the ring or close the
- * device: mt76x0u_rx_stop() and mt76x0u_close() refuse from this thread (the
- * stop would wait on the very completion that is calling it, then join its
- * own thread). Hand the frame off and stop from another thread.
+ * Usually that is the ring's event thread, but any thread pumping the same
+ * context's events can deliver it: a synchronous register access while the
+ * ring is up, or another ring on the same context. It must not stop the ring
+ * or close the device: mt76x0u_rx_stop() and mt76x0u_close() refuse from
+ * inside the callback, whichever thread delivered it (the stop would wait on
+ * the very completion that is calling it). Hand the frame off and stop from
+ * another thread.
  */
 typedef void (*mt76x0u_rx_cb)(void *user, const void *frame, size_t len,
                               const struct mt76x0u_rx_info *info);

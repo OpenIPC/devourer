@@ -23,9 +23,12 @@ The USB transport underneath (register access, sync transfers, the RX ring) is
   usbipd-win 5.3.
 - Reference: the kernel `mt76x0u` driver on **the same adapter**, run
   sequentially (one adapter, so never simultaneously).
-- Configuration: control frames kept. Everything below except the
-  "Review changes" section was measured with the channel set run twice, the
-  default at the time; the default is now one pass (see "Channel set").
+- Configuration: control frames kept. The channel set ran twice per tune
+  for every figure below except those that ran once (the default): the
+  one-pass rows and the 2,150 tunes under *Channel set*, and four more - the
+  RX length-check run, the `MT_TX_PIN_CFG` read, the warm start with no
+  firmware directory, and the 400-hop run. Those four were taken on the
+  native host with one MT7610U and warm starts only.
 
 ## Bring-up
 
@@ -58,8 +61,13 @@ USB while the MAC's RX overflow counter climbed). One `MT_PBF_SYS_CTRL`
 DMA|PBF reset pulse, MCU untouched, cleared it. So there is no forced
 re-upload onto running firmware, every warm bring-up drains EP 0x84 if RX_BUSY
 and pulses that reset, and a warm start needs no firmware file at all.
+A warm start with no firmware directory at all comes up with 0 I/O errors and
+RX at the usual rate. Counterpart: the file is still required on a cold start,
+and only one host was tried without it.
 `Stop()` leaves the chip powered with its firmware running (the kernel powers
-it off at cleanup) so that the next start is warm. devourer's USB reset at open is skipped for
+it off at cleanup) so that the next start is warm: three stop/start cycles
+under devourerd each received again within 6 s, 0 errors. Counterpart: three
+cycles, one host. devourer's USB reset at open is skipped for
 this chip's exclusive ids: it rewinds the in-band command ring while the
 running firmware's index stays put, and bring-ups then alternated fail/ok.
 
@@ -74,7 +82,15 @@ running firmware's index stays put, and bring-ups then alternated fail/ok.
 | EAPOL 4-way handshake | 5/5 reconnects with all four messages (WPA3-SAE) | one AP, one client |
 | control frames, unicast data both directions | received | — |
 | malformed frames | 0 in every capture (largest: 300k frames) | — |
+| RX length checks (the kernel's DMA-length and MPDU_LEN drops) | 6,862 frames over ch 6, 36 and 1: 0 dropped, 0 invalid PHY, 0 transfer errors | no malformed completion arrived to be dropped, so this shows the checks reject nothing real, not that they catch anything (the selftests cover each drop) |
 | FCS | not delivered by this part; the radiotap FCS flag stays clear | — |
+
+**Antenna pins.** Every channel set ORs the kernel's pa-lna bits (TXANT,
+RXANT, RFTR_EN, TRSW_EN) into `MT_TX_PIN_CFG`. On the unit measured the
+register reads `0x33150f0f` before the write and after it: all four are
+already set, so the write changes nothing there and no RSSI A/B was run.
+Counterpart: a board that comes up with them clear is exactly the case the
+write is for, and none was available.
 
 **What it cannot receive.** The MT7610U is 1T1R: it cannot decode 2-stream
 frames (HT MCS 8+, VHT NSS 2) or 802.11ax at all, with any driver. Near a
@@ -101,10 +117,13 @@ One pass is what the kernel's `mt76x0_set_channel` does per call; two is what
 mac80211 drives on the wire, and wifit3 reports that one pass "leaves the
 chip's MCU mid-state and the next channel switch's first command wedges".
 That wedge was **not** reproduced: 2,150 single-pass tunes over a 43-entry hop
-list, then 400 more through devourerd after the review changes, 0 failures.
-Counterpart: one adapter, one host for the 400; the wedge may need a
-condition neither run hit, which is why the two-pass knob stays. There is no `FastRetune` (the base class falls back to the full path),
-and no 80 MHz (only the 20/40 MHz path is ported).
+list, 0 failures, and 400 more through devourerd (2.4 GHz, 5 GHz, DFS,
+HT40±) in 30.4 s, 0 failures. Counterpart: one adapter, one host for the 400;
+the wedge may need a condition neither run hit, which is why the two-pass
+knob stays.
+
+There is no `FastRetune` (the base class falls back to the full path), and no
+80 MHz (only the 20/40 MHz path is ported).
 
 DFS channels tune (52–64, 100–144 are flagged radar, fixed rather than asked
 of a regdomain); RX on them is untested for lack of an AP.
@@ -119,27 +138,6 @@ of a regdomain); RX on them is untested for lack of an AP.
   caller reclaims on replug (4.6 s after the replug in the last test).
 - usbipd detach/attach while running: recovered twice, 2.5–4 s after the
   adapter reappeared.
-
-## Review changes, re-checked on hardware
-
-After the shared transport and the review fixes, on the native host, one
-MT7610U, warm starts (the hub's port power switch did not cut VBUS, so no cold
-start was possible without a replug):
-
-- **RX length checks** (the kernel's DMA-length and MPDU_LEN drops): 6,862
-  frames over channels 6, 36 and 1, **0 dropped, 0 invalid PHY**, 0 transfer
-  errors. Counterpart: no malformed completion arrived to be dropped either,
-  so this shows the checks reject nothing real, not that they catch anything.
-- **`MT_TX_PIN_CFG`** reads `0x33150f0f` before the pa-lna write and after it:
-  TXANT, RXANT, RFTR_EN and TRSW_EN are already set on this board, so the
-  kernel's write changes nothing here and no RSSI A/B was run. Counterpart: a
-  board that comes up with them clear is exactly the case the write is for,
-  and none was available.
-- **Warm start with no firmware directory**: up, 0 I/O errors, RX at the usual
-  rate.
-- **devourerd**: 400 single-pass hops (2.4 GHz, 5 GHz, DFS, HT40±) in 30.4 s,
-  0 failures; three stop/start cycles, each receiving within 6 s, 0 errors.
-- Not re-checked here: a cold start (needs a replug) and the WSL2 host.
 
 ## Offline tests
 
@@ -158,5 +156,7 @@ commands.
 - VHT RX, with a 1-stream 802.11ac transmitter.
 - RX on DFS channels with traffic.
 - MT7630U / MT7650U: ids are routed, no unit was tested.
+- A cold start and the WSL2 host with one-pass channel sets and the RX length
+  checks: the cold and WSL2 figures above predate both.
 - macOS / Windows (MSVC) builds: compiled by CI only once this option is in
   the matrix; never run there.

@@ -64,7 +64,7 @@ inline OpenedRadio open_radio_from_env(const std::shared_ptr<Logger> &logger,
   if (!h) { fprintf(stderr, "open fail %04x:%04x\n", vid, pid); return r; }
   std::shared_ptr<devourer::UsbDeviceLock> lk;
   if (devourer::claim_interface_then_reset(h, devourer::find_wifi_interface(h),
-                                           logger, true, lk) != 0)
+                                           logger, true, lk, {}, ctx) != 0)
     return r;
   WiFiDriver wifi(logger);
   r.dev = wifi.CreateRadio(h, ctx, lk, devourer_config_from_env());

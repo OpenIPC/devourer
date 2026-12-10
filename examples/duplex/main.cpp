@@ -508,7 +508,8 @@ int main(int argc, char **argv) {
   std::shared_ptr<devourer::UsbDeviceLock> usb_lock;
   const int wifi_iface = devourer::find_wifi_interface(handle);
   rc = devourer::claim_interface_then_reset(handle, wifi_iface, logger,
-      termux_fd == 0 && std::getenv("DEVOURER_SKIP_RESET") == nullptr, usb_lock);
+      termux_fd == 0 && std::getenv("DEVOURER_SKIP_RESET") == nullptr, usb_lock,
+      {}, context);
   if (rc != 0) {
     /* The claim failed, so nothing owns the handle yet — hand it to the
      * session purely so the unwind closes it. */

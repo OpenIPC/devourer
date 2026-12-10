@@ -15,6 +15,11 @@
  *
  * No context, no device: rx_done needs only a transfer with its status,
  * buffer and length filled in. rx_active stays 0, so nothing is resubmitted.
+ * And it pins the stop guard for a callback delivered on a thread that is not
+ * the ring's event thread (any thread pumping the context's events runs
+ * rx_done): inside the callback the ring counts as "on the event thread", and
+ * a stop from there is refused with the ring left as it was.
+ *
  * What it does NOT cover: the resubmit path and the stop/strand ordering,
  * which need libusb to own a real transfer. */
 #include <atomic>
@@ -31,6 +36,9 @@ namespace {
 int fails;
 int cb_calls;
 size_t cb_len;
+/* Set when the callback is given the device as its user pointer (case 4). */
+int cb_in_guard = -1;
+int cb_stop_rc = 0;
 
 void expect(const char *what, bool ok) {
   if (!ok) {
@@ -39,9 +47,15 @@ void expect(const char *what, bool ok) {
   }
 }
 
-void on_frame(void *, const void *, size_t len, const struct mt7612u_rx_info *) {
+void on_frame(void *user, const void *, size_t len,
+              const struct mt7612u_rx_info *) {
   cb_calls++;
   cb_len = len;
+  if (user) {
+    auto *d = static_cast<struct mt7612u_dev *>(user);
+    cb_in_guard = mt76usb_ring_on_event_thread(d);
+    cb_stop_rc = mt76usb_ring_stop(d);
+  }
 }
 
 /* One RXWI + a 40-byte data frame, with `phy` in the rate word. The layout is
@@ -133,6 +147,23 @@ int main() {
          a->rx_frames == 1 && a->rx_invalid == 1 && a->rx_dropped == 1);
   expect("stranded: no frame delivered", cb_calls == 1);
   expect("stranded: transfer given back", a->rx_inflight == 0);
+
+  /* 4. Stop from the callback, delivered on a thread that is not the event
+   * thread (the ring here has none): refused, ring kept. */
+  a->rx_slot[0].d = &d;
+  a->cb_user = &d;
+  expect("outside a callback: not on the event thread",
+         !mt76usb_ring_on_event_thread(&d));
+  t->actual_length = fill(buf, sizeof buf, 1);
+  a->rx_inflight = 1;
+  complete(t, "stop from the callback");
+  expect("in callback: counts as the event thread", cb_in_guard == 1);
+  expect("in callback: stop refused",
+         cb_stop_rc == MT76USB_RING_STOP_REFUSED);
+  expect("in callback: ring kept", d.a == a);
+  expect("after the callback: not on the event thread",
+         !mt76usb_ring_on_event_thread(&d));
+  expect("stop case: transfer given back", a->rx_inflight == 0);
 
   libusb_free_transfer(t);
   d.a = NULL;

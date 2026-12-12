@@ -145,3 +145,91 @@ and Linux hosts.
 (exit 1 on any). Run it against a build with the early `start_wp_drain()` in
 `BringUpMonitorOnce` removed to see the halt, and against the stock build for
 the drained arm.
+
+## It enumerates at USB 2 and stays there until a driver switches it
+
+### What the chip does
+
+Plugged into a USB 3 port, the 8852C comes up at USB 2.0 high speed: the
+link is 480 Mbit/s, and the SuperSpeed side of the port stays unused. The
+chip moves to USB 3 only when its driver asks it to. The vendor driver asks
+with two byte writes to `R_AX_PAD_CTRL2` (0x00C4): the switch delay into
+byte 1 (0xC5) and `U2SWITCHU3` (0x0B) into byte 2 (0xC6)
+(`u2u3_switch_8852c`, `mac_8852c/_usb_8852c.c`; it does this only when
+`rtw_switch_usb_mode` is set, and that option is off by default). The chip
+then drops off the bus and comes back about 3 s later as a SuperSpeed device
+on a **different port**. On the Windows test host it moved from
+`Port_#0001` to `Port_#0003` of the same root hub. On Linux, the SuperSpeed
+side of a port is a separate bus. `U3SWITCHU2` (0x17) in the same byte
+switches it back down. The write of the mode byte itself can fail with a
+pipe error, because the device starts to leave during the transfer.
+
+At USB 2, each register access is a control transfer of about 375 µs,
+against about 28 µs at USB 3. Bring-up and the FastRetune hop are made of
+those accesses, so they pay the difference.
+
+### What devourer does about it
+
+Nothing, by default. `devourer::kestrel_usb3_switch_reopen` (`src/UsbOpen.h`)
+is an opt-in helper for a caller that wants the switch. Call it on the
+handle that `claim_interface_reset_reopen` just claimed, before
+`CreateRadio`. It does the following:
+
+1. It returns 0 and changes nothing unless the device is an 8852C at high
+   speed.
+2. It writes the two bytes over EP0. No firmware is needed.
+3. It closes the handle and waits for the same VID:PID to come back at a bus
+   and port path that no other adapter with that ID held before the switch.
+   This matters because two adapters can share a serial string.
+4. It claims the new handle without a reset.
+
+If the device comes back at high speed on its old path, the host or cable
+has no SuperSpeed lines. The helper takes that device back after 3 s and
+logs a warning.
+
+rxdemo and txdemo call the helper when `DEVOURER_KESTREL_USB3=1` is set.
+
+Measured on one TX50UH on one Windows 11 host, rear USB 3 port, the same
+build in both arms. Each switch was done with the helper or with the
+reverse write.
+
+| | USB 2 | USB 3 |
+|---|---|---|
+| `reglat` `rtw_read32`, 3000 reads | mean 375 µs, p99 414 | mean 30 µs, p50 28, p99 69 |
+| txdemo bring-up to first TX | 9.6 s | 1.2 s |
+| 149↔161 hop at 80 MHz, `fast_set_primary_80`, 118 hops | p50 19.0 ms, max 48 ms | p50 1.7 ms, max 2.4 ms |
+
+With `DEVOURER_KESTREL_USB3=1` starting from USB 2, the first TX came at
+4.3 s: 3.1 s for the switch and the comeback, then the 1.2 s bring-up.
+Across three runs, the helper took 3.1 to 3.2 s to bring the device back.
+With the 8852C already at USB 3, the helper left the device alone.
+
+### Residual cost
+
+- **USB 3 noise in 2.4 GHz.** A USB 3 link radiates broadband noise into
+  2.4 GHz. That is why the vendor driver switches back **down** to USB 2
+  whenever it scans 2.4 GHz or runs Bluetooth or P2P there. Devourer
+  measured none of this. Every number above is 5 GHz, so 2.4 GHz
+  sensitivity at USB 3 is unmeasured. A 2.4 GHz link should measure
+  delivery both ways before turning this on.
+- **The re-enumeration is not free.** It takes about 3 s. A process that
+  opens the adapter every time pays this only once: the chip stays at USB 3
+  until it loses power.
+- **Limited coverage.** Linux hosts and other cables and hubs are not
+  measured. The 8852CE is on PCIe, so it has nothing to switch.
+
+### Reproducer
+
+To check the link speed, run `kestrelprobe id --vid 0x35bc --pid 0x0101`
+and look for the `Running USB bus at ...` line. To get the read numbers, run
+`reglat` with `DEVOURER_VID`/`DEVOURER_PID` set. To get the hop numbers, run
+txdemo with:
+
+```
+DEVOURER_CHANNEL=149 DEVOURER_HOP_CHANNELS=149,161 DEVOURER_HOP_BW=80
+DEVOURER_HOP_FAST=1 DEVOURER_HOP_DWELL_FRAMES=10 DEVOURER_HOP_ROUNDS=60
+```
+
+Then read `switch_us` from the `hop.dwell` events. Run each of the three
+once without and once with `DEVOURER_KESTREL_USB3=1`, after a power cycle
+puts the chip back at USB 2.

@@ -661,6 +661,21 @@ int main(int argc, char **argv) {
       session.adopt_handle(handle);
       return 1;
     }
+    /* DEVOURER_KESTREL_USB3=1: move an 8852C found at USB 2 onto USB 3 before
+     * bring-up (opt-in; contract in src/UsbOpen.h). Not on a shared fd. */
+    if (!termux_mode && std::getenv("DEVOURER_KESTREL_USB3") != nullptr &&
+        std::string(std::getenv("DEVOURER_KESTREL_USB3")) != "0") {
+      rc = devourer::kestrel_usb3_switch_reopen(context, handle, logger,
+                                                usb_lock);
+      devourer::Ev(*g_ev, "init.timing")
+          .f("stage", "txdemo.usb3_switch")
+          .f("ms", ms_since_start());
+      if (rc != 0) {
+        if (handle != nullptr)
+          session.adopt_handle(handle);
+        return 1;
+      }
+    }
     session.adopt_handle(handle);
     session.adopt_lock(usb_lock);
   }

@@ -48,6 +48,16 @@ MAC off from any retained state, while a USB reset on running firmware drops
 the chip to ROM — a stale-handle re-enumeration that can land in the dead
 ZeroCD DISK id (`0bda:1a2b`).
 
+The 8852C enumerates at USB 2 and stays there unless a driver writes the
+vendor switch (`R_AX_PAD_CTRL2`). At USB 2, every register access costs
+about 375 µs instead of about 28 µs. On one TX50UH that makes bring-up take
+9.6 s instead of 1.2 s, and a 149↔161 80 MHz hop take 19 ms instead of
+1.7 ms. `kestrel_usb3_switch_reopen` (`src/UsbOpen.h`, opt-in, rx/txdemo
+`DEVOURER_KESTREL_USB3=1`) switches the chip and re-opens it at its new
+port. The cost is about 3 s of re-enumeration. Weigh it against USB 3 noise
+in 2.4 GHz: the vendor driver switches back down for 2.4 GHz scan and BT,
+and devourer has not measured that band at USB 3. Details: `docs/8852c-quirks.md`.
+
 Bring-up drains the USB bulk-IN from `intf_init` on and checks for a halted
 firmware at its end; do not move the drain later (8852C quirk,
 `docs/8852c-quirks.md`).

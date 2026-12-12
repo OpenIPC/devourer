@@ -318,10 +318,9 @@ those are the ones listed below.
   helps when firmware state is intact). Kestrel adapters skip the reset
   unconditionally — a USB reset on running firmware can land the chip in the
   dead ZeroCD DISK id (`src/kestrel/CLAUDE.md`).
-- `DEVOURER_KESTREL_USB3=1` — rxdemo/txdemo move an 8852C found at USB 2
-  onto USB 3 before bring-up (`kestrel_usb3_switch_reopen`, `src/UsbOpen.h`).
-  The re-enumeration costs about 3 s. USB 3 noise in 2.4 GHz is the
-  trade-off, and it is unmeasured (`docs/8852c-quirks.md`).
+- `DEVOURER_KESTREL_USB3=1` — rxdemo/txdemo: switch an 8852C found at USB 2
+  onto USB 3 before bring-up (default off; only `1` turns it on). Cost and
+  trade-off: `src/kestrel/CLAUDE.md`.
 - `DEVOURER_TX_GAP_US=N` — txdemo inter-frame gap (default 2000, ~500 fps;
   `0` = max duty for heating experiments).
 - `DEVOURER_TX_FRAMES=N` — txdemo finite frame bound (default `0` =

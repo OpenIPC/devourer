@@ -83,38 +83,6 @@ int claim_interface_reset_reopen(libusb_context *ctx,
                                  const std::string &lock_dir = {},
                                  unsigned reopen_timeout_ms = 30000);
 
-/* Opt-in: move a Kestrel 8852C (RTL8852CU / RTL8832CU) that enumerated at USB
- * 2.0 high speed onto USB 3. The chip comes up at USB 2 after a cold plug and
- * stays there until a driver asks it to switch (the vendor driver does,
- * behind its rtw_switch_usb_mode option); devourer otherwise never does, and
- * at USB 2 every register access is a ~375 us control transfer instead of
- * ~25 us (docs/8852c-quirks.md has the cost).
- *
- * Call it on a handle claim_interface_reset_reopen() has just claimed, before
- * CreateRadio. It writes the vendor's switch bytes (R_AX_PAD_CTRL2, no
- * firmware needed), releases the interface, the handle and `out_lock`, and
- * waits for the device to come back: the same VID:PID at a bus+port path that
- * no other adapter of that id held before the switch (a SuperSpeed link is
- * a different port, and on Linux a different bus, from its USB 2 one). The
- * new handle is claimed without a reset and replaces `handle` in place, with
- * its lock in `out_lock`. A device that returns at high speed on its old path
- * (a host or cable with no SuperSpeed lines) is taken back after a grace
- * period, with a warning.
- *
- * Returns 0 with the handle untouched when there is nothing to do: not an
- * 8852C, or a link that is not high speed (already SuperSpeed, or full speed,
- * where the vendor does not switch either). Returns a libusb error otherwise;
- * after the switch was written `handle` may then be nullptr.
- * A stance to know before turning it on: the vendor driver also switches back
- * DOWN to USB 2 while it scans 2.4 GHz or runs Bluetooth, because a USB 3 link
- * radiates in that band. */
-int kestrel_usb3_switch_reopen(libusb_context *ctx,
-                               libusb_device_handle *&handle,
-                               const Logger_t &logger,
-                               std::shared_ptr<UsbDeviceLock> &out_lock,
-                               const std::string &lock_dir = {},
-                               unsigned reopen_timeout_ms = 10000);
-
 } // namespace devourer
 
 #endif /* DEVOURER_USB_OPEN_H */

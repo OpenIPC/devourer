@@ -2,7 +2,6 @@
 
 #include "UsbDeviceLock.h"
 #include "kestrel/KestrelUsbIds.h"
-#include "kestrel/MacRegAx.h" /* constants only */
 #include "MediatekProbe.h"         /* header-only */
 #include "mt76x0u/Mt76x0uUsbIds.h" /* header-only: compiled in every build */
 
@@ -16,7 +15,6 @@
 #include <cstring>
 #include <string>
 #include <thread>
-#include <vector>
 
 namespace devourer {
 
@@ -289,157 +287,6 @@ int claim_interface_reset_reopen(libusb_context *ctx,
   return claim_interface_then_reset(handle, find_wifi_interface(handle),
                                     logger, /*do_reset=*/false, out_lock,
                                     lock_dir);
-}
-
-namespace {
-
-/* A bus + port path, the identity a device keeps across a VID:PID
- * re-enumeration on the same link (UsbDeviceLock keys on the same pair). */
-struct UsbPath {
-  uint8_t bus = 0;
-  int nports = 0;
-  uint8_t ports[8] = {};
-  bool operator==(const UsbPath &o) const {
-    return bus == o.bus && nports == o.nports &&
-           memcmp(ports, o.ports, static_cast<size_t>(nports)) == 0;
-  }
-};
-
-UsbPath usb_path(libusb_device *dev) {
-  UsbPath p;
-  p.bus = libusb_get_bus_number(dev);
-  const int n = libusb_get_port_numbers(dev, p.ports, sizeof(p.ports));
-  p.nports = n > 0 ? n : 0;
-  return p;
-}
-
-} // namespace
-
-int kestrel_usb3_switch_reopen(libusb_context *ctx,
-                               libusb_device_handle *&handle,
-                               const Logger_t &logger,
-                               std::shared_ptr<UsbDeviceLock> &out_lock,
-                               const std::string &lock_dir,
-                               unsigned reopen_timeout_ms) {
-  namespace r = kestrel::reg;
-  if (handle == nullptr)
-    return LIBUSB_ERROR_NO_DEVICE;
-  libusb_device *dev = libusb_get_device(handle);
-  libusb_device_descriptor dd{};
-  if (libusb_get_device_descriptor(dev, &dd) != 0)
-    return 0;
-  const auto variant = kestrel::variant_for_usb_id(dd.idVendor, dd.idProduct);
-  if (!variant || *variant != kestrel::ChipVariant::C8852C)
-    return 0;
-  const int speed = libusb_get_device_speed(dev);
-  if (speed != LIBUSB_SPEED_HIGH) {
-    logger->info("Kestrel USB3 switch: link speed {} is not USB 2.0 high "
-                 "speed, nothing to switch",
-                 speed);
-    return 0;
-  }
-
-  /* Every other adapter with this id, so the comeback can't be confused with
-   * one of them (two adapters can share a serial string, so the serial does
-   * not tell them apart). */
-  const UsbPath own = usb_path(dev);
-  std::vector<UsbPath> others;
-  {
-    libusb_device **list = nullptr;
-    const ssize_t n = libusb_get_device_list(ctx, &list);
-    for (ssize_t i = 0; i < n; ++i) {
-      libusb_device_descriptor d{};
-      if (libusb_get_device_descriptor(list[i], &d) != 0 ||
-          d.idVendor != dd.idVendor || d.idProduct != dd.idProduct)
-        continue;
-      const UsbPath p = usb_path(list[i]);
-      if (!(p == own))
-        others.push_back(p);
-    }
-    if (list != nullptr)
-      libusb_free_device_list(list, 1);
-  }
-
-  /* Plain vendor writes on EP0 (the RtlAdapter's own request shape): no
-   * firmware or bring-up is needed for the switch. The mode byte is the
-   * trigger, so a failure on it after the device has started to leave is
-   * not an error; the wait below decides. */
-  constexpr uint8_t kVendorWrite = 0x40; /* REALTEK_USB_VENQT_WRITE */
-  constexpr uint8_t kVendorReq = 5;      /* the vendor register request */
-  uint8_t delay = r::USB_SWITCH_DELAY, mode = r::U2SWITCHU3;
-  int rc = libusb_control_transfer(handle, kVendorWrite, kVendorReq,
-                                   r::R_AX_PAD_CTRL2 + 1, 0, &delay, 1, 500);
-  if (rc != 1) {
-    logger->error("Kestrel USB3 switch: delay write failed ({})",
-                  libusb_error_name(rc));
-    return rc < 0 ? rc : LIBUSB_ERROR_IO;
-  }
-  rc = libusb_control_transfer(handle, kVendorWrite, kVendorReq,
-                               r::R_AX_PAD_CTRL2 + 2, 0, &mode, 1, 500);
-  if (rc != 1)
-    logger->warn("Kestrel USB3 switch: mode write returned {} (the device "
-                 "may already be leaving)",
-                 rc < 0 ? libusb_error_name(rc) : "a short write");
-
-  libusb_release_interface(handle, find_wifi_interface(handle));
-  libusb_close(handle);
-  handle = nullptr;
-  out_lock.reset();
-  logger->info("Kestrel USB3 switch written; waiting up to {} ms for "
-               "{:04x}:{:04x} to re-enumerate",
-               reopen_timeout_ms, dd.idVendor, dd.idProduct);
-
-  /* A comeback on the old path is either the stale entry not yet removed or
-   * a link with no SuperSpeed lines; only after this long is it taken. */
-  constexpr auto kOldPathGrace = std::chrono::milliseconds(3000);
-  const auto t0 = std::chrono::steady_clock::now();
-  const auto deadline = t0 + std::chrono::milliseconds(reopen_timeout_ms);
-  while (handle == nullptr && std::chrono::steady_clock::now() < deadline) {
-    const bool grace_over =
-        std::chrono::steady_clock::now() - t0 >= kOldPathGrace;
-    libusb_device **list = nullptr;
-    const ssize_t n = libusb_get_device_list(ctx, &list);
-    for (ssize_t i = 0; i < n && handle == nullptr; ++i) {
-      libusb_device_descriptor d{};
-      if (libusb_get_device_descriptor(list[i], &d) != 0 ||
-          d.idVendor != dd.idVendor || d.idProduct != dd.idProduct)
-        continue;
-      const UsbPath p = usb_path(list[i]);
-      bool taken = false;
-      for (const auto &o : others)
-        taken = taken || o == p;
-      if (taken)
-        continue;
-      if (p == own && libusb_get_device_speed(list[i]) == LIBUSB_SPEED_HIGH &&
-          !grace_over)
-        continue;
-      if (libusb_open(list[i], &handle) != 0)
-        handle = nullptr;
-    }
-    if (list != nullptr)
-      libusb_free_device_list(list, 1);
-    if (handle == nullptr)
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  }
-  if (handle == nullptr) {
-    logger->error("Kestrel USB3 switch: {:04x}:{:04x} did not come back "
-                  "within {} ms",
-                  dd.idVendor, dd.idProduct, reopen_timeout_ms);
-    return LIBUSB_ERROR_NOT_FOUND;
-  }
-  const int now = libusb_get_device_speed(libusb_get_device(handle));
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                      std::chrono::steady_clock::now() - t0)
-                      .count();
-  if (now >= LIBUSB_SPEED_SUPER)
-    logger->info("Kestrel USB3 switch: back at SuperSpeed after {} ms", ms);
-  else
-    logger->warn("Kestrel USB3 switch: back after {} ms but still at speed "
-                 "{} (no SuperSpeed path on this port or cable?)",
-                 ms, now);
-  return claim_interface_then_reset(handle, find_wifi_interface(handle),
-                                    logger, /*do_reset=*/false, out_lock,
-                                    lock_dir, ctx);
 }
 
 } // namespace devourer

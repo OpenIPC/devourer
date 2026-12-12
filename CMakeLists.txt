@@ -215,6 +215,7 @@ add_library(devourer
     src/UsbDeviceLock.h
     src/UsbOpen.cpp
     src/UsbOpen.h
+    src/UsbReenum.h
     src/SelectedChannel.h
     src/RateDefinitions.h
     src/RxPacket.h
@@ -553,6 +554,7 @@ if(DEVOURER_KESTREL)
         src/kestrel/KestrelFw.cpp src/kestrel/KestrelFw.h
         src/kestrel/KestrelFwSched.cpp
         src/kestrel/KestrelLe.h
+        src/kestrel/KestrelUsb3Switch.cpp src/kestrel/KestrelUsb3Switch.h
         src/kestrel/RtlKestrelDevice.cpp src/kestrel/RtlKestrelDevice.h)
     target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_KESTREL=1)
 endif()
@@ -1052,6 +1054,16 @@ add_executable(KestrelAddrCamSelftest
 target_link_libraries(KestrelAddrCamSelftest PRIVATE devourer)
 
 add_test(NAME kestrel_addr_cam COMMAND KestrelAddrCamSelftest)
+
+# Headless guard for the rule that finds a USB device again after it
+# re-enumerated at another port (src/UsbReenum.h, used by the Kestrel USB 3
+# switch): a second identical adapter, missing port paths, the old path.
+add_executable(UsbReenumSelftest
+    tests/usb_reenum_selftest.cpp
+)
+target_link_libraries(UsbReenumSelftest PRIVATE devourer)
+
+add_test(NAME usb_reenum COMMAND UsbReenumSelftest)
 
 # Headless guard for the radio contract: a radio implementing only IRadio's
 # pure-virtual core must compile without any Realtek type, its not-ported

@@ -406,16 +406,24 @@ public:
 
   /* read_mac_mem32 for a caller that writes back what it read: false when the
    * address select failed or the data read failed. A failed wide read
-   * returns the transport's all-ones sentinel, so an all-ones word counts
-   * only when the select register then reads back the address just written
-   * (the link answered); otherwise it is refused, which also refuses a word
-   * that really is all ones on a part whose select does not read back. */
+   * returns the transport's all-ones sentinel, and one transfer can fail
+   * while the link still answers, so an all-ones word counts only when the
+   * address is selected again and a second wide read also returns all ones,
+   * and the select register then reads back that address. Otherwise it is
+   * refused, which also refuses a real all-ones word on a part whose select
+   * does not read back. */
   bool try_read_mac_mem32(uint32_t internal_addr, uint32_t &out) {
     if (!_device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr))
       return false;
     out = _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
-    return out != 0xFFFFFFFFu ||
-           _device.rtw_read32(reg::R_AX_FILTER_MODEL_ADDR) == internal_addr;
+    if (out != 0xFFFFFFFFu)
+      return true;
+    if (!_device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, internal_addr))
+      return false;
+    out = _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
+    if (out != 0xFFFFFFFFu)
+      return true; /* the first read was the failure; this one is the word */
+    return _device.rtw_read32(reg::R_AX_FILTER_MODEL_ADDR) == internal_addr;
   }
 
   /* addr_cam_holds plus the TMA: whether entry `idx` is valid with SMA `sma`

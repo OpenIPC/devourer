@@ -282,10 +282,10 @@ struct AdapterCaps {
    * for a peer's A-MPDUs, measured on air with a real peer that aggregates
    * after an accepted ADDBA. Only meaningful on a backend whose ACK responder
    * does not already answer A-MPDUs; the Jaguar generations and the RTL8733B
-   * do (src/AckResponder.h) and leave it false. TRUE on the 8852C
+   * do (src/AckResponder.h) and leave it false. TRUE on the 8852C over USB
    * (docs/kestrel-ack-responder.md, BlockAck section: an iPhone sending a
-   * file over AWDL). FALSE on the 8852B: the code path exists, not measured
-   * on air. */
+   * file over AWDL). FALSE, and the call refused, on the 8852B and on the
+   * 8852CE over PCIe: neither was measured. */
   bool blockack_session_ok = false;
 
   /* station_mode_ok: IRadio::SetStationIdentity can program this MAC for the

@@ -245,7 +245,8 @@ file. With it declined, the iPhone asked again 129 times and never sent an
 A-MPDU; that receiver still armed the scoreboard on each request, which is
 harmless with no aggregates to answer, but it means the left column measures
 "no Block Ack session", not "nothing armed". This is one adapter, one peer and one
-host, at short range. The 8852B runs the same code path, but it was never
-measured on air, so `blockack_session_ok` stays false there. Not measured
-either: a second session (`SetBlockAckSession` refuses it), a DELBA in
+host, at short range. The 8852B and the 8852CE (PCIe) were never measured,
+so `blockack_session_ok` is false there and `SetBlockAckSession` refuses:
+the CCTL bits the arm writes are placed as measured on the 8852C. Not
+measured either: a second session (`SetBlockAckSession` refuses it), a DELBA in
 mid-transfer, and a peer that is not an iPhone.

@@ -729,15 +729,18 @@ bool RtlKestrelDevice::SetAckResponder(const devourer::MacAddr &mac) {
   /* A BlockAck session rides the responder's ADDR_CAM entry. A retarget ends
    * it first (IRadio contract); one that will not clear keeps the old arm,
    * rather than leave it valid under a new one. A re-arm for the same
-   * address keeps the session, so its entry keeps the peer as TMA. */
+   * address keeps a live session, so its entry keeps the peer as TMA; one
+   * that is not live (an arm or a clear left it behind) is cleared like a
+   * retarget's. */
   const bool same = _ack_responder && _ack_responder->bytes == mac.bytes;
-  if (!same && !clear_ba_session_locked()) {
+  const bool keep = same && _ba_session && _ba_session->live;
+  if (!keep && !clear_ba_session_locked()) {
     _logger->error("Kestrel: ACK responder not re-armed: the BlockAck "
                    "session on the current arm did not clear");
     return false;
   }
   uint8_t bssid[6];
-  if (same && _ba_session)
+  if (keep)
     std::memcpy(bssid, _ba_session->peer.bytes.data(), sizeof bssid);
   else
     responder_bssid(m, bssid);
@@ -818,6 +821,12 @@ bool RtlKestrelDevice::SetBlockAckSession(const devourer::MacAddr &peer,
     _logger->error("Kestrel: BlockAck session refused: {} (tid {})",
                    (p[0] & 0x01u) ? "group peer address" : "TID out of range",
                    tid);
+    return false;
+  }
+  if (!blockack_session_supported()) {
+    _logger->error("Kestrel: BlockAck session for {} refused: measured only "
+                   "on the 8852C over USB, and the CCTL bits it writes are "
+                   "placed as measured there", mac_text(p));
     return false;
   }
   std::lock_guard<std::mutex> lock(_ack_mutex);
@@ -1710,10 +1719,7 @@ devourer::AdapterCaps RtlKestrelDevice::GetAdapterCaps() {
   c.tx_retry_limit_ok = true;
   c.ack_responder_ok = _variant == kestrel::ChipVariant::C8852B ||
                        _variant == kestrel::ChipVariant::C8852C;
-  /* SetBlockAckSession: measured on air on the 8852C only (an iPhone's
-   * A-MPDUs over AWDL, docs/kestrel-ack-responder.md); the 8852B runs the
-   * same code path, unmeasured. */
-  c.blockack_session_ok = _variant == kestrel::ChipVariant::C8852C;
+  c.blockack_session_ok = blockack_session_supported();
   c.bw_mask = devourer::bw_mask_for_generation(c.generation);
   if (_variant == kestrel::ChipVariant::C8852C)
     c.bw_mask |= devourer::kBw160; /* 8852C-only (vendor bw_sup BW_CAP_160M) */

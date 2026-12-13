@@ -125,9 +125,10 @@ public:
    * cleared (the 8852C leaves it set, and the RMAC then answers with an HE
    * Multi-STA BlockAck a VHT peer ignores) and ADDR_CAM_INDEX pointed at our
    * entry. A failed arm rolls back through the clear. One session: a second
-   * (peer, tid) is refused while one is armed. SetAckResponder keeps the
+   * (peer, tid) is refused while one is armed. SetAckResponder keeps a live
    * session on a re-arm for the same address and refuses a retarget while
-   * the session will not clear. */
+   * the session will not clear. Refused off the 8852C over USB
+   * (blockack_session_supported). */
   bool SetBlockAckSession(const devourer::MacAddr &peer, uint8_t tid,
                           uint16_t ssn) override;
   bool ClearBlockAckSession(const devourer::MacAddr &peer,
@@ -387,6 +388,14 @@ private:
   /* The 8852C's BA_CAM_INIT ran in this bring-up (reset by every bring-up
    * pass). */
   bool _ba_dynamic_init = false;
+  /* Where SetBlockAckSession arms (and blockack_session_ok): the 8852C over
+   * USB, the one part and bus measured on air (an iPhone's A-MPDUs over
+   * AWDL, docs/kestrel-ack-responder.md). The 8852B is refused because the
+   * CCTL bits the arm writes are placed as measured on the 8852C; the 8852CE
+   * over PCIe because nothing of the arm was run there. */
+  bool blockack_session_supported() const {
+    return _variant == kestrel::ChipVariant::C8852C && _device.is_usb();
+  }
   /* The session's BA CAM entry: on the 8852C the first standard entry after
    * the two temporary ones BA_CAM_INIT reserves; on the 8852B (entries 0..1,
    * no init) the first. */

@@ -94,8 +94,9 @@ harness: `tests/kestrel_cca_default_check.sh`. `ReadTsf` reads the per-port MAC 
 **On the 8852C the ACK responder does not answer A-MPDUs by itself**,
 unlike the Jaguar generations and the RTL8733B (measured on one 8832CU): the
 receiver of an accepted ADDBA arms `SetBlockAckSession` (BA CAM entry + the
-responder macid's CCTL). The 8852B runs the same code path but neither its
-need for it nor the result is measured. Recipe, evidence and the
+responder macid's CCTL). It is refused on the 8852B and on the 8852CE over
+PCIe, neither measured: the 8852B's need for it is unknown and the CCTL bits
+are placed as measured on the 8852C. Recipe, evidence and the
 declined-vs-accepted numbers: `docs/kestrel-ack-responder.md`.
 
 **Per-frame retry limit** (`DEVOURER_TX_RETRY_LIMIT`): the AX WD wd_info

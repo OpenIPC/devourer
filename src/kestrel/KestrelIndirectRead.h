@@ -10,7 +10,14 @@
  * only when the address is selected again, a second read also returns all
  * ones, and the select register then reads back that address. Otherwise it
  * is refused, which also refuses a real all-ones word on a part whose select
- * does not read back (not measured on either die). */
+ * does not read back.
+ *
+ * Measured on one 8832CU (TP-Link TX50UH, USB 3): the select register read
+ * back the address written, both before and after a data read, at the
+ * responder macid's CCTL words 5 and 6 and at BA CAM entry 2, in 4 of 4
+ * bring-ups (12 of 12 reads). Not measured: the 8852B, a read whose
+ * transfer actually failed (none did), and a word that really is all ones
+ * (none was), so the all-ones path itself has not run on hardware. */
 
 #include <cstdint>
 

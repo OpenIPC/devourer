@@ -195,8 +195,8 @@ model and is not changed.
 
 ## BlockAck for a peer's A-MPDUs (8852C)
 
-**In short.** `SetAckResponder` alone answers single frames, not aggregates.
-When a peer that sends A-MPDUs (here an iPhone over AWDL) was told its Block
+**In short.** On the 8852C, `SetAckResponder` alone answers single frames,
+not aggregates. When a peer that sends A-MPDUs (here an iPhone over AWDL) was told its Block
 Ack session was accepted, the 8852C answered its aggregates with a BlockAck
 the peer could not use, so the peer resent everything. `SetBlockAckSession`
 gives the chip what it needs to answer properly. The contract is on its

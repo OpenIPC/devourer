@@ -701,7 +701,8 @@ constexpr uint8_t ADDR_CAM_ENT_SHORT_SIZE = 0x20;
 constexpr uint32_t ADDR_CAM_MEM_BASE = 0x18850000;
 /* BA CAM (receive Block Ack scoreboard) in the same SRAM window (vendor
  * type.h BA_CAM_BASE_ADDR / BA_CAM_SIZE). An entry's first two dwords are
- * the BA_CAM H2C's two words, laid out at KestrelFw::BaCamWords. */
+ * the BA_CAM H2C's two words, laid out at kestrel::BaCamWords
+ * (KestrelBaCam.h). */
 constexpr uint32_t BA_CAM_MEM_BASE = 0x18854000;
 constexpr uint8_t BA_CAM_ENT_SIZE = 64;
 /* CMAC control table (CCTL), one entry per macid (vendor type.h

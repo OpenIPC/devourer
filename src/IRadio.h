@@ -255,10 +255,11 @@ public:
    * ACK responder does not answer A-MPDUs by itself
    * (AdapterCaps::blockack_session_ok). On the Jaguar generations and the
    * RTL8733B the responder's gate already enables the BlockAck engine
-   * (src/AckResponder.h), so they leave this unported. On Kestrel the RMAC
-   * answers an A-MPDU from a per-(peer, TID) scoreboard (the BA CAM): without
-   * one it sends no BlockAck, or one the peer ignores, and the peer re-airs
-   * every MPDU it aggregated.
+   * (src/AckResponder.h), so they leave this unported. On the 8852C (Kestrel)
+   * the RMAC answers an A-MPDU from a per-(peer, TID) scoreboard (the BA
+   * CAM); measured with the session accepted but the arm incomplete, it sent
+   * a BlockAck the peer ignored and the peer re-aired every MPDU it
+   * aggregated. The 8852B is not measured.
    *
    * Call once the peer's ADDBA Request for `tid` (starting sequence number
    * `ssn`, window <= 64) is accepted, before the ADDBA Response goes out, and
@@ -270,9 +271,11 @@ public:
    *
    * ClearBlockAckSession ends it: call it when either side sends a DELBA for
    * that (peer, tid), or when the session times out. ClearAckResponder and a
-   * SetAckResponder retarget end every session first. Returns whether the
-   * scoreboard was read back empty; the not-ported default returns true, as
-   * nothing was armed. */
+   * SetAckResponder retarget end every session first; a SetAckResponder for
+   * the address already armed keeps them. Returns whether everything the arm
+   * changed read back undone; on false the session stays recorded and the
+   * next clear retries it. The not-ported default returns true, as nothing
+   * was armed. */
   virtual bool SetBlockAckSession(const devourer::MacAddr &peer, uint8_t tid,
                                   uint16_t ssn) {
     (void)peer;

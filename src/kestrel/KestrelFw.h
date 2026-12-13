@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "ChipVariant.h"
+#include "KestrelBaCam.h"
 #include "RtlAdapter.h"
 #include "Sounding.h"
 #include "TriggerTwt.h"
@@ -72,20 +73,8 @@ public:
   bool fw_role_maintain(uint8_t macid, uint8_t self_role, uint8_t wifi_role,
                         uint8_t upd_mode, uint8_t band, uint8_t port);
 
-  /* The two dwords of a receive Block Ack scoreboard (BA CAM) entry, as the
-   * BA_CAM H2C carries them and as the entry sits in the BA CAM SRAM
-   * (MacRegAx.h BA_CAM_MEM_BASE). rtw89_fw_h2c_ba_cam: w0 = VALID bit 0 |
-   * INIT_REQ bit 1 | ENTRY_IDX [3:2] | TID [7:4] | MACID [15:8] | BMAP_SIZE
-   * [19:16] (0 = 64) | SSN [31:20]; `v0_ext` (8852C) moves ENTRY_IDX to
-   * w1 [31:28] and sets STD_EN (w1 bit 8, band 0). An invalid entry (the
-   * teardown) carries only MACID and ENTRY_IDX, as rtw89 sends it. */
-  struct BaCamWords {
-    uint32_t w0 = 0;
-    uint32_t w1 = 0;
-  };
-  static BaCamWords ba_cam_words(bool valid, uint8_t entry_idx, uint8_t tid,
-                                 uint8_t macid, uint16_t ssn, bool v0_ext);
-  /* H2C cat=MAC, class=BA_CAM (0xc), func=BA_CAM (0x0). */
+  /* H2C cat=MAC, class=BA_CAM (0xc), func=BA_CAM (0x0): one BA CAM entry,
+   * words from kestrel::ba_cam_words (KestrelBaCam.h). */
   bool fw_ba_cam(const BaCamWords &w);
   /* Vendor mac_bacam_init_upd: H2C class BA_CAM func BA_CAM_INIT (0x2),
    * dword0 = USERS[7:0] | OFFSET[19:12] | BAND_SEL bit 24 -- reserves the

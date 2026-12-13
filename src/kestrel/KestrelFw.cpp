@@ -431,24 +431,6 @@ bool KestrelFw::fw_ba_cam_init(uint8_t users, uint8_t offset, uint8_t band) {
   return ok;
 }
 
-KestrelFw::BaCamWords KestrelFw::ba_cam_words(bool valid, uint8_t entry_idx,
-                                              uint8_t tid, uint8_t macid,
-                                              uint16_t ssn, bool v0_ext) {
-  BaCamWords w;
-  w.w0 = uint32_t{macid} << 8;
-  if (v0_ext)
-    w.w1 = (uint32_t{entry_idx} & 0xf) << 28;
-  else
-    w.w0 |= (uint32_t{entry_idx} & 0x3) << 2;
-  if (!valid)
-    return w;
-  w.w0 |= 1u | 1u << 1 | (uint32_t{tid} & 0xf) << 4 |
-          (uint32_t{ssn} & 0xfff) << 20;
-  if (v0_ext)
-    w.w1 |= 1u << 8;
-  return w;
-}
-
 bool KestrelFw::fw_ba_cam(const BaCamWords &w) {
   uint8_t content[8] = {0};
   put_le32(content + 0, w.w0);

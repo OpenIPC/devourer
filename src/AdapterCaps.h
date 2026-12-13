@@ -278,6 +278,16 @@ struct AdapterCaps {
   bool ack_responder_ok = false;
   bool tx_retry_limit_ok = false;
 
+  /* blockack_session_ok: IRadio::SetBlockAckSession arms a hardware BlockAck
+   * for a peer's A-MPDUs, measured on air with a real peer that aggregates
+   * after an accepted ADDBA. Only meaningful on a backend whose ACK responder
+   * does not already answer A-MPDUs; the Jaguar generations and the RTL8733B
+   * do (src/AckResponder.h) and leave it false. TRUE on the 8852C
+   * (docs/kestrel-ack-responder.md, BlockAck section: an iPhone sending a
+   * file over AWDL). FALSE on the 8852B: the code path exists, not measured
+   * on air. */
+  bool blockack_session_ok = false;
+
   /* station_mode_ok: IRadio::SetStationIdentity can program this MAC for the
    * STATION half of an infrastructure BSS, and the behaviour a station needs
    * from the silicon has been measured on air. Gate station-mode callers on

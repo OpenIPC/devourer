@@ -1,6 +1,7 @@
 # Hardware ACK responder on Kestrel (RTL8852BU, RTL8832CU)
 
-How `SetAckResponder` arms the AX MAC's SIFS ACK on both Kestrel dies, what
+How `SetAckResponder` arms the AX MAC's SIFS ACK on both Kestrel dies (and
+`SetBlockAckSession` its BlockAck on the 8852C), what
 was measured to be needed, and what is still open. The bench numbers are the
 `ack_responder_ok` row in `src/AdapterCaps.h`.
 
@@ -191,3 +192,60 @@ the fix (MCS12, VHT2SS_MCS1: 0/2000, while the 8852B's are received by the
 The 8852B showed the same shape far more rarely (about one bring-up in 55, not
 reproduced since); it routes TX paths per station through its CMAC antenna
 model and is not changed.
+
+## BlockAck for a peer's A-MPDUs (8852C)
+
+**In short.** `SetAckResponder` alone answers single frames, not aggregates.
+When a peer that sends A-MPDUs (here an iPhone over AWDL) was told its Block
+Ack session was accepted, the 8852C answered its aggregates with a BlockAck
+the peer could not use, so the peer resent everything. `SetBlockAckSession`
+gives the chip what it needs to answer properly. The contract is on its
+declaration in `src/IRadio.h`; the Kestrel steps are on the override in
+`src/kestrel/RtlKestrelDevice.h`.
+
+**How it was found.** Same TX50UH and iPhone, 20 MHz on ch149, a 15 MB
+file, 2026-10-16. With the ADDBA declined, the iPhone sends one MPDU per PPDU
+and the file took 13.2 s. Accepting it changed the outcome as each step was
+added:
+
+- **ADDR_CAM TMA + the BA CAM entry** (firmware `BA_CAM_INIT` once, then a
+  static entry for the peer and TID; the firmware committed it). The answers
+  to the iPhone's BlockAck Requests now carried real bitmaps (630 of 674). But
+  each A-MPDU was answered at 6 Mbit/s with a 20-byte BlockAck whose BA
+  control read 0x0017: an HE Multi-STA ("All Ack") BlockAck, with a TA that
+  changed from one bring-up to the next. The iPhone ignored it and resent
+  everything, so the file took 160-185 s. This is why a caller must decline
+  the ADDBA when `SetBlockAckSession` returns false: a session the hardware
+  answers wrongly is much worse than no session.
+- **CCTL word 6 `ADDR_CAM_INDEX` alone** did not change that reply.
+- **CCTL word 5 bit 12 (`ALL_ACK_SUPPORT`)** of the responder's macid. Nothing
+  programs it on the 8852C, and it read 1. Clearing it turned the reply into a
+  compressed BlockAck with RA = peer, TA = us and the real bitmap. The file
+  then took 7.9 s, with about 10 MPDUs per PPDU and 13.7% of the iPhone's
+  frames retried.
+
+The recipe keeps all three steps. Whether the ADDR_CAM TMA step is needed
+once the CCTL bit is cleared was not tested on its own.
+
+**Measured.** The same 437.6 MB file from the same iPhone, received over AWDL
+by an AirDrop receiver built on devourer (not part of this repository). One
+TX50UH (8832CU) at USB 3, on one Windows 11 host, 80 MHz on ch149 with hops
+to ch161. Both runs on 2026-12-13, about two minutes apart (18:37 and
+18:39-18:41, UTC-3), with the same build; the only change was whether the
+receiver accepted the ADDBA:
+
+| | ADDBA declined | ADDBA accepted, `SetBlockAckSession` armed |
+|---|---|---|
+| transfer time (first byte to stored) | 114.9 s (~3.8 MB/s) | 7.95 s (~55 MB/s) |
+| MPDUs per received PPDU | 1.00 | 50.6 |
+| frames the iPhone retried | 2.7% | 1.3% |
+
+With the ADDBA accepted, the session was armed once and held for the whole
+file. With it declined, the iPhone asked again 129 times and never sent an
+A-MPDU; that receiver still armed the scoreboard on each request, which is
+harmless with no aggregates to answer, but it means the left column measures
+"no Block Ack session", not "nothing armed". This is one adapter, one peer and one
+host, at short range. The 8852B runs the same code path, but it was never
+measured on air, so `blockack_session_ok` stays false there. Not measured
+either: a second session (`SetBlockAckSession` refuses it), a DELBA in
+mid-transfer, and a peer that is not an iPhone.

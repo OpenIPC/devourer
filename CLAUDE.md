@@ -610,7 +610,9 @@ show it, count delivered payload. That number is high-MCS broadcast; the
 unicast-ARQ shape measured **−8%** delivered at MCS3, and per-frame CCX
 accounting does not survive AGG_EN (docs/aggregation.md) — under A-MPDU the
 receipts tier is the delivery truth. `SetAckResponder(mac)` arms the hardware
-ACK/BlockAck responder; with a unicast TA on the soliciting frame this closes
+ACK/BlockAck responder (on Kestrel the BlockAck half also needs
+`SetBlockAckSession` per accepted ADDBA — `src/kestrel/CLAUDE.md`); with a
+unicast TA on the soliciting frame this closes
 a hardware-ARQ loop (autonomous MAC retransmission until ACK). The ACK's
 horizon is chip-FIFO **admission** (bench: 8812EU responder,
 `tests/arq_e2e_delivery.sh` per-frame ledgers): receiver-side congestion

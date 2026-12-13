@@ -419,6 +419,47 @@ bool KestrelFw::fw_role_maintain(uint8_t macid, uint8_t self_role,
   return ok;
 }
 
+bool KestrelFw::fw_ba_cam_init(uint8_t users, uint8_t offset, uint8_t band) {
+  uint8_t content[4] = {0};
+  const uint32_t d0 = uint32_t{users} | (uint32_t{offset} << 12) |
+                      (band ? 1u << 24 : 0u);
+  put_le32(content, d0);
+  const bool ok = send_h2c_cmd(r::FWCMD_H2C_CAT_MAC, 0xc /* BA_CAM */,
+                               0x2 /* BA_CAM_INIT */, content, sizeof(content));
+  _logger->info("Kestrel: ba_cam_init (users={} offset={} band={}) -> {}",
+                users, offset, band, ok ? "sent" : "FAILED");
+  return ok;
+}
+
+KestrelFw::BaCamWords KestrelFw::ba_cam_words(bool valid, uint8_t entry_idx,
+                                              uint8_t tid, uint8_t macid,
+                                              uint16_t ssn, bool v0_ext) {
+  BaCamWords w;
+  w.w0 = uint32_t{macid} << 8;
+  if (v0_ext)
+    w.w1 = (uint32_t{entry_idx} & 0xf) << 28;
+  else
+    w.w0 |= (uint32_t{entry_idx} & 0x3) << 2;
+  if (!valid)
+    return w;
+  w.w0 |= 1u | 1u << 1 | (uint32_t{tid} & 0xf) << 4 |
+          (uint32_t{ssn} & 0xfff) << 20;
+  if (v0_ext)
+    w.w1 |= 1u << 8;
+  return w;
+}
+
+bool KestrelFw::fw_ba_cam(const BaCamWords &w) {
+  uint8_t content[8] = {0};
+  put_le32(content + 0, w.w0);
+  put_le32(content + 4, w.w1);
+  const bool ok = send_h2c_cmd(r::FWCMD_H2C_CAT_MAC, 0xc /* BA_CAM */, 0x0,
+                               content, sizeof(content));
+  _logger->debug("Kestrel: ba_cam w0=0x{:08x} w1=0x{:08x} -> {}", w.w0, w.w1,
+                 ok ? "sent" : "FAILED");
+  return ok;
+}
+
 bool KestrelFw::fw_join_info(uint8_t macid, uint8_t net_type, uint8_t self_role,
                              uint8_t wifi_role, uint8_t port, uint8_t band,
                              bool connect) {

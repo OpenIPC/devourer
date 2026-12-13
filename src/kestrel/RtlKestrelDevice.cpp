@@ -237,6 +237,9 @@ bool RtlKestrelDevice::BringUpCheckingFwHalt(
     _brought_up = false;
     _tx_up = false;
     stop_wp_drain();
+    /* A redo powers the chip from scratch: no BA CAM state survives it. */
+    _ba_dynamic_init = false;
+    _ba_session.reset();
   }
   _logger->error("Kestrel: firmware halted on all {} attempt(s) of {}",
                  attempts, what);
@@ -694,6 +697,14 @@ std::string mac_text(const uint8_t *m) {
                 m[3], m[4], m[5]);
   return b;
 }
+
+/* The BSSID the responder's station entry carries for responder address
+ * `m`: kAckResponderBssid, moved off `m` should the two coincide. */
+void responder_bssid(const uint8_t *m, uint8_t out[6]) {
+  std::memcpy(out, kAckResponderBssid, 6);
+  if (std::memcmp(out, m, 6) == 0)
+    out[5] ^= 0x02;
+}
 } // namespace
 
 bool RtlKestrelDevice::SetAckResponder(const devourer::MacAddr &mac) {
@@ -710,10 +721,16 @@ bool RtlKestrelDevice::SetAckResponder(const devourer::MacAddr &mac) {
     return false;
   }
   std::lock_guard<std::mutex> lock(_ack_mutex);
+  /* A BlockAck session rides the responder's ADDR_CAM entry, which this arm
+   * rewrites: end it first (IRadio contract). A scoreboard that will not
+   * clear keeps the old arm, rather than leave it valid under a new one. */
+  if (!clear_ba_session_locked()) {
+    _logger->error("Kestrel: ACK responder not re-armed: the BlockAck "
+                   "session on the current arm did not clear");
+    return false;
+  }
   uint8_t bssid[6];
-  std::memcpy(bssid, kAckResponderBssid, sizeof bssid);
-  if (std::memcmp(bssid, m, sizeof bssid) == 0)
-    bssid[5] ^= 0x02;
+  responder_bssid(m, bssid);
   /* Clear the response-abort CCA gates: armed, the RMAC drops the SIFS ACK
    * whenever a check reads the medium busy (measured: a co-channel neighbour
    * AP, docs/kestrel-ack-responder.md). Saved once so a re-arm keeps the original. */
@@ -781,10 +798,198 @@ bool RtlKestrelDevice::SetAckResponder(const devourer::MacAddr &mac) {
   return true;
 }
 
+bool RtlKestrelDevice::SetBlockAckSession(const devourer::MacAddr &peer,
+                                          uint8_t tid, uint16_t ssn) {
+  namespace r = kestrel::reg;
+  const uint8_t *p = peer.bytes.data();
+  if ((p[0] & 0x01u) || tid > 15) {
+    _logger->error("Kestrel: BlockAck session refused: {} (tid {})",
+                   (p[0] & 0x01u) ? "group peer address" : "TID out of range",
+                   tid);
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(_ack_mutex);
+  if (!_ack_responder) {
+    _logger->error("Kestrel: BlockAck session for {} refused: no ACK "
+                   "responder armed", mac_text(p));
+    return false;
+  }
+  if (_ba_session &&
+      (_ba_session->peer.bytes != peer.bytes || _ba_session->tid != tid)) {
+    _logger->error("Kestrel: BlockAck session for {} tid {} refused: the one "
+                   "session this backend holds is armed for {} tid {}",
+                   mac_text(p), tid, mac_text(_ba_session->peer.bytes.data()),
+                   _ba_session->tid);
+    return false;
+  }
+  const uint8_t *m = _ack_responder->bytes.data();
+  const bool c = _variant == kestrel::ChipVariant::C8852C;
+  const uint8_t slot = ack_slot();
+
+  /* 1. The responder's ADDR_CAM entry names the peer as its TMA, as a
+   *    station's names its AP, so the RMAC maps the peer's frames to our
+   *    macid. */
+  const bool host_cam = host_written_ack_cam();
+  bool cam = host_cam ? _hal.write_addr_cam_sta(slot, m, p, slot,
+                                                kAckBssidCamIdx)
+                      : _hal.register_infra_sta(m, p, slot, slot,
+                                                kAckBssidCamIdx);
+  const auto cam_holds = [&] {
+    return host_cam ? _hal.addr_cam_sta_holds(slot, m, p, slot, kAckBssidCamIdx)
+                    : _hal.addr_cam_holds(slot, m);
+  };
+
+  /* 2. The receive scoreboard (BA CAM) for (macid, tid) from ssn. On the
+   *    8852C the vendor's NIC-mode BA_CAM_INIT first reserves one temporary
+   *    entry per band (0 and 1), so the standard entry is 2; the 8852B has
+   *    entries 0..1 and no init. The firmware commits the entry on the 8852C
+   *    (measured); where it does not, the vendor's no-firmware path writes
+   *    the same two dwords into the BA CAM SRAM. */
+  if (c && !_ba_dynamic_init) {
+    _ba_dynamic_init = _hal.fw_ba_cam_init(1, 0, 0) &&
+                       _hal.fw_ba_cam_init(1, 1, 1);
+  }
+  const uint8_t idx = ba_cam_entry();
+  const auto words = kestrel::KestrelFw::ba_cam_words(true, idx, tid, slot,
+                                                      ssn, c);
+  const bool h2c = _hal.fw_ba_cam(words);
+  const uint32_t ba = r::BA_CAM_MEM_BASE + uint32_t{idx} * r::BA_CAM_ENT_SIZE;
+  /* VALID, MACID and TID; the SSN field is the hardware's from here on
+   * (INIT_REQ), so it is not compared. */
+  constexpr uint32_t kMatch = 0x0000fff1u;
+  const auto ba_holds = [&] {
+    return (_hal.read_mac_mem32(ba) & kMatch) == (words.w0 & kMatch);
+  };
+  /* The firmware applies its H2C queue asynchronously (2-20 ms for the
+   * ADDR_CAM arm), so poll for a bounded time before writing it ourselves. */
+  const auto t0 = std::chrono::steady_clock::now();
+  bool cam_ok = false;
+  bool ba_ok = false;
+  for (;;) {
+    cam_ok = cam && cam_holds();
+    ba_ok = h2c && ba_holds();
+    if ((cam_ok && ba_ok) || std::chrono::steady_clock::now() - t0 >=
+                                 std::chrono::milliseconds(100))
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const bool ba_by_fw = ba_ok;
+  if (!ba_ok) {
+    _hal.write_mac_mem32(ba + 4, words.w1);
+    _hal.write_mac_mem32(ba, words.w0);
+    ba_ok = ba_holds();
+  }
+
+  /* 3. The CMAC control table (CCTL) of our macid, which the 8852C never
+   *    programs for this slot and leaves as power-up junk. ALL_ACK_SUPPORT
+   *    set makes the RMAC answer every A-MPDU with an HE "All Ack" Multi-STA
+   *    BlockAck, which a VHT peer ignores; cleared, it sends a compressed
+   *    BlockAck with RA = peer, TA = us and the bitmap. ADDR_CAM_INDEX
+   *    points at our ADDR_CAM entry. */
+  const uint32_t cctl = r::CMAC_TBL_MEM_BASE + uint32_t{slot} * r::CCTL_INFO_SIZE;
+  const uint32_t c5 = _hal.read_mac_mem32(cctl + 20);
+  const uint32_t c6 = _hal.read_mac_mem32(cctl + 24);
+  const uint32_t c5_new = c5 & ~r::B_AX_CCTL_W5_ALL_ACK_SUPPORT;
+  const uint32_t c6_new = (c6 & ~r::B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK) | slot;
+  _hal.write_mac_mem32(cctl + 20, c5_new);
+  _hal.write_mac_mem32(cctl + 24, c6_new);
+  const bool cctl_ok = _hal.read_mac_mem32(cctl + 20) == c5_new &&
+                       _hal.read_mac_mem32(cctl + 24) == c6_new;
+
+  if (!cam_ok || !ba_ok || !cctl_ok) {
+    _logger->error("Kestrel: BlockAck session for {} tid {} did not arm "
+                   "(ADDR_CAM TMA {}, BA CAM entry {} {}, CCTL {}); rolling "
+                   "back", mac_text(p), tid, cam_ok ? "ok" : "not read back",
+                   idx, ba_ok ? "ok" : "not read back",
+                   cctl_ok ? "ok" : "not read back");
+    /* Recorded first so the rollback has something to clear; one that does
+     * not clear stays recorded (and logged) for the next clear to retry. */
+    _ba_session = BlockAckSession{peer, tid};
+    (void)clear_ba_session_locked();
+    return false;
+  }
+  _ba_session = BlockAckSession{peer, tid};
+  _logger->info("Kestrel: hardware BlockAck armed for {} tid {} ssn {} (BA "
+                "CAM entry {} {}, CCTL w5 0x{:08x} -> 0x{:08x}, w6 0x{:08x} "
+                "-> 0x{:08x})", mac_text(p), tid, ssn, idx,
+                ba_by_fw ? "committed" : h2c ? "written by the host"
+                                             : "written by the host (H2C failed)",
+                c5, c5_new, c6, c6_new);
+  return true;
+}
+
+bool RtlKestrelDevice::ClearBlockAckSession(const devourer::MacAddr &peer,
+                                            uint8_t tid) {
+  std::lock_guard<std::mutex> lock(_ack_mutex);
+  if (!_ba_session || _ba_session->peer.bytes != peer.bytes ||
+      _ba_session->tid != tid)
+    return true; /* nothing armed for it */
+  return clear_ba_session_locked();
+}
+
+bool RtlKestrelDevice::clear_ba_session_locked() {
+  namespace r = kestrel::reg;
+  if (!_ba_session)
+    return true;
+  const bool c = _variant == kestrel::ChipVariant::C8852C;
+  const uint8_t slot = ack_slot();
+  const uint8_t idx = ba_cam_entry();
+  const auto words = kestrel::KestrelFw::ba_cam_words(false, idx, 0, slot, 0,
+                                                      c);
+  _hal.fw_ba_cam(words);
+  const uint32_t ba = r::BA_CAM_MEM_BASE + uint32_t{idx} * r::BA_CAM_ENT_SIZE;
+  /* Host-written too: an H2C that has not landed yet must not leave the
+   * scoreboard valid, and one that lands late writes the same invalid
+   * entry. */
+  _hal.write_mac_mem32(ba, words.w0);
+  _hal.write_mac_mem32(ba + 4, words.w1);
+  const auto t0 = std::chrono::steady_clock::now();
+  bool cleared = false;
+  while (!(cleared = !(_hal.read_mac_mem32(ba) & 1u)) &&
+         std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(100)) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    _hal.write_mac_mem32(ba, words.w0);
+  }
+  /* The ADDR_CAM entry back on the responder's own BSSID, as SetAckResponder
+   * armed it, when the responder is still armed. */
+  if (_ack_responder) {
+    const uint8_t *m = _ack_responder->bytes.data();
+    uint8_t bssid[6];
+    responder_bssid(m, bssid);
+    const bool cam_back =
+        host_written_ack_cam()
+            ? _hal.write_addr_cam_sta(slot, m, bssid, slot, kAckBssidCamIdx) &&
+                  _hal.addr_cam_sta_holds(slot, m, bssid, slot,
+                                          kAckBssidCamIdx)
+            : _hal.register_infra_sta(m, bssid, slot, slot, kAckBssidCamIdx);
+    /* Not fatal to the clear: the responder still answers for its own
+     * address with the peer as TMA, and the next arm rewrites the entry. */
+    if (!cam_back)
+      _logger->warn("Kestrel: ACK responder's ADDR_CAM entry not put back on "
+                    "its own BSSID after the BlockAck session ({})",
+                    host_written_ack_cam() ? "not read back" : "H2C failed");
+  }
+  if (!cleared) {
+    _logger->warn("Kestrel: BlockAck session for {} tid {} not cleared: BA "
+                  "CAM entry {} still reads valid (a later clear retries)",
+                  mac_text(_ba_session->peer.bytes.data()), _ba_session->tid,
+                  idx);
+    return false;
+  }
+  _logger->info("Kestrel: hardware BlockAck cleared for {} tid {}",
+                mac_text(_ba_session->peer.bytes.data()), _ba_session->tid);
+  _ba_session.reset();
+  return true;
+}
+
 void RtlKestrelDevice::ClearAckResponder() {
   std::lock_guard<std::mutex> lock(_ack_mutex);
   if (!_ack_responder)
     return;
+  /* A scoreboard that will not clear stays recorded (and logged) for the next
+   * clear to retry; the responder is disarmed either way, as this call
+   * promises. */
+  (void)clear_ba_session_locked();
   const devourer::MacAddr mac = *_ack_responder;
   /* Forgotten only once the CAM read-back confirms it; a failed clear stays
    * armed on record so the next call retries. */
@@ -1402,6 +1607,10 @@ devourer::AdapterCaps RtlKestrelDevice::GetAdapterCaps() {
   c.tx_retry_limit_ok = true;
   c.ack_responder_ok = _variant == kestrel::ChipVariant::C8852B ||
                        _variant == kestrel::ChipVariant::C8852C;
+  /* SetBlockAckSession: measured on air on the 8852C only (an iPhone's
+   * A-MPDUs over AWDL, docs/kestrel-ack-responder.md); the 8852B runs the
+   * same code path, unmeasured. */
+  c.blockack_session_ok = _variant == kestrel::ChipVariant::C8852C;
   c.bw_mask = devourer::bw_mask_for_generation(c.generation);
   if (_variant == kestrel::ChipVariant::C8852C)
     c.bw_mask |= devourer::kBw160; /* 8852C-only (vendor bw_sup BW_CAP_160M) */

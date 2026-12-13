@@ -251,6 +251,42 @@ public:
   }
   virtual void ClearAckResponder() {}
 
+  /* Hardware BlockAck for one receive Block Ack session, on a backend whose
+   * ACK responder does not answer A-MPDUs by itself
+   * (AdapterCaps::blockack_session_ok). On the Jaguar generations and the
+   * RTL8733B the responder's gate already enables the BlockAck engine
+   * (src/AckResponder.h), so they leave this unported. On Kestrel the RMAC
+   * answers an A-MPDU from a per-(peer, TID) scoreboard (the BA CAM): without
+   * one it sends no BlockAck, or one the peer ignores, and the peer re-airs
+   * every MPDU it aggregated.
+   *
+   * Call once the peer's ADDBA Request for `tid` (starting sequence number
+   * `ssn`, window <= 64) is accepted, before the ADDBA Response goes out, and
+   * decline the request when this returns false. Needs SetAckResponder armed
+   * with the address the peer sends to. A repeated call for the same (peer,
+   * tid) moves the scoreboard to the new `ssn`. A backend that holds fewer
+   * sessions than asked refuses the extra one rather than evicting a live
+   * session. Returns false when unsupported, refused or not read back.
+   *
+   * ClearBlockAckSession ends it: call it when either side sends a DELBA for
+   * that (peer, tid), or when the session times out. ClearAckResponder and a
+   * SetAckResponder retarget end every session first. Returns whether the
+   * scoreboard was read back empty; the not-ported default returns true, as
+   * nothing was armed. */
+  virtual bool SetBlockAckSession(const devourer::MacAddr &peer, uint8_t tid,
+                                  uint16_t ssn) {
+    (void)peer;
+    (void)tid;
+    (void)ssn;
+    return false;
+  }
+  virtual bool ClearBlockAckSession(const devourer::MacAddr &peer,
+                                    uint8_t tid) {
+    (void)peer;
+    (void)tid;
+    return true;
+  }
+
   /* --- 802.11 infrastructure station (client) identity ---------------------
    *
    * Program the MAC for the STATION half of an infrastructure BSS: this

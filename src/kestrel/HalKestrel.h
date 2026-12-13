@@ -224,6 +224,11 @@ public:
 
   /* Diagnostic: route the fw log to C2H packets (probe packet-C2H delivery). */
   bool enable_fw_log_c2h() { return _fw.enable_fw_log_c2h(); }
+  /* Receive Block Ack scoreboard (BA CAM) H2Cs; see KestrelFw. */
+  bool fw_ba_cam_init(uint8_t users, uint8_t offset, uint8_t band) {
+    return _fw.fw_ba_cam_init(users, offset, band);
+  }
+  bool fw_ba_cam(const KestrelFw::BaCamWords &w) { return _fw.fw_ba_cam(w); }
 
   /* Pseudo-STA — register a station-role MACID with the firmware
    * (mac_fw_role_maintain, CREATE). This is the linchpin that lets the fw

@@ -1053,6 +1053,23 @@ target_link_libraries(KestrelAddrCamSelftest PRIVATE devourer)
 
 add_test(NAME kestrel_addr_cam COMMAND KestrelAddrCamSelftest)
 
+# Headless guard for the Kestrel BA CAM entry encoder and the read-back masks
+# the BlockAck arm is judged by (src/kestrel/KestrelBaCam.h).
+add_executable(KestrelBaCamSelftest
+    tests/kestrel_ba_cam_selftest.cpp
+)
+target_link_libraries(KestrelBaCamSelftest PRIVATE devourer)
+
+add_test(NAME kestrel_ba_cam COMMAND KestrelBaCamSelftest)
+
+# Headless guard for the all-ones rule of the Kestrel indirect SRAM read
+# (src/kestrel/KestrelIndirectRead.h): one failed read never passes as data.
+add_executable(KestrelIndirectReadSelftest
+    tests/kestrel_indirect_read_selftest.cpp
+)
+target_link_libraries(KestrelIndirectReadSelftest PRIVATE devourer)
+add_test(NAME kestrel_indirect_read COMMAND KestrelIndirectReadSelftest)
+
 # Headless guard for the radio contract: a radio implementing only IRadio's
 # pure-virtual core must compile without any Realtek type, its not-ported
 # defaults must hold, and it must not be an IRtlRadio. A Realtek-typed pure

@@ -284,6 +284,15 @@ copies/frame at retry limit 12 and zero matching BlockAcks. Both arms had
 `paggr >= 0.665` and aggregate bursts of 9. RTL8733B's own A-MPDU **TX** path
 remains unported.
 
+The RTL8852CU (Kestrel) is an exception, measured on one 8832CU: its
+responder answers single frames but not A-MPDUs, because the AX MAC answers
+an aggregate from a per-(peer, TID) scoreboard. The receiver of an accepted
+ADDBA arms one with `IRadio::SetBlockAckSession`
+(`AdapterCaps::blockack_session_ok`). The 8852B shares the AX MAC but was not
+measured either way, and its cap stays false. Mechanism and the
+measurements, which include declining the session:
+`docs/kestrel-ack-responder.md`, "BlockAck for a peer's A-MPDUs".
+
 Every MAC address in the loop must be **unicast** (I/G bit clear): the
 responder `mac` (an ACK/BlockAck cannot target a group address) and the TX
 frame's TA/addr2 (the response's RA is the soliciting frame's addr2). The

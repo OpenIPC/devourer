@@ -251,6 +251,45 @@ public:
   }
   virtual void ClearAckResponder() {}
 
+  /* Hardware BlockAck for one receive Block Ack session, on a backend whose
+   * ACK responder does not answer A-MPDUs by itself
+   * (AdapterCaps::blockack_session_ok). On the Jaguar generations and the
+   * RTL8733B the responder's gate already enables the BlockAck engine
+   * (src/AckResponder.h), so they leave this unported. On the 8852C (Kestrel)
+   * the RMAC answers an A-MPDU from a per-(peer, TID) scoreboard (the BA
+   * CAM); measured with the session accepted but the arm incomplete, it sent
+   * a BlockAck the peer ignored and the peer re-aired every MPDU it
+   * aggregated. The 8852B is not measured.
+   *
+   * Call once the peer's ADDBA Request for `tid` (starting sequence number
+   * `ssn`, window <= 64) is accepted, before the ADDBA Response goes out, and
+   * decline the request when this returns false. Needs SetAckResponder armed
+   * with the address the peer sends to. A repeated call for the same (peer,
+   * tid) moves the scoreboard to the new `ssn`. A backend that holds fewer
+   * sessions than asked refuses the extra one rather than evicting a live
+   * session. Returns false when unsupported, refused or not read back.
+   *
+   * ClearBlockAckSession ends it: call it when either side sends a DELBA for
+   * that (peer, tid), or when the session times out. ClearAckResponder and a
+   * SetAckResponder retarget end every session first; a SetAckResponder for
+   * the address already armed keeps them. Returns whether everything the arm
+   * changed read back undone; on false the session stays recorded and the
+   * next clear retries it. The not-ported default returns true, as nothing
+   * was armed. */
+  virtual bool SetBlockAckSession(const devourer::MacAddr &peer, uint8_t tid,
+                                  uint16_t ssn) {
+    (void)peer;
+    (void)tid;
+    (void)ssn;
+    return false;
+  }
+  virtual bool ClearBlockAckSession(const devourer::MacAddr &peer,
+                                    uint8_t tid) {
+    (void)peer;
+    (void)tid;
+    return true;
+  }
+
   /* --- 802.11 infrastructure station (client) identity ---------------------
    *
    * Program the MAC for the STATION half of an infrastructure BSS: this

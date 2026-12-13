@@ -91,6 +91,13 @@ comment in `RtlKestrelDevice.cpp` and the gate doc in `MacRegAx.h`;
 harness: `tests/kestrel_cca_default_check.sh`. `ReadTsf` reads the per-port MAC TSF;
 `StartBeacon` drives the AX HW beacon engine.
 
+**On the 8852C the ACK responder does not answer A-MPDUs by itself**,
+unlike the Jaguar generations and the RTL8733B (measured on one 8832CU): the
+receiver of an accepted ADDBA arms `SetBlockAckSession` (BA CAM entry + the
+responder macid's CCTL). Where it is refused, and why:
+`blockack_session_supported()` in `RtlKestrelDevice.h`. Recipe, evidence and the
+declined-vs-accepted numbers: `docs/kestrel-ack-responder.md`.
+
 **Per-frame retry limit** (`DEVOURER_TX_RETRY_LIMIT`): the AX WD wd_info
 dword1 `DATA_TXCNT_LMT[30:25]` + SEL(31) — NOT a mac_ax H2C (the per-MACID
 CCTRL twin exists but the WD field is the injection-path mechanism). The

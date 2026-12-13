@@ -2,6 +2,7 @@
 #define RTL_KESTREL_DEVICE_H
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -112,6 +113,33 @@ public:
    * answered no ACK (docs/kestrel-ack-responder.md). */
   bool SetAckResponder(const devourer::MacAddr &mac) override;
   void ClearAckResponder() override;
+  /* Hardware BlockAck (IRadio contract), on the ACK responder's slot. On the
+   * 8852C the vendor's BA_CAM_INIT (reserving the two temporary entries) must
+   * have gone out once per bring-up, or nothing is written. Then, each read
+   * back, and each only after the previous one held: the old BA CAM entry
+   * invalid; (1) the responder's ADDR_CAM entry names `peer` as its TMA, so
+   * the RMAC maps the peer's frames to our macid (host-written on the 8852C,
+   * register_infra_sta on the 8852B); (2) a BA CAM scoreboard for (our
+   * macid, `tid`) from `ssn`, by H2C, host-written into the BA CAM SRAM when
+   * the firmware did not commit it; (3) our macid's CCTL: ALL_ACK_SUPPORT
+   * cleared (the 8852C leaves it set, and the RMAC then answers with an HE
+   * Multi-STA BlockAck a VHT peer ignores) and ADDR_CAM_INDEX pointed at our
+   * entry. A failed arm rolls back through the clear. One session: a second
+   * (peer, tid) is refused while one is armed. SetAckResponder keeps a live
+   * session on a re-arm for the same address and refuses a retarget while
+   * the session will not clear. Refused off the 8852C over USB
+   * (blockack_session_supported).
+   *
+   * Blocks the caller, under _ack_mutex, for the bounded waits: the
+   * invalidate (150 ms while the entry reads valid, plus a 50 ms settle when
+   * its H2C failed with an arm pending), the arm's read-back poll (100 ms),
+   * and on failure the rollback's own invalidate. With every wait timing out
+   * that is about half a second before the caller can send the ADDBA
+   * Response; a clean arm waits only for the reads to come back. */
+  bool SetBlockAckSession(const devourer::MacAddr &peer, uint8_t tid,
+                          uint16_t ssn) override;
+  bool ClearBlockAckSession(const devourer::MacAddr &peer,
+                            uint8_t tid) override;
   /* rxdemo's live-disarm measurement hook (DEVOURER_ACK_DISARM_AFTER_MS): the
    * delay starts once Init has finished the bring-up, including a configured
    * SetAckResponder, never from process start. */
@@ -350,6 +378,51 @@ private:
    * timeout, nullopt once gone. Caller holds _ack_mutex. */
   std::optional<devourer::MacAddr>
   disarm_ack_locked(std::span<const devourer::MacAddr> held);
+  /* The armed BlockAck session (SetBlockAckSession), at most one, and what
+   * its clear puts back: the responder macid's CCTL words 5 and 6 as read
+   * before the first arm, once the arm has written them. */
+  struct BlockAckSession {
+    devourer::MacAddr peer;
+    uint8_t tid = 0;
+    uint32_t cctl_w5 = 0;
+    uint32_t cctl_w6 = 0;
+    bool cctl_touched = false;
+    /* Armed and read back. False for one an arm or a clear left behind,
+     * which the next SetBlockAckSession clears before taking the slot. */
+    bool live = false;
+  };
+  std::optional<BlockAckSession> _ba_session;
+  /* The 8852C's BA_CAM_INIT ran in this bring-up (reset by every bring-up
+   * pass). */
+  bool _ba_dynamic_init = false;
+  /* Where SetBlockAckSession arms (and blockack_session_ok): the 8852C over
+   * USB, the one part and bus measured on air (an iPhone's A-MPDUs over
+   * AWDL, docs/kestrel-ack-responder.md). The 8852B is refused because the
+   * CCTL bits the arm writes are placed as measured on the 8852C; the 8852CE
+   * over PCIe because nothing of the arm was run there. The arm's and the
+   * clear's 8852B branches (entry 0, register_infra_sta + addr_cam_holds_pair)
+   * stay in the code, unexercised, for when that die is measured. */
+  bool blockack_session_supported() const {
+    return _variant == kestrel::ChipVariant::C8852C && _device.is_usb();
+  }
+  /* The session's BA CAM entry: on the 8852C the first standard entry after
+   * the two temporary ones BA_CAM_INIT reserves; on the 8852B (entries 0..1,
+   * no init) the first. */
+  uint8_t ba_cam_entry() const {
+    return _variant == kestrel::ChipVariant::C8852C ? 2 : 0;
+  }
+  /* An arm H2C went out whose commit was never seen, so it may still land. */
+  bool _ba_arm_pending = false;
+  /* Invalidate the session's BA CAM entry (H2C + host write) until it reads
+   * back invalid; for 50 ms straight when that H2C failed while an arm may
+   * still land. Caller holds _ack_mutex. */
+  bool invalidate_ba_cam_locked();
+  /* Undo the arm: the scoreboard invalid, the ADDR_CAM entry
+   * back on the responder's own BSSID when the responder is armed, the CCTL
+   * words as they were. True, and the session forgotten, once all three read
+   * back; otherwise it stays recorded so the next clear retries it. Caller
+   * holds _ack_mutex. */
+  bool clear_ba_session_locked();
   /* The ACK responder's own macid and ADDR_CAM entry (the same number), past
    * the injection context at macid 0 / entry 0 and the low slots peer
    * registrations take by convention (RegisterPeerSta callers use 1, 2, ...).

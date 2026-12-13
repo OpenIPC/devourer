@@ -128,7 +128,14 @@ public:
    * (peer, tid) is refused while one is armed. SetAckResponder keeps a live
    * session on a re-arm for the same address and refuses a retarget while
    * the session will not clear. Refused off the 8852C over USB
-   * (blockack_session_supported). */
+   * (blockack_session_supported).
+   *
+   * Blocks the caller, under _ack_mutex, for the bounded waits: the
+   * invalidate (150 ms while the entry reads valid, plus a 50 ms settle when
+   * its H2C failed with an arm pending), the arm's read-back poll (100 ms),
+   * and on failure the rollback's own invalidate. With every wait timing out
+   * that is about half a second before the caller can send the ADDBA
+   * Response; a clean arm waits only for the reads to come back. */
   bool SetBlockAckSession(const devourer::MacAddr &peer, uint8_t tid,
                           uint16_t ssn) override;
   bool ClearBlockAckSession(const devourer::MacAddr &peer,
@@ -392,7 +399,9 @@ private:
    * USB, the one part and bus measured on air (an iPhone's A-MPDUs over
    * AWDL, docs/kestrel-ack-responder.md). The 8852B is refused because the
    * CCTL bits the arm writes are placed as measured on the 8852C; the 8852CE
-   * over PCIe because nothing of the arm was run there. */
+   * over PCIe because nothing of the arm was run there. The arm's and the
+   * clear's 8852B branches (entry 0, register_infra_sta + addr_cam_holds_pair)
+   * stay in the code, unexercised, for when that die is measured. */
   bool blockack_session_supported() const {
     return _variant == kestrel::ChipVariant::C8852C && _device.is_usb();
   }

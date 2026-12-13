@@ -857,7 +857,9 @@ bool RtlKestrelDevice::SetBlockAckSession(const devourer::MacAddr &peer,
   /* 0. Before anything is written. On the 8852C the entry index assumes the
    *    vendor's NIC-mode BA_CAM_INIT has reserved one temporary entry per
    *    band (0 and 1), so the standard entry is 2; without that init there
-   *    is no arm. The 8852B has entries 0..1 and no init. The CCTL words are
+   *    is no arm. (The 8852B, refused above, has entries 0..1 and no init;
+   *    its branches here and in the clear are kept for when that die is
+   *    measured and run nowhere today.) The CCTL words are
    *    kept as read before the first arm so every clear can put them back;
    *    a re-arm of the same session keeps the ones it already holds. */
   if (c && !_ba_dynamic_init) {
@@ -904,8 +906,9 @@ bool RtlKestrelDevice::SetBlockAckSession(const devourer::MacAddr &peer,
   if (cleared) {
     /* 2. The responder's ADDR_CAM entry names the peer as its TMA, as a
      *    station's names its AP, so the RMAC maps the peer's frames to our
-     *    macid. The firmware-committed entry (8852B) is checked on VALID,
-     *    SMA and TMA, since the old entry already carries the SMA. */
+     *    macid. The firmware-committed entry (8852B, not reached today) is
+     *    checked on VALID, SMA and TMA, since the old entry already carries
+     *    the SMA. */
     const bool host_cam = host_written_ack_cam();
     const bool cam = host_cam ? _hal.write_addr_cam_sta(slot, m, p, slot,
                                                         kAckBssidCamIdx)

@@ -60,7 +60,7 @@ constexpr uint32_t edca_fast_retry(uint32_t edca) {
  * field. The TXOP limit is kept. */
 constexpr uint32_t edca_be_access(uint32_t edca, int aifs_us, int cw) {
   if (aifs_us >= 0)
-    edca = (edca & ~0xffu) | static_cast<uint32_t>(std::min(aifs_us, 255));
+    edca = (edca & ~0xffu) | static_cast<uint32_t>(std::min<int>(aifs_us, 255));
   if (cw >= 0) {
     uint32_t ecw = 0;
     while (ecw < 10 && (2u << ecw) - 1 <= static_cast<uint32_t>(cw))
@@ -113,7 +113,7 @@ inline bool apply_ac_tx_queue(RtlAdapter &dev, const DeviceConfig::Tx &tx) {
                                       tx.be_aifs_us, tx.be_cw)))
     return false;
   if (tx.be_fast_edca_th >= 0 &&
-      !dev.rtw_write8(kRegFastEdcaBeTh, static_cast<uint8_t>(std::min(
+      !dev.rtw_write8(kRegFastEdcaBeTh, static_cast<uint8_t>(std::min<int>(
                                             tx.be_fast_edca_th, 127))))
     return false;
   if (tx.ac_lifetime_us == 0)

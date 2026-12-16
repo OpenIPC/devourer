@@ -84,6 +84,29 @@ int main(void)
 		}
 	}
 
+	/* MT_EDCA_CFG_AC0 from an AIFS in microseconds and a window in slots:
+	 * the power-on word when neither is given; the AIFSN rounds up and stops
+	 * at 15; the window rounds down to 2^n - 1 and sets both exponents. */
+	{
+		static const struct { int aifs_us, cw; uint32_t want; } ed[] = {
+			{ -1, -1, 0x00073200u }, { 34, -1, 0x00073200u },
+			{ 43, -1, 0x00073300u }, { 35, -1, 0x00073300u },
+			{ 0, -1, 0x00073000u },  { 16, -1, 0x00073000u },
+			{ 148, -1, 0x00073f00u }, { 255, -1, 0x00073f00u },
+			{ -1, 0, 0x00000200u },  { -1, 3, 0x00022200u },
+			{ -1, 5, 0x00022200u },  { 52, 15, 0x00044400u },
+			{ -1, 1023, 0x000aa200u },
+		};
+		for (unsigned i = 0; i < sizeof ed / sizeof ed[0]; i++) {
+			uint32_t got = mt_edca_cfg_be(ed[i].aifs_us, ed[i].cw);
+			if (got != ed[i].want) {
+				printf("  FAIL edca cfg aifs %d cw %d: want %08x got %08x\n",
+				       ed[i].aifs_us, ed[i].cw, ed[i].want, got);
+				fails++;
+			}
+		}
+	}
+
 	printf("field_macros: %u masks checked, %s\n", checked,
 	       fails ? "FAIL" : "PASS");
 	return fails ? 1 : 0;

@@ -867,9 +867,11 @@ bool RtlJaguar3Device::ac_queue_ok() const {
  * RTL8822C and RTL8822E, were measured with three bulk-OUT endpoints; below
  * that DATA stays on MGMT, which is never aged. */
 void RtlJaguar3Device::apply_ac_tx_queue_knobs() {
-  if (_cfg.tx.ac_lifetime_us && !ac_queue_ok())
-    _logger->warn("Jaguar3: tx.ac_lifetime_us does not reach DATA with fewer "
-                  "than three bulk-OUT endpoints (DATA stays on MGMT)");
+  if ((_cfg.tx.ac_lifetime_us || devourer::be_access_requested(_cfg.tx)) &&
+      !ac_queue_ok())
+    _logger->warn("Jaguar3: tx.ac_lifetime_us, be_aifs_us, be_cw and "
+                  "be_fast_edca_th do not reach DATA with fewer than three "
+                  "bulk-OUT endpoints (DATA stays on MGMT)");
   if (!devourer::apply_ac_tx_queue(_device, _cfg.tx))
     throw std::runtime_error("Jaguar3: AC-queue options could not be set");
 }

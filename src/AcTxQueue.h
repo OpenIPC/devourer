@@ -27,8 +27,8 @@ constexpr bool dot11_is_data(uint8_t fc0) { return ((fc0 >> 2) & 0x3) == 0x2; }
 
 inline constexpr uint16_t kRegEdcaBeParam = 0x0508;
 /* REG_FAST_EDCA_BEBK_SETTING [6:0]: BE's Fast EDCA packet threshold. The
- * same address on Jaguar2, Jaguar3 and the RTL8733B (halmac 88xx); Jaguar1
- * has no such register in its vendor init and is never written. */
+ * same address on Jaguar2, Jaguar3 and the RTL8733B (halmac 88xx); never
+ * written on Jaguar1. */
 inline constexpr uint16_t kRegFastEdcaBeTh = 0x144c;
 /* REG_LIFETIME_EN: bits 0..3 enable the packet lifetime of the VO, VI, BE
  * and BK queues. The other bits belong to other features (bit 4

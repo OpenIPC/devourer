@@ -347,7 +347,9 @@ struct DeviceConfig {
      * again after a frame, for a link that owns its channel. Each -1 = the
      * chip's own, no register touched. Written at bring-up after
      * be_fast_retry, on the parts that apply that (AdapterCaps::
-     * tx_be_fast_retry_ok); the RTL8812A logs that it ignores them.
+     * tx_be_fast_retry_ok); the RTL8812A logs that it ignores them, and a
+     * Jaguar3 part with fewer than three bulk-OUT endpoints that they do
+     * not reach DATA (it stays on MGMT there).
      *  - be_aifs_us: BE's AIFS in microseconds, 0..255 (REG_EDCA_BE_PARAM
      *    0x0508 [7:0]; the vendor word has 43 = SIFS 16 + 3 slots of 9).
      *    An absolute value, for 20 MHz and wider: Jaguar3's narrowband
@@ -358,21 +360,21 @@ struct DeviceConfig {
      *    backoff: the frame airs one AIFS after the air clears.
      *  - be_fast_edca_th: BE's hardware "Fast EDCA" packet threshold, 0..127
      *    (REG_FAST_EDCA_BEBK_SETTING 0x144C [6:0]; MAC init writes 6; bit 7
-     *    is left 0, as MAC init leaves it). While
-     *    the queue holds this many frames or fewer behind the one just
-     *    sent, the MAC waits out a timeout (0x144D, power-on 8 x 32 us)
-     *    before it contends again, to let an A-MPDU fill. 0 = no wait.
+     *    is left 0, as MAC init leaves it). While the queue holds this many
+     *    frames or fewer behind the one just sent, the MAC waits out a
+     *    timeout (0x144D, power-on 8 x 32 us) before it contends again, to
+     *    let an A-MPDU fill. 0 = no wait.
      * Measured, gap from the end of an ACK to the sender's next queued
      * frame: stock 248..256 us; th 0 with cw 3: 61..62 us; th 0 with cw 0
      * and AIFS 34: 35..36 us (RTL8733BU and RTL8812EU). Between frames
      * nobody ACKs, where each gap also holds the ACK timeout: stock 226..228
      * us, th 0 with cw 3: 121..128, th 0 with cw 0 and AIFS 34: 94..101
-     * (RTL8812BU and RTL8812CU, txdemo). With cw 0 a frame never backs off, so two senders
-     * set alike on one channel collide on every frame, and a peer whose AIFS
-     * is not longer than be_aifs_us collides with this one's: the peer then
-     * gets the air only when this queue is empty. A shorter window than the
-     * peer's with the same AIFS (cw 3 against 15) lost more of the peer's
-     * frames than stock did.
+     * (RTL8812BU and RTL8812CU, txdemo). With cw 0 a frame never backs off,
+     * so two senders set alike on one channel collide on every frame, and
+     * a peer whose AIFS is not longer than be_aifs_us collides with this
+     * one's: the peer then gets the air only when this queue is empty. A
+     * shorter window than the peer's with the same AIFS (cw 3 against 15)
+     * lost more of the peer's frames than stock did.
      * They follow be_fast_retry for a reason: the vendor word's TXOP limit,
      * which only that clears, holds each launch about 3 ms on the RTL8733B,
      * so without it they gain nothing there. The RTL8733B's SetAmpduMode

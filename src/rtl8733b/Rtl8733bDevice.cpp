@@ -252,7 +252,8 @@ void Rtl8733bDevice::InitWrite(SelectedChannel channel) {
     _tx_submits = 0;
     /* DEVOURER_TX_BE_FAST_RETRY / _AC_LIFETIME_US, after init_edca and
      * before the A-MPDU mode captures the EDCA word it later restores. */
-    if (!devourer::apply_ac_tx_queue(_device, _cfg.tx))
+    if (!devourer::apply_ac_tx_queue(_device, _cfg.tx) ||
+        !devourer::apply_response_rates(_device, _cfg.tx))
       throw std::runtime_error("RTL8733B AC-queue options could not be set");
     /* DEVOURER_TX_AMPDU_MODE: MAC init rewrote the pacing registers, so a
      * recorded mode is re-applied on every TX bring-up. */
@@ -1401,7 +1402,8 @@ devourer::AdapterCaps Rtl8733bDevice::GetAdapterCaps() {
   caps.ack_responder_ok = true;
   caps.rx_mac_filters_ok = true;
   caps.tx_ac_lifetime_ok = true;
-  caps.tx_be_fast_retry_ok = true;
+  caps.tx_be_fast_retry_ok = caps.tx_be_aifs_ok = true;
+  caps.tx_response_rates_ok = true;
   caps.tx_retry_limit_ok = true;
   /* RX-LDPC measured absent, as the vendor HAL declares: 0 of 1542 MCS7/20
    * LDPC frames from an RTL8822BU decoded on the b733 against 1435/1542

@@ -79,6 +79,27 @@ constexpr uint32_t pkt_life_time_reg(unsigned us) {
   return (units << 16) | units;
 }
 
+/* REG_RRSR [11:0]: the legacy rates a control response (an ACK) may be sent
+ * at, bit 0 = 1 Mbit/s, 2, 5.5, 11, then bit 4 = 6 Mbit/s, 9, 12, 18, 24,
+ * 36, 48, 54. The MAC answers at the highest one that is not above the rate
+ * of the frame it answers, and a sender waits for a response of that length
+ * by its own set. Bits 12 and up (HT rates, RSC) are kept. Same address on
+ * Jaguar2, Jaguar3 and the RTL8733B (halmac 88xx). */
+inline constexpr uint16_t kRegRrsr = 0x0440;
+
+constexpr uint32_t rrsr_with_rates(uint32_t rrsr, int rates) {
+  return (rrsr & ~0xfffu) | (static_cast<uint32_t>(rates) & 0xfffu);
+}
+
+/* Programs response_rates. Called once per bring-up, after MAC init (which
+ * rewrites the register). Unset: no register access. Returns false if the
+ * write failed. */
+inline bool apply_response_rates(RtlAdapter &dev, const DeviceConfig::Tx &tx) {
+  return tx.response_rates < 0 ||
+         dev.rtw_write32(kRegRrsr, rrsr_with_rates(dev.rtw_read32(kRegRrsr),
+                                                   tx.response_rates));
+}
+
 /* be_aifs_us, be_cw or be_fast_edca_th set. */
 constexpr bool be_access_requested(const DeviceConfig::Tx &tx) {
   return tx.be_aifs_us >= 0 || tx.be_cw >= 0 || tx.be_fast_edca_th >= 0;

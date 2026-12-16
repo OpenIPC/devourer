@@ -246,6 +246,25 @@ static void test_apply() {
   }
 }
 
+static void test_response_rates() {
+  using devourer::rrsr_with_rates;
+  /* The rate bits are replaced, bits 12 and up kept. */
+  CHECK(rrsr_with_rates(0x00000011u, 0x151) == 0x00000151u, "0x151");
+  CHECK(rrsr_with_rates(0x006ff011u, 0x111) == 0x006ff111u, "upper bits kept");
+  CHECK(rrsr_with_rates(0x00000fffu, 0x011) == 0x00000011u, "narrowed");
+  auto logger = std::make_shared<Logger>();
+  auto regs = std::make_shared<FakeRegs>();
+  RtlAdapter dev(regs, logger);
+  devourer::DeviceConfig::Tx tx;
+  CHECK(devourer::apply_response_rates(dev, tx) && regs->write_calls == 0,
+        "unset: %d register writes", regs->write_calls);
+  regs->write32(devourer::kRegRrsr, 0x00600011u);
+  tx.response_rates = 0x111;
+  CHECK(devourer::apply_response_rates(dev, tx), "set: reported failure");
+  CHECK(regs->read32(devourer::kRegRrsr) == 0x00600111u, "set -> 0x%08x",
+        regs->read32(devourer::kRegRrsr));
+}
+
 static void test_is_data() {
   CHECK(devourer::dot11_is_data(0x08), "Data");
   CHECK(devourer::dot11_is_data(0x88), "QoS Data");
@@ -258,6 +277,7 @@ int main() {
   test_be_access();
   test_lifetime();
   test_apply();
+  test_response_rates();
   test_is_data();
   if (g_fail) {
     std::printf("ac_tx_queue_selftest: %d failure(s)\n", g_fail);

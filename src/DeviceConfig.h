@@ -349,7 +349,15 @@ struct DeviceConfig {
      * be_fast_retry, on the parts that apply that (AdapterCaps::
      * tx_be_fast_retry_ok); the RTL8812A logs that it ignores them, and a
      * Jaguar3 part with fewer than three bulk-OUT endpoints that they do
-     * not reach DATA (it stays on MGMT there).
+     * not reach DATA (it stays on MGMT there). The MT7612U applies
+     * be_aifs_us and be_cw as well (AdapterCaps::tx_be_aifs_ok), to
+     * MT_EDCA_CFG_AC0 0x1300, the one queue it sends on: the AIFS in whole
+     * slots, rounded up (16 us + 0..15 slots of 9, so 151 us at most; its
+     * power-on value is 2 slots, 34 us), and there the word is written at
+     * every bring-up, the power-on one when neither is set, because that
+     * register keeps its value until the adapter loses power. It has no
+     * be_fast_edca_th: it does not wait at a shallow queue (frames nobody
+     * ACKs follow each other 19 + 9 x AIFSN us apart, plus the backoff).
      *  - be_aifs_us: BE's AIFS in microseconds, 0..255 (REG_EDCA_BE_PARAM
      *    0x0508 [7:0]; the vendor word has 43 = SIFS 16 + 3 slots of 9).
      *    An absolute value, for 20 MHz and wider: Jaguar3's narrowband
@@ -384,6 +392,37 @@ struct DeviceConfig {
     int be_aifs_us = -1;
     int be_cw = -1;
     int be_fast_edca_th = -1;
+    /* env: DEVOURER_TX_RESPONSE_RATES — the legacy rates a control response
+     * (an ACK) may be sent at, as a bitmap: bit 0 = 1 Mbit/s, 2, 5.5, 11,
+     * then bit 4 = 6 Mbit/s, 9, 12, 18, 24, 36, 48, 54 (0x011 = 1 and 6,
+     * 0x151 = 1, 6, 12 and 24). -1 = the chip's own. Two things follow from
+     * it: the rate this adapter ACKs at (the highest rate in the set that is
+     * not above the rate of the frame it answers), and how long it waits,
+     * as a sender, before its next frame after an ACK: the length of the
+     * ACK it expects by the same rule. So a shorter ACK gains air only when
+     * BOTH ends have the rate; on one end alone nothing is gained and, on
+     * the Realtek parts, nothing was lost either.
+     * Realtek: REG_RRSR 0x0440 [11:0], the RTL8733B and Jaguar3
+     * (AdapterCaps::tx_response_rates_ok), written where be_fast_retry is
+     * (on the RTL8733B that is the TX bring-up, so not on a receive-only
+     * session); MAC init leaves 0x011, so every ACK goes at 6 Mbit/s
+     * whatever it answers. MT7612U:
+     * MT_LEGACY_BASIC_RATE 0x1408, whose initvals word 0x17f has 12 and 24.
+     * Measured, an RTL8733BU sending to an RTL8812CU, ACK length and the
+     * time from the end of one frame to the start of the next: 0x011 on
+     * both 45 us and 96 us at MCS1 and MCS5; 0x151 on both 33 and 84 at
+     * MCS1 (12 Mbit/s), 29 and 80 at MCS5 (24 Mbit/s); 0x111 on both 45 and
+     * 96 at MCS1, 29 and 80 at MCS5; 0x151 on the ACKing end alone 29 and
+     * 95 at MCS5 (the sender waits out the 6 Mbit/s length). An MT7612U
+     * ACKing the same sender: 0x17f 33 us at MCS1 and 29 at MCS3, the
+     * sender's next frame 42 and 46 us after the ACK instead of 36; 0x011
+     * 45 us and 36 on every rate; 0x111 on both 29 us and 36 at MCS5. So
+     * two ends that do not share the set still work, but the sender's
+     * timing after an ACK then moves with the rate, which matters to a peer
+     * that times its own frames against it (be_aifs_us). A faster ACK
+     * needs more signal than a slower one (24 Mbit/s about 9 dB more than
+     * 6), on the path back to the sender; that was not measured. */
+    int response_rates = -1;
     /* env: DEVOURER_TX_AC_LIFETIME_US — the MAC drops a frame from an AC
      * queue (VO/VI/BE/BK) once it has been queued this long, mid retry chain
      * included (REG_LIFETIME_EN 0x0426 bits 0..3, other bits kept;

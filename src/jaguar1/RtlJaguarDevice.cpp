@@ -885,6 +885,9 @@ bool RtlJaguarDevice::ac_queue_ok() const {
 }
 
 void RtlJaguarDevice::apply_ac_tx_queue_knobs() {
+  if (_cfg.tx.response_rates >= 0)
+    _logger->warn("Jaguar1: tx.response_rates is not applied (not measured "
+                  "here; MAC init allows every legacy rate)");
   if (!devourer::ac_tx_queue_requested(_cfg.tx))
     return;
   if (!ac_queue_ok()) {

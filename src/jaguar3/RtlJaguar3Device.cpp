@@ -872,7 +872,8 @@ void RtlJaguar3Device::apply_ac_tx_queue_knobs() {
     _logger->warn("Jaguar3: tx.ac_lifetime_us, be_aifs_us, be_cw and "
                   "be_fast_edca_th do not reach DATA with fewer than three "
                   "bulk-OUT endpoints (DATA stays on MGMT)");
-  if (!devourer::apply_ac_tx_queue(_device, _cfg.tx))
+  if (!devourer::apply_ac_tx_queue(_device, _cfg.tx) ||
+      !devourer::apply_response_rates(_device, _cfg.tx))
     throw std::runtime_error("Jaguar3: AC-queue options could not be set");
 }
 
@@ -2107,7 +2108,8 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   c.tx_no_agg_ok = true;
   c.rx_mac_filters_ok = true;
   c.tx_ac_lifetime_ok = ac_queue_ok();
-  c.tx_be_fast_retry_ok = true;
+  c.tx_be_fast_retry_ok = c.tx_be_aifs_ok = true;
+  c.tx_response_rates_ok = true;
   /* Per-packet TX power: the TXPWR_OFSET_TYPE bank selector + programmable
    * 0x1e70 offset banks (SetTxPacketPowerOffsetQdb / radiotap DBM_TX_POWER;
    * TxPktPwrBanks.h). Continuous in step_qdb units, ±63/-64 index travel, 2

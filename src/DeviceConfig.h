@@ -375,10 +375,10 @@ struct DeviceConfig {
      * frames than stock did.
      * They follow be_fast_retry for a reason: the vendor word's TXOP limit,
      * which only that clears, holds each launch about 3 ms on the RTL8733B,
-     * so without it they gain nothing there. While the RTL8733B's
-     * SetAmpduMode is on it zeroes the AC word, so be_aifs_us and be_cw are
-     * not in effect, and a threshold of 0 takes away the wait an aggregate
-     * fills in. */
+     * so without it they gain nothing there. The RTL8733B's SetAmpduMode
+     * clears only the TXOP limit of its AC's word, so on BE the AIFS and
+     * window set here stay in effect with it on; a threshold of 0 then
+     * takes away the wait an aggregate fills in. */
     int be_aifs_us = -1;
     int be_cw = -1;
     int be_fast_edca_th = -1;

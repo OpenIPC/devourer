@@ -888,7 +888,8 @@ void RtlJaguarDevice::apply_ac_tx_queue_knobs() {
   if (!devourer::ac_tx_queue_requested(_cfg.tx))
     return;
   if (!ac_queue_ok()) {
-    _logger->warn("Jaguar1: tx.data_on_be / be_fast_retry / ac_lifetime_us not applied: "
+    _logger->warn("Jaguar1: tx.data_on_be / be_fast_retry / ac_lifetime_us / "
+                  "be_aifs_us / be_cw / be_fast_edca_th not applied: "
                   "measured on the RTL8812A with three bulk-OUT endpoints only");
     return;
   }

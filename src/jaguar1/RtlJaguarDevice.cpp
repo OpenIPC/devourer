@@ -897,6 +897,10 @@ void RtlJaguarDevice::apply_ac_tx_queue_knobs() {
     _logger->warn("Jaguar1: tx.be_fast_retry is not applied on the RTL8812A "
                   "(it cut saturated throughput; the lifetime holds the bound)");
   tx.be_fast_retry = false;
+  if (devourer::be_access_requested(tx))
+    _logger->warn("Jaguar1: tx.be_aifs_us / be_cw / be_fast_edca_th are not "
+                  "applied on the RTL8812A (not measured there)");
+  tx.be_aifs_us = tx.be_cw = tx.be_fast_edca_th = -1;
   std::lock_guard<std::recursive_mutex> lock(_port0_mu);
   if (!devourer::apply_ac_tx_queue(_device, tx))
     throw std::runtime_error("Jaguar1: AC lifetime could not be set");

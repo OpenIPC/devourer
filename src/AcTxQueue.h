@@ -10,8 +10,8 @@
 namespace devourer {
 
 /* The access-category (AC) queue registers behind DeviceConfig::Tx::
- * ac_lifetime_us and be_fast_retry (with data_on_be, which moves DATA onto
- * an AC queue). The addresses are the halmac 88xx ones, the same on Jaguar1
+ * ac_lifetime_us, be_fast_retry and be_aifs_us / be_cw / be_fast_edca_th
+ * (with data_on_be, which moves DATA onto an AC queue). The addresses are the halmac 88xx ones, the same on Jaguar1
  * (vendor hal_com_reg.h REG_LIFETIME_CTRL 0x0426, REG_PKT_VO_VI/BE_BK_
  * LIFE_TIME 0x04C0/0x04C2), Jaguar2 and Jaguar3. Applied on the parts
  * measured: the RTL8812A (lifetime only), the RTL8822B, RTL8822C,
@@ -26,6 +26,10 @@ namespace devourer {
 constexpr bool dot11_is_data(uint8_t fc0) { return ((fc0 >> 2) & 0x3) == 0x2; }
 
 inline constexpr uint16_t kRegEdcaBeParam = 0x0508;
+/* REG_FAST_EDCA_BEBK_SETTING [6:0]: BE's Fast EDCA packet threshold. The
+ * same address on Jaguar2, Jaguar3 and the RTL8733B (halmac 88xx); Jaguar1
+ * has no such register in its vendor init and is never written. */
+inline constexpr uint16_t kRegFastEdcaBeTh = 0x144c;
 /* REG_LIFETIME_EN: bits 0..3 enable the packet lifetime of the VO, VI, BE
  * and BK queues. The other bits belong to other features (bit 4
  * EN_CTRL_RTYBIT, bit 5 the BA parser) and are preserved. The MGMT/HIGH
@@ -50,6 +54,22 @@ constexpr uint32_t edca_fast_retry(uint32_t edca) {
   return (edca & 0x00000fffu) | ((edca & 0x00000f00u) << 4);
 }
 
+/* An EDCA parameter word with its AIFS set to aifs_us (0..255, clamped) and
+ * its ECWmin and ECWmax both to the exponent of a window of cw slots (the
+ * largest 2^n - 1 not above cw, n 0..10). A negative argument keeps that
+ * field. The TXOP limit is kept. */
+constexpr uint32_t edca_be_access(uint32_t edca, int aifs_us, int cw) {
+  if (aifs_us >= 0)
+    edca = (edca & ~0xffu) | static_cast<uint32_t>(std::min(aifs_us, 255));
+  if (cw >= 0) {
+    uint32_t ecw = 0;
+    while (ecw < 10 && (2u << ecw) - 1 <= static_cast<uint32_t>(cw))
+      ++ecw;
+    edca = (edca & ~0xff00u) | (ecw << 8) | (ecw << 12);
+  }
+  return edca;
+}
+
 /* REG_PKT_LIFE_TIME for a lifetime in microseconds, the same value in both
  * halves: rounded up to the unit, clamped to the 16-bit field (~16.8 s).
  * 0 us stays 0 (callers do not enable a zero lifetime). */
@@ -59,18 +79,26 @@ constexpr uint32_t pkt_life_time_reg(unsigned us) {
   return (units << 16) | units;
 }
 
-/* Any of the AC-queue knobs set (data_on_be, be_fast_retry, ac_lifetime_us):
- * the backends warn once when the adapter does not apply them. */
-constexpr bool ac_tx_queue_requested(const DeviceConfig::Tx &tx) {
-  return tx.data_on_be || tx.be_fast_retry || tx.ac_lifetime_us > 0;
+/* be_aifs_us, be_cw or be_fast_edca_th set. */
+constexpr bool be_access_requested(const DeviceConfig::Tx &tx) {
+  return tx.be_aifs_us >= 0 || tx.be_cw >= 0 || tx.be_fast_edca_th >= 0;
 }
 
-/* Programs be_fast_retry and ac_lifetime_us. Called once per bring-up,
+/* Any of the AC-queue knobs set (data_on_be, be_fast_retry, ac_lifetime_us,
+ * be_aifs_us, be_cw, be_fast_edca_th): the backends warn once when the
+ * adapter does not apply them. */
+constexpr bool ac_tx_queue_requested(const DeviceConfig::Tx &tx) {
+  return tx.data_on_be || tx.be_fast_retry || tx.ac_lifetime_us > 0 ||
+         be_access_requested(tx);
+}
+
+/* Programs be_fast_retry, then be_aifs_us / be_cw / be_fast_edca_th, then
+ * ac_lifetime_us. Called once per bring-up,
  * after the backend's MAC/EDCA init, before a configured SetAmpduMode is
  * re-applied (on the RTL8733B the A-MPDU mode then saves and restores the
  * value set here; Jaguar2/3 SetAmpduMode does not touch EDCA) and before
  * the debug register replay (which keeps the last word).
- * Neither set: no register access. Returns false if a register write failed;
+ * None set: no register access. Returns false if a register write failed;
  * the backends then fail the bring-up, as for a configured ACK responder.
  * A failed write stops there: in particular the AC queues are never enabled
  * on a stale or half-written lifetime. */
@@ -78,6 +106,15 @@ inline bool apply_ac_tx_queue(RtlAdapter &dev, const DeviceConfig::Tx &tx) {
   if (tx.be_fast_retry &&
       !dev.rtw_write32(kRegEdcaBeParam,
                        edca_fast_retry(dev.rtw_read32(kRegEdcaBeParam))))
+    return false;
+  if ((tx.be_aifs_us >= 0 || tx.be_cw >= 0) &&
+      !dev.rtw_write32(kRegEdcaBeParam,
+                       edca_be_access(dev.rtw_read32(kRegEdcaBeParam),
+                                      tx.be_aifs_us, tx.be_cw)))
+    return false;
+  if (tx.be_fast_edca_th >= 0 &&
+      !dev.rtw_write8(kRegFastEdcaBeTh, static_cast<uint8_t>(std::min(
+                                            tx.be_fast_edca_th, 127))))
     return false;
   if (tx.ac_lifetime_us == 0)
     return true;

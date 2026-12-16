@@ -377,7 +377,9 @@ struct AdapterCaps {
   /* DeviceConfig::Tx::be_fast_retry is applied. TRUE where
    * tx_ac_lifetime_ok is, except the RTL8812A, which ignores it (it cut
    * saturated throughput there) and logs that it does; also TRUE on Jaguar3
-   * below three endpoints, where it is written but DATA stays on MGMT. */
+   * below three endpoints, where it is written but DATA stays on MGMT.
+   * DeviceConfig::Tx::be_aifs_us, be_cw and be_fast_edca_th are applied on
+   * the same parts. */
   bool tx_be_fast_retry_ok = false;
 
   /* --- feature flags --- */

@@ -13,7 +13,9 @@
 #endif
 
 #include <chrono>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -57,6 +59,20 @@ bool list_nodes(libusb_context *ctx, libusb_device **&list,
   for (ssize_t i = 0; i < n; ++i)
     nodes.push_back(node_of(list[i]));
   return true;
+}
+
+/* Linux only: whether the kernel pairs this device's USB 2 port with a
+ * SuperSpeed one. The kernel links the two (`peer`) only while the hub above is
+ * configured on both its USB 2 and its SuperSpeed side (drivers/usb/core/port.c,
+ * find_and_link_peer). It says nothing about the cable or about whether the
+ * SuperSpeed link will train. A missing or unreadable link reads as "no". */
+bool linux_port_has_superspeed_peer(const UsbNode &n) {
+  std::string name = std::to_string(n.bus);
+  for (int i = 0; i < n.nports; ++i)
+    name += (i == 0 ? "-" : ".") + std::to_string(n.ports[i]);
+  std::error_code ec;
+  return std::filesystem::exists(
+      "/sys/bus/usb/devices/" + name + "/port/peer", ec);
 }
 
 std::string serial_of(libusb_device_handle *h) {
@@ -136,6 +152,18 @@ int kestrel_usb3_switch_reopen(libusb_context *ctx,
                         : "the USB bus could not be listed");
     return 0;
   }
+#if defined(__linux__)
+  constexpr bool check_peer = true;
+#else
+  constexpr bool check_peer = false;
+#endif
+  /* Without a working SuperSpeed side the chip can leave USB 2 and never be
+   * enumerated again, so do not start. */
+  if (check_peer && !linux_port_has_superspeed_peer(self)) {
+    logger->warn("Kestrel USB3 switch: not switching, the kernel shows no "
+                 "SuperSpeed side for this port; staying at USB 2");
+    return 0;
+  }
   const std::string serial = serial_of(handle);
 
   uint8_t delay = r::USB_SWITCH_DELAY, mode = r::U2SWITCHU3;
@@ -213,9 +241,10 @@ int kestrel_usb3_switch_reopen(libusb_context *ctx,
           if (!transient(rc))
             return rc;
         } else {
-          /* Prove it is this chip: the delay byte just written survives the
+          /* Check it is this chip: the delay byte just written survives the
            * re-enumeration, a chip that was not switched reads its power-on
-           * value there. */
+           * value there. Another chip switched in the same window passes too
+           * (see the header). */
           uint32_t pad = 0;
           const int prc = read_pad_ctrl2(handle, pad);
           const bool readable = prc == 4;
@@ -256,7 +285,8 @@ int kestrel_usb3_switch_reopen(libusb_context *ctx,
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
   logger->error("Kestrel USB3 switch: {:04x}:{:04x} did not come back within "
-                "{} ms",
+                "{} ms; it may stay off the bus until it is physically "
+                "unplugged and plugged back in",
                 self.vid, self.pid, reopen_timeout_ms);
   return last_rc;
 }

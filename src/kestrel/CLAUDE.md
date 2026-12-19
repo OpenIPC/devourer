@@ -55,10 +55,16 @@ vendor switch (`R_AX_PAD_CTRL2`). At USB 2 each register access cost about
 1.2 s, and a 149↔161 80 MHz hop took 19 ms instead of 1.7 ms.
 `kestrel_usb3_switch_reopen` (`KestrelUsb3Switch.h`; opt-in, rx/txdemo
 `DEVOURER_KESTREL_USB3=1`) switches the chip and finds it again at its new
-port. It proves the comeback is the same chip from the PAD_CTRL2 delay byte
-it wrote. The re-enumeration costs about 3 s. Weigh it against USB 3 noise
-in 2.4 GHz: the vendor driver switches back down for 2.4 GHz scan and BT,
-and devourer has not measured that band at USB 3. Details:
+port, matching it by the PAD_CTRL2 delay byte it wrote; two adapters of one
+model switched at once cannot be told apart. The re-enumeration costs about
+3 s. **A failed switch can lose the adapter until a physical replug**: on one
+Linux host with an unusable SuperSpeed hub above it, a TX50UH never came back,
+not even across `uhubctl` port power cycles. On Linux the helper now refuses a
+port without a SuperSpeed `peer` in sysfs (not yet run on hardware); other
+platforms have no check. A fallback to USB 2 has not been observed, and the
+SuperSpeed comeback is unverified on Linux. Weigh it also against USB 3 noise
+in 2.4 GHz: the vendor driver switches back down for 2.4 GHz scan and BT, and
+devourer has not measured that band at USB 3. Details:
 `docs/8852c-quirks.md`.
 
 Bring-up drains the USB bulk-IN from `intf_init` on and checks for a halted

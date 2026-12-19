@@ -320,7 +320,7 @@ those are the ones listed below.
   dead ZeroCD DISK id (`src/kestrel/CLAUDE.md`).
 - `DEVOURER_KESTREL_USB3=1` — rxdemo/txdemo: switch an 8852C found at USB 2
   onto USB 3 before bring-up (default off; only `1` turns it on). Cost and
-  trade-off: `src/kestrel/CLAUDE.md`.
+  risk of losing the adapter: `src/kestrel/CLAUDE.md`.
 - `DEVOURER_TX_GAP_US=N` — txdemo inter-frame gap (default 2000, ~500 fps;
   `0` = max duty for heating experiments).
 - `DEVOURER_TX_FRAMES=N` — txdemo finite frame bound (default `0` =

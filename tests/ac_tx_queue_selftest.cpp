@@ -263,6 +263,20 @@ static void test_response_rates() {
   CHECK(devourer::apply_response_rates(dev, tx), "set: reported failure");
   CHECK(regs->read32(devourer::kRegRrsr) == 0x00600111u, "set -> 0x%08x",
         regs->read32(devourer::kRegRrsr));
+  /* A set with no OFDM rate (empty, or CCK only) is refused: not written. */
+  CHECK(!devourer::response_rates_refused(-1), "unset is not a refusal");
+  CHECK(devourer::response_rates_refused(0), "the empty set");
+  CHECK(devourer::response_rates_refused(0x00f), "CCK only");
+  CHECK(!devourer::response_rates_refused(0x010), "6 Mbit/s alone");
+  CHECK(!devourer::response_rates_refused(0x151), "0x151");
+  for (int refused : {0, 0x00f}) {
+    const int before = regs->write_calls;
+    tx.response_rates = refused;
+    CHECK(devourer::apply_response_rates(dev, tx) &&
+              regs->write_calls == before &&
+              regs->read32(devourer::kRegRrsr) == 0x00600111u,
+          "0x%03x: written, or reported as a failure", refused);
+  }
 }
 
 static void test_is_data() {

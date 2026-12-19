@@ -193,6 +193,7 @@ void Rtl8733bDevice::Init(Action_ParsedRadioPacket packetProcessor,
       _rx_configured_bw = channel.ChannelWidth == CHANNEL_WIDTH_40 ? 1 : 0;
       if (!_mac.configure_monitor_rx(_cfg.rx))
         throw std::runtime_error("RTL8733B monitor RX configuration failed");
+      apply_response_rates_locked();
     }
     /* Measurement-only live disarm. Constructed only after bring-up has
      * completed under _reg_mu, so even a zero delay cannot clear a cold port
@@ -230,6 +231,19 @@ void Rtl8733bDevice::Init(Action_ParsedRadioPacket packetProcessor,
   }
 }
 
+/* DEVOURER_TX_RESPONSE_RATES, from both bring-ups (Init and InitWrite),
+ * after MAC init (which rewrites REG_RRSR): the set decides the rate this
+ * adapter ACKs at, and the ACKing end of a link is usually the receive-only
+ * session. Caller holds _reg_mu. */
+void Rtl8733bDevice::apply_response_rates_locked() {
+  if (devourer::response_rates_refused(_cfg.tx.response_rates))
+    _logger->warn("RTL8733B: tx.response_rates=0x{:03x} has no OFDM rate - "
+                  "not applied, the chip's own set stays",
+                  _cfg.tx.response_rates);
+  if (!devourer::apply_response_rates(_device, _cfg.tx))
+    throw std::runtime_error("RTL8733B response rates could not be set");
+}
+
 void Rtl8733bDevice::InitWrite(SelectedChannel channel) {
   try {
     std::lock_guard<std::recursive_mutex> lock(_reg_mu);
@@ -252,9 +266,9 @@ void Rtl8733bDevice::InitWrite(SelectedChannel channel) {
     _tx_submits = 0;
     /* DEVOURER_TX_BE_FAST_RETRY / _AC_LIFETIME_US, after init_edca and
      * before the A-MPDU mode captures the EDCA word it later restores. */
-    if (!devourer::apply_ac_tx_queue(_device, _cfg.tx) ||
-        !devourer::apply_response_rates(_device, _cfg.tx))
+    if (!devourer::apply_ac_tx_queue(_device, _cfg.tx))
       throw std::runtime_error("RTL8733B AC-queue options could not be set");
+    apply_response_rates_locked();
     /* DEVOURER_TX_AMPDU_MODE: MAC init rewrote the pacing registers, so a
      * recorded mode is re-applied on every TX bring-up. */
     if (_cfg.tx.ampdu && !_ampdu.enabled)

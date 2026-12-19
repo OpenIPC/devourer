@@ -872,6 +872,10 @@ void RtlJaguar3Device::apply_ac_tx_queue_knobs() {
     _logger->warn("Jaguar3: tx.ac_lifetime_us, be_aifs_us, be_cw and "
                   "be_fast_edca_th do not reach DATA with fewer than three "
                   "bulk-OUT endpoints (DATA stays on MGMT)");
+  if (devourer::response_rates_refused(_cfg.tx.response_rates))
+    _logger->warn("Jaguar3: tx.response_rates=0x{:03x} has no OFDM rate - "
+                  "not applied, the chip's own set stays",
+                  _cfg.tx.response_rates);
   if (!devourer::apply_ac_tx_queue(_device, _cfg.tx) ||
       !devourer::apply_response_rates(_device, _cfg.tx))
     throw std::runtime_error("Jaguar3: AC-queue options could not be set");

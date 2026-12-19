@@ -355,7 +355,9 @@ struct DeviceConfig {
      * slots, rounded up (16 us + 0..15 slots of 9, so 151 us at most; its
      * power-on value is 2 slots, 34 us), and there the word is written at
      * every bring-up, the power-on one when neither is set, because that
-     * register keeps its value until the adapter loses power. It has no
+     * register keeps its value until the adapter loses power (with
+     * neither set, a failed write or read-back is a warning, not a failed
+     * bring-up). It has no
      * be_fast_edca_th: it does not wait at a shallow queue (frames nobody
      * ACKs follow each other 19 + 9 x AIFSN us apart, plus the backoff).
      *  - be_aifs_us: BE's AIFS in microseconds, 0..255 (REG_EDCA_BE_PARAM
@@ -403,11 +405,13 @@ struct DeviceConfig {
      * BOTH ends have the rate; on one end alone nothing is gained and, on
      * the Realtek parts, nothing was lost either.
      * Realtek: REG_RRSR 0x0440 [11:0], the RTL8733B and Jaguar3
-     * (AdapterCaps::tx_response_rates_ok), written where be_fast_retry is
-     * (on the RTL8733B that is the TX bring-up, so not on a receive-only
-     * session); MAC init leaves 0x011, so every ACK goes at 6 Mbit/s
-     * whatever it answers. MT7612U:
+     * (AdapterCaps::tx_response_rates_ok), written at every bring-up, a
+     * receive-only one included (that is the ACKing end); MAC init leaves
+     * 0x011, so every ACK goes at 6 Mbit/s whatever it answers. MT7612U:
      * MT_LEGACY_BASIC_RATE 0x1408, whose initvals word 0x17f has 12 and 24.
+     * A set with no OFDM rate (bits 4..11 clear: 0, or CCK rates only) is
+     * not written; the backend logs that and the chip's own set stays
+     * (response_rates_refused below).
      * Measured, an RTL8733BU sending to an RTL8812CU, ACK length and the
      * time from the end of one frame to the start of the next: 0x011 on
      * both 45 us and 96 us at MCS1 and MCS5; 0x151 on both 33 and 84 at
@@ -416,12 +420,16 @@ struct DeviceConfig {
      * 95 at MCS5 (the sender waits out the 6 Mbit/s length). An MT7612U
      * ACKing the same sender: 0x17f 33 us at MCS1 and 29 at MCS3, the
      * sender's next frame 42 and 46 us after the ACK instead of 36; 0x011
-     * 45 us and 36 on every rate; 0x111 on both 29 us and 36 at MCS5. So
-     * two ends that do not share the set still work, but the sender's
-     * timing after an ACK then moves with the rate, which matters to a peer
-     * that times its own frames against it (be_aifs_us). A faster ACK
-     * needs more signal than a slower one (24 Mbit/s about 9 dB more than
-     * 6), on the path back to the sender; that was not measured. */
+     * 45 us and 36 on every rate; 0x111 on both 29 us and 36 at MCS5. An
+     * RTL8733BU as the receive-only ACKing end, the rate of its ACKs as an
+     * RTL8812EU heard them (about 175 frames a rate, near field): unset 6
+     * Mbit/s after MCS1 and after MCS5; 0x151 12 Mbit/s after MCS1 and 24
+     * after MCS5. So two ends that do not share the set still work, but
+     * the sender's timing after an ACK then moves with the rate, which
+     * matters to a peer that times its own frames against it
+     * (be_aifs_us). A faster ACK needs more signal than a slower one (24
+     * Mbit/s about 9 dB more than 6), on the path back to the sender; that
+     * was not measured. */
     int response_rates = -1;
     /* env: DEVOURER_TX_AC_LIFETIME_US — the MAC drops a frame from an AC
      * queue (VO/VI/BE/BK) once it has been queued this long, mid retry chain
@@ -835,5 +843,13 @@ struct DeviceConfig {
     bool tune_twice = false;
   } mt76x0u;
 };
+
+/* A DeviceConfig::Tx::response_rates the backends do not write: set, but
+ * with no OFDM rate (6..54 Mbit/s, bits 4..11) in it. That is the empty set
+ * and a CCK-only one; CCK does not exist on 5 GHz, and no such set was
+ * measured on either band. */
+constexpr bool response_rates_refused(int rates) {
+  return rates >= 0 && (rates & 0xff0) == 0;
+}
 
 } // namespace devourer

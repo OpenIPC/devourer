@@ -11,11 +11,12 @@ namespace devourer {
 
 /* The access-category (AC) queue registers behind DeviceConfig::Tx::
  * ac_lifetime_us, be_fast_retry and be_aifs_us / be_cw / be_fast_edca_th
- * (with data_on_be, which moves DATA onto an AC queue). The addresses are the halmac 88xx ones, the same on Jaguar1
- * (vendor hal_com_reg.h REG_LIFETIME_CTRL 0x0426, REG_PKT_VO_VI/BE_BK_
- * LIFE_TIME 0x04C0/0x04C2), Jaguar2 and Jaguar3. Applied on the parts
- * measured: the RTL8812A (lifetime only), the RTL8822B, RTL8822C,
- * RTL8822E and RTL8733B (same addresses).
+ * (with data_on_be, which moves DATA onto an AC queue). The addresses are
+ * the halmac 88xx ones, the same on Jaguar1 (vendor hal_com_reg.h
+ * REG_LIFETIME_CTRL 0x0426, REG_PKT_VO_VI/BE_BK_LIFE_TIME 0x04C0/0x04C2),
+ * Jaguar2 and Jaguar3. Applied on the parts measured: the RTL8812A
+ * (lifetime only), the RTL8822B, RTL8822C, RTL8822E and RTL8733B (same
+ * addresses).
  * Pure arithmetic plus the apply, pinned headless against a fake transport
  * by tests/ac_tx_queue_selftest.cpp. */
 
@@ -27,8 +28,9 @@ constexpr bool dot11_is_data(uint8_t fc0) { return ((fc0 >> 2) & 0x3) == 0x2; }
 
 inline constexpr uint16_t kRegEdcaBeParam = 0x0508;
 /* REG_FAST_EDCA_BEBK_SETTING [6:0]: BE's Fast EDCA packet threshold. The
- * same address on Jaguar2, Jaguar3 and the RTL8733B (halmac 88xx); never
- * written on Jaguar1. */
+ * same address on Jaguar2, Jaguar3 and the RTL8733B (halmac 88xx). On
+ * Jaguar1 the RTL8814A init writes it (0x08070807, a BE threshold of 7);
+ * the RTL8812A and RTL8821A never do. */
 inline constexpr uint16_t kRegFastEdcaBeTh = 0x144c;
 /* REG_LIFETIME_EN: bits 0..3 enable the packet lifetime of the VO, VI, BE
  * and BK queues. The other bits belong to other features (bit 4
@@ -92,10 +94,11 @@ constexpr uint32_t rrsr_with_rates(uint32_t rrsr, int rates) {
 }
 
 /* Programs response_rates. Called once per bring-up, after MAC init (which
- * rewrites the register). Unset: no register access. Returns false if the
- * write failed. */
+ * rewrites the register). Unset, or a set the library refuses
+ * (response_rates_refused; the backend logs that): no register access.
+ * Returns false if the write failed. */
 inline bool apply_response_rates(RtlAdapter &dev, const DeviceConfig::Tx &tx) {
-  return tx.response_rates < 0 ||
+  return tx.response_rates < 0 || response_rates_refused(tx.response_rates) ||
          dev.rtw_write32(kRegRrsr, rrsr_with_rates(dev.rtw_read32(kRegRrsr),
                                                    tx.response_rates));
 }

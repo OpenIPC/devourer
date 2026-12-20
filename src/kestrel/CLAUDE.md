@@ -91,10 +91,11 @@ comment in `RtlKestrelDevice.cpp` and the gate doc in `MacRegAx.h`;
 harness: `tests/kestrel_cca_default_check.sh`. `ReadTsf` reads the per-port MAC TSF;
 `StartBeacon` drives the AX HW beacon engine.
 
-**A-MPDUs on the 8852C ACK responder.** Which BlockAck it sends is decided by
+**A-MPDUs on the USB 8852C ACK responder.** Which BlockAck it sends is decided by
 the responder macid's CCTL (`ALL_ACK_SUPPORT`), which nothing else programs
 and which came up set on some bring-ups and clear on others; `SetAckResponder`
-clears it. For the ADDBA policy see `BlockAckRx` in `src/AdapterCaps.h`.
+clears it on USB only. For the ADDBA policy see `BlockAckRx` in
+`src/AdapterCaps.h`.
 The session availability check is
 `blockack_session_supported()` in `RtlKestrelDevice.h`. Evidence, with the bit
 set and clear: `docs/kestrel-ack-responder.md`.

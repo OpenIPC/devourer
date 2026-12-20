@@ -19,7 +19,8 @@ struct Window final : devourer::ITransport {
   uint32_t addr = 0;
   int writes = 0;
   bool fail_clear = false, drop_w6 = false;
-  bool is_usb() const override { return true; }
+  bool usb = true;
+  bool is_usb() const override { return usb; }
   uint8_t read8(uint16_t) override { return 0; }
   uint16_t read16(uint16_t) override { return 0; }
   uint32_t read32(uint16_t) override { return 0; }
@@ -60,6 +61,16 @@ int main() {
   RtlKestrelDevice dev(RtlAdapter(bus, log), log, kestrel::ChipVariant::C8852C);
   KestrelResponderTest::ready(dev);
   const devourer::MacAddr own{{2, 0, 0, 0, 0, 2}}, peer{{2, 0, 0, 0, 0, 3}};
+  {
+    auto pcie = std::make_shared<Window>();
+    pcie->usb = false;
+    RtlKestrelDevice ce(RtlAdapter(pcie, log), log, kestrel::ChipVariant::C8852C);
+    KestrelResponderTest::ready(ce);
+    CHECK(ce.SetAckResponder(own));
+    CHECK(!pcie->words.count(w5) && !pcie->words.count(w5 + 4));
+    CHECK(!ce.SetBlockAckSession(peer, 0, 0));
+    ce.ClearAckResponder();
+  }
   bus->words[w5] = 0x1234;
   bus->drop_w6 = true;
   CHECK(!dev.SetAckResponder(own));

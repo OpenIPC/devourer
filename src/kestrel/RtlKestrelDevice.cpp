@@ -824,7 +824,7 @@ bool RtlKestrelDevice::SetAckResponder(const devourer::MacAddr &mac) {
 
 bool RtlKestrelDevice::program_responder_cctl_locked() {
   namespace r = kestrel::reg;
-  if (_variant != kestrel::ChipVariant::C8852C)
+  if (_variant != kestrel::ChipVariant::C8852C || !_device.is_usb())
     return true;
   const uint32_t cctl =
       r::CMAC_TBL_MEM_BASE + uint32_t{ack_slot()} * r::CCTL_INFO_SIZE;

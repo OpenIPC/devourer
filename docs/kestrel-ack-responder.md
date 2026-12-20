@@ -200,7 +200,9 @@ bit of its macid's CCTL, `ALL_ACK_SUPPORT` (word 5 bit 12). Nothing programs
 that table on this die, so the bit came up set on some bring-ups and clear on
 others. Clear, the responder sends ordinary compressed BlockAcks. Set, it sends
 an HE Multi-STA BlockAck that the peers tried here did not take, and they
-resent everything. `SetAckResponder` clears the bit. With it clear, neither
+resent everything. On the 8852C over USB, `SetAckResponder` clears the bit.
+The 8852CE over PCIe and the 8852B skip these unmeasured CCTL accesses.
+With the bit clear, neither
 peer showed a measurable gain from `SetBlockAckSession`. The USB backend
 follows the vendor's per-peer, per-TID setup as a conservative policy.
 The contracts are in
@@ -227,10 +229,27 @@ On a second TX50UH, on a Windows 11 host, three bring-ups in a row
 the bit set in all three, and read back clear after `SetAckResponder`. Those
 three checked the registers only; nothing was sent to the responder.
 
-The table measures the implementation reviewed at `495e37a`, where only
-the session arm cleared the bit. The Jaguar2 comparison with the clear in
-`SetAckResponder` remains pending. `tests/kestrel_blockack_onair.sh`
-requires three adapters and has not been run on the current code.
+**Responder-only check with bit 12 set.** In the [follow-up review](https://github.com/OpenIPC/devourer/pull/620#pullrequestreview-6428855803),
+josephnef used the same Linux bench and sender settings. The tenth start
+at `ec2f610` had the bit set. With only `SetAckResponder`, word 5 went from
+`0xed49582f` to `0xed49482f` and word 6 from `0xdfff7fbf` to `0xdfff7f3f`.
+The witness saw 1.001 copies per frame and 9593 compressed BlockAcks,
+against 6.93 and 6 in the bit-set responder-only row above (`495e37a`).
+
+**Three-adapter script at `ec2f610`.** Same bench, `TX_PID=0x012d`,
+witness `0bda:a81a` (RTL8812EU), other defaults. One short-range run
+per start, about 14 s each, one TX50UH.
+
+| Phase | Copies per frame over three starts | Compressed BlockAcks per run |
+|---|---|---|
+| Off | 10.62 / 10.88 / 10.94 | 0 |
+| Responder only | 1.002 / 1.001 / 1.002 | 9436–9731 |
+| Responder plus session | 1.002 / 1.001 / 1.001 | 9687–9765 |
+
+All six armed starts had bit 12 clear before the arm. The separate
+responder-only check above exercises the clear. The script returned failure
+because this witness reported a maximum TSF burst of one in all nine runs,
+despite an aggregate flag fraction of 0.67 off and 1.0 armed.
 
 **Trying it from this repository.** `rxdemo` arms the responder and then the
 session; there is no ADDBA exchange, so the peer must aggregate without one:
@@ -246,7 +265,15 @@ starting sequence number. `ba.session` on stdout reports whether it armed, and
 the `ACK responder CCTL` line on stderr what the bring-up started with. To
 measure the answers, `sudo bash tests/kestrel_blockack_onair.sh` (three
 adapters, one a Jaguar2 sender) compares no responder, responder only and
-responder plus session over several bring-ups.
+responder plus session over several bring-ups. For the first responder-only
+run it tries up to `MAX_BRINGUPS` starts (default 20) to find bit 12 set
+before sending. If no responder-only run exercises the clear, otherwise
+passing results are inconclusive (exit 77). A failed check exits 1.
+
+Every run needs at least 50% of frames marked aggregated. If any run
+shows a shared RX TSF, every run must also show a burst of at least four
+MPDUs. The copy counts and addressed compressed BlockAcks with nonzero
+bitmaps are checked independently in both cases.
 
 **How it was found.** Same TX50UH and iPhone, 20 MHz on ch149, a 15 MB
 file, 2026-10-16. With the ADDBA declined, the iPhone sends one MPDU per PPDU

@@ -4,7 +4,7 @@
 # a Jaguar2 TX forms normal-ack-policy A-MPDUs and a third adapter witnesses
 # aggregate structure, copies per payload counter, and the BlockAck frames.
 #
-# Phases, REPS bring-ups each:
+# Phases, REPS measured runs each:
 #   off        active receiver, never armed: copies approach 1 + RETRY_LIMIT,
 #              no BlockAck.
 #   responder  SetAckResponder only (DEVOURER_ACK_RESPONDER).
@@ -12,8 +12,9 @@
 # Both armed phases must collapse the copies and produce addressed compressed
 # BlockAcks with nonzero bitmaps. What CCTL word 5 held before the arm differs
 # between bring-ups (docs/kestrel-ack-responder.md), so each armed row carries
-# it, and the verdict says whether any bring-up had ALL_ACK_SUPPORT set: a run
-# that saw it only clear has not exercised the fix. Raise REPS for that.
+# it. Before the first responder-only TX, try up to MAX_BRINGUPS starts
+# for bit 12 set. Exit 77 if the checks pass but no responder-only run
+# exercised the fix.
 #
 # There is no ADDBA exchange: the sender aggregates without one.
 #
@@ -33,6 +34,11 @@ RESP_VID=${RESP_VID:-0x35bc}; RESP_PID=${RESP_PID:-0x0101}
 WIT_VID=${WIT_VID:-0x0bda}; WIT_PID=${WIT_PID:-0x8812}
 CH=${CH:-36}; RATE=${RATE:-MCS3}; SECS=${SECS:-14}
 REPS=${REPS:-3}; TID=${TID:-0}
+MAX_BRINGUPS=${MAX_BRINGUPS:-20}
+if ! [[ "$MAX_BRINGUPS" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  echo "ABORT: MAX_BRINGUPS must be 1..9999" >&2
+  exit 2
+fi
 RETRY_LIMIT=${RETRY_LIMIT:-12}; RESP_MAC=${RESP_MAC:-02:12:34:56:78:9a}
 if [ -z "${TX_SA:-}" ]; then
   run_id=$$
@@ -111,6 +117,23 @@ stop_receivers() {
   return 1
 }
 
+finish_receivers() {
+  local phase="$1"
+  if ! stop_receivers; then
+    echo "ABORT: phase=$phase receivers did not stop gracefully" >&2
+    cleanup
+    exit 1
+  fi
+  if grep -qE 'the MAC may keep answering for|not fully cleared' \
+       "$OUT/resp_$phase.err" 2>/dev/null; then
+    echo "ABORT: phase=$phase responder disarm was not verified" >&2
+    tail -8 "$OUT/resp_$phase.err" >&2
+    cleanup
+    exit 1
+  fi
+  cleanup
+}
+
 run_phase() {
   local mode="$1" phase="$1_$2" responder=1
   [ "$mode" = off ] && responder=0
@@ -123,32 +146,49 @@ run_phase() {
   if [ "$mode" = session ]; then
     resp_env+=("DEVOURER_BLOCKACK_SESSION=$TX_SA,$TID,0")
   fi
-  # All phases keep the same kind of receiver process fully initialized and receiving;
-  # only the arming knobs differ. A powered-down off arm would confound
-  # the gate with the entire active MAC/RX state.
-  env DEVOURER_VID="$RESP_VID" DEVOURER_PID="$RESP_PID" \
-    DEVOURER_CHANNEL="$CH" "${resp_env[@]}" DEVOURER_LOG_LEVEL=info \
-    "$BUILD/rxdemo" >"$OUT/resp_$phase.jsonl" 2>"$OUT/resp_$phase.err" &
-  resp_pid=$!
-  receivers+=("$resp_pid")
-  if [ "$responder" -eq 1 ]; then
-    waited=0
-    until grep -q "hardware ACK responder armed for $RESP_MAC" \
-                 "$OUT/resp_$phase.err"; do
-      sleep 1; waited=$((waited + 1))
-      if [ "$waited" -ge 25 ]; then
-        echo "ABORT: responder never armed in phase=$phase" >&2
-        tail -8 "$OUT/resp_$phase.err" >&2
-        exit 1
-      fi
-    done
-  fi
-  wait_rx "$OUT/resp_$phase.err"
-  if ! kill -0 "$resp_pid" 2>/dev/null; then
-    echo "ABORT: responder process exited during phase=$phase init" >&2
-    tail -8 "$OUT/resp_$phase.err" >&2
-    exit 1
-  fi
+  local w5 attempt=1
+  while true; do
+    # All phases keep the same kind of receiver process fully initialized and receiving;
+    # only the arming knobs differ. A powered-down off arm would confound
+    # the gate with the entire active MAC/RX state.
+    env DEVOURER_VID="$RESP_VID" DEVOURER_PID="$RESP_PID" \
+      DEVOURER_CHANNEL="$CH" "${resp_env[@]}" DEVOURER_LOG_LEVEL=info \
+      "$BUILD/rxdemo" >"$OUT/resp_$phase.jsonl" 2>"$OUT/resp_$phase.err" &
+    resp_pid=$!
+    receivers+=("$resp_pid")
+    if [ "$responder" -eq 1 ]; then
+      waited=0
+      until grep -q "hardware ACK responder armed for $RESP_MAC" \
+                   "$OUT/resp_$phase.err"; do
+        sleep 1; waited=$((waited + 1))
+        if [ "$waited" -ge 25 ]; then
+          echo "ABORT: responder never armed in phase=$phase" >&2
+          tail -8 "$OUT/resp_$phase.err" >&2
+          exit 1
+        fi
+      done
+    fi
+    wait_rx "$OUT/resp_$phase.err"
+    if ! kill -0 "$resp_pid" 2>/dev/null; then
+      echo "ABORT: responder process exited during phase=$phase init" >&2
+      tail -8 "$OUT/resp_$phase.err" >&2
+      exit 1
+    fi
+    # CCTL word 5 as this bring-up left it, before the arm (empty when off).
+    w5=$(sed -n 's/.*ACK responder CCTL .* w5 \(0x[0-9a-f]\{8\}\) -> .*/\1/p' \
+         "$OUT/resp_$phase.err" | head -1)
+    if [ "$responder" -eq 1 ] && [ -z "$w5" ]; then
+      echo "ABORT: no CCTL line in phase=$phase: not an RTL8852C responder?" >&2
+      exit 1
+    fi
+    if [[ "$phase" != responder_1 ]] || (( (w5 & 0x1000) || attempt >= MAX_BRINGUPS )); then
+      break
+    fi
+    echo "Responder $attempt/$MAX_BRINGUPS: w5=$w5, bit clear, retrying" >&2
+    finish_receivers "$phase"
+    attempt=$((attempt + 1))
+    sleep 2
+  done
 
   if [ "$mode" = session ]; then
     waited=0
@@ -204,19 +244,7 @@ run_phase() {
     exit 1
   fi
   sleep 2
-  if ! stop_receivers; then
-    echo "ABORT: phase=$phase receivers did not stop gracefully" >&2
-    cleanup
-    exit 1
-  fi
-  if grep -qE 'the MAC may keep answering for|not fully cleared' \
-       "$OUT/resp_$phase.err" 2>/dev/null; then
-    echo "ABORT: phase=$phase responder disarm was not verified" >&2
-    tail -8 "$OUT/resp_$phase.err" >&2
-    cleanup
-    exit 1
-  fi
-  cleanup
+  finish_receivers "$phase"
 
   sent=$(grep '"ev":"tx.stats"' "$OUT/tx_$phase.jsonl" | tail -1 |
          sed -n 's/.*"submitted":\([0-9]*\).*/\1/p')
@@ -227,14 +255,6 @@ run_phase() {
     exit 1
   fi
 
-  # CCTL word 5 as this bring-up left it, before the arm (empty when off).
-  local w5
-  w5=$(sed -n 's/.*ACK responder CCTL .* w5 \(0x[0-9a-f]*\) -> .*/\1/p' \
-       "$OUT/resp_$phase.err" | head -1)
-  if [ "$responder" -eq 1 ] && [ -z "$w5" ]; then
-    echo "ABORT: no CCTL line in phase=$phase: not an RTL8852C responder?" >&2
-    exit 1
-  fi
 
   if ! PYTHONPATH="$ROOT/tests" python3 -B - "$mode" "$sent" "$OUT/wit_$phase.jsonl" \
        "$TX_SA" "$RESP_MAC" "$w5" \
@@ -324,16 +344,22 @@ def copies(phase):
 def answered(r):
     return (r["copies_per_observed_frame"] <= 1.25 and
             r["compressed_nonzero_bitmaps"] >= 100)
-structure = all(r["paggr_ratio"] >= 0.50 and r["max_burst"] >= 4
-                for r in rows)
+# Some witnesses (8812EU) timestamp each MPDU separately. Only drop the
+# shared-TSF check if the witness never shares a timestamp in any phase.
+shared_tsf = any(r["max_burst"] > 1 for r in rows)
+structure = all(r["paggr_ratio"] >= 0.50 and
+                (not shared_tsf or r["max_burst"] >= 4) for r in rows)
 control = all(0.60 * (limit + 1) <= r["copies_per_observed_frame"]
               <= 1.15 * (limit + 1) and r["blockacks"] == 0
               for r in of("off"))
 armed = of("responder") + of("session")
 resp_ok = all(answered(r) for r in of("responder"))
 sess_ok = all(answered(r) for r in of("session"))
-ok = structure and control and resp_ok and sess_ok
+exercised = any(r["all_ack_before"] for r in of("responder"))
+passed = structure and control and resp_ok and sess_ok
+ok = passed and exercised
 print(json.dumps({"ev": "kestrel.blockack.verdict", "ok": ok, "rate": rate,
+                  "shared_tsf": shared_tsf, "fix_exercised": exercised,
                   "aggregation_proven": structure, "off_control": control,
                   "responder_ok": resp_ok, "session_ok": sess_ok,
                   "off_copies": copies("off"),
@@ -342,9 +368,10 @@ print(json.dumps({"ev": "kestrel.blockack.verdict", "ok": ok, "rate": rate,
                   "armed_bringups": len(armed),
                   "bringups_with_all_ack_set":
                       sum(bool(r["all_ack_before"]) for r in armed)}))
-if not any(r["all_ack_before"] for r in armed):
-    print("NOTE: ALL_ACK_SUPPORT was clear at every bring-up of this run, so "
-          "it does not show the clear working; repeat or raise REPS",
-          file=sys.stderr)
-raise SystemExit(0 if ok else 1)
+if not passed:
+    raise SystemExit(1)
+if not exercised:
+    print("INCONCLUSIVE: no responder-only run started with ALL_ACK_SUPPORT "
+          "set. Raise MAX_BRINGUPS.", file=sys.stderr)
+    raise SystemExit(77)
 PY

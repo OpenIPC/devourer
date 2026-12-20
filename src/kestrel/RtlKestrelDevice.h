@@ -107,7 +107,7 @@ public:
    * entry has read back empty for 50 ms; an address still held after a failed
    * clear (or a failed retarget, which checks the old address too) stays
    * recorded, so a later ClearAckResponder retries it. Arm and clear are
-   * serialized. On the 8852C the arm also sets the two CCTL fields of the
+   * serialized. On the 8852C over USB the arm sets the two CCTL fields of the
    * macid that decide how it answers an A-MPDU (program_responder_cctl_locked),
    * left in place by the clear: nothing else uses that macid.
    * On the 8852C the response also depends on the bring-up
@@ -384,9 +384,8 @@ private:
    * docs/kestrel-ack-responder.md, "BlockAck for a peer's A-MPDUs").
    * ALL_ACK_SUPPORT is cleared: set, the RMAC answers an A-MPDU with an HE
    * Multi-STA BlockAck an HT or VHT peer does not take. ADDR_CAM_INDEX is
-   * pointed at our entry. True once both words read back. Measured over USB;
-   * the 8852CE runs the same writes, unmeasured. A no-op that returns true on
-   * the 8852B, where it is not measured either. Caller holds _ack_mutex. */
+   * pointed at our entry. True once both words read back. Skip this step
+   * on the unmeasured 8852CE (PCIe) and 8852B. Caller holds _ack_mutex. */
   bool program_responder_cctl_locked();
   /* The armed BlockAck session (SetBlockAckSession), at most one. */
   struct BlockAckSession {

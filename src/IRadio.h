@@ -251,19 +251,20 @@ public:
   }
   virtual void ClearAckResponder() {}
 
-  /* Hardware BlockAck for one receive Block Ack session, on a backend whose
-   * ACK responder does not answer A-MPDUs by itself
-   * (AdapterCaps::blockack_session_ok). On the Jaguar generations and the
-   * RTL8733B the responder's gate already enables the BlockAck engine
-   * (src/AckResponder.h), so they leave this unported. On the 8852C (Kestrel)
-   * the RMAC answers an A-MPDU from a per-(peer, TID) scoreboard (the BA
-   * CAM); measured with the session accepted but the arm incomplete, it sent
-   * a BlockAck the peer ignored and the peer re-aired every MPDU it
-   * aggregated. The 8852B is not measured.
+  /* Hardware BlockAck for one receive Block Ack session, on a backend that
+   * needs one set up per (peer, TID). Read AdapterCaps::blockack_rx before
+   * accepting a peer's ADDBA Request; false here does not mean "decline" on
+   * every chip:
+   *  - Native (the Jaguar generations, the RTL8733B): the ACK responder
+   *    answers A-MPDUs by itself (src/AckResponder.h). Accept, and do not
+   *    call this; it is not ported there and returns false.
+   *  - NeedsSession (the 8852C over USB): call this, and decline the request
+   *    when it returns false.
+   *  - Unsupported: decline.
    *
    * Call once the peer's ADDBA Request for `tid` (starting sequence number
-   * `ssn`, window <= 64) is accepted, before the ADDBA Response goes out, and
-   * decline the request when this returns false. Needs SetAckResponder armed
+   * `ssn`, window <= 64) is to be accepted, before the ADDBA Response goes
+   * out. Needs SetAckResponder armed
    * with the address the peer sends to. A repeated call for the same (peer,
    * tid) moves the scoreboard to the new `ssn`. A backend that holds fewer
    * sessions than asked refuses the extra one rather than evicting a live

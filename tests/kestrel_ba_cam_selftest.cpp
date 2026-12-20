@@ -1,7 +1,7 @@
 // Headless guard for kestrel::ba_cam_words, the BA CAM entry encoder behind
 // both the 8852C's BA_CAM H2C and the host's fallback write, and for the
-// read-back masks SetBlockAckSession judges an arm by. The layouts are
-// rtw89_fw_h2c_ba_cam's; the read-back case is what an 8852C firmware
+// read-back masks SetBlockAckSession judges an arm by. The layouts are the
+// vendor's FWCMD_H2C_BA_CAM_* (fwcmd_intf.h); the read-back case is what an 8852C firmware
 // committed for the arm (2026-10-16, 8832CU, macid 63, entry 2), which
 // differs from the host words in INIT_REQ, bit 2, the SSN and word 1's
 // index, and must still count as holding.

@@ -16,11 +16,12 @@ struct BaCamWords {
   uint32_t w1 = 0;
 };
 
-/* rtw89_fw_h2c_ba_cam: w0 = VALID bit 0 | INIT_REQ bit 1 | ENTRY_IDX [3:2] |
+/* Vendor fwcmd_intf.h FWCMD_H2C_BA_CAM_*, as mac_bacam_info (tblupd.c) fills
+ * them: w0 = VALID bit 0 | INIT_REQ bit 1 | ENTRY_IDX [3:2] |
  * TID [7:4] | MACID [15:8] | BMAP_SIZE [19:16] (0 = 64) | SSN [31:20];
- * `v0_ext` (8852C) moves ENTRY_IDX to w1 [31:28] and sets STD_EN (w1 bit 8,
- * band 0). An invalid entry (the teardown) carries only MACID and ENTRY_IDX,
- * as rtw89 sends it. */
+ * `v0_ext` (8852C) moves ENTRY_IDX to w1 [31:28] (ENTRY_IDX_V1) and sets
+ * STD_ENTRY_EN (w1 bit 8, band 0). An invalid entry (the teardown) carries
+ * only MACID and ENTRY_IDX. */
 inline BaCamWords ba_cam_words(bool valid, uint8_t entry_idx, uint8_t tid,
                                uint8_t macid, uint16_t ssn, bool v0_ext) {
   BaCamWords w;
@@ -41,8 +42,8 @@ inline BaCamWords ba_cam_words(bool valid, uint8_t entry_idx, uint8_t tid,
 /* What a read-back of an armed entry can be compared on. Word 0: VALID,
  * TID and MACID. Not INIT_REQ (the firmware clears it once it takes the SSN),
  * not the SSN (the hardware's from then on), not bits [3:2]. Word 1 on the
- * 8852C: STD_EN only; the 8852B has nothing in word 1. Why not more: the one
- * firmware-committed entry read back (one 8832CU, 2026-10-16) had bit 2 set
+ * 8852C: STD_ENTRY_EN only; the 8852B has nothing in word 1. Why not more:
+ * the one firmware-committed entry read back (one 8832CU, 2026-10-16) had bit 2 set
  * where the host wrote 0, INIT_REQ clear, and word 1 0x00000100 with no
  * index. */
 constexpr uint32_t kBaCamW0Match = 0x0000fff1u;

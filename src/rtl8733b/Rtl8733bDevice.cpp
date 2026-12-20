@@ -1399,6 +1399,7 @@ devourer::AdapterCaps Rtl8733bDevice::GetAdapterCaps() {
    * (tests/rtl8733b_retry_limit_onair.sh; bench narrative in
    * src/rtl8733b/CLAUDE.md "Hardware ARQ"). */
   caps.ack_responder_ok = true;
+  caps.blockack_rx = devourer::BlockAckRx::Native;
   caps.rx_mac_filters_ok = true;
   caps.tx_ac_lifetime_ok = true;
   caps.tx_be_fast_retry_ok = true;

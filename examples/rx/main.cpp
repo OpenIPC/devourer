@@ -35,6 +35,7 @@
 #include "TriggerParse.h"
 #include "caps_event.h"
 #include "poll_skip.h"
+#include "blockack_session_env.h"
 #include "station_arm_env.h"
 #if defined(DEVOURER_HAVE_JAGUAR1)
 #include "jaguar1/RtlJaguarDevice.h"
@@ -1534,6 +1535,12 @@ int main(int argc, char **argv) {
                     "refusing rather than running an unarmed station");
       return 1;
     }
+    if (const char *ba = std::getenv("DEVOURER_BLOCKACK_SESSION");
+        ba != nullptr && *ba != '\0') {
+      logger->error("DEVOURER_BLOCKACK_SESSION is wired on the USB path only "
+                    "- refusing rather than running without the session");
+      return 1;
+    }
     int pch = 36;
     /* DEVOURER_BAND=6 -> 6 GHz (the RTL8852CE is tri-band like the 8852CU);
      * the band cannot be inferred from the channel number. */
@@ -1716,6 +1723,13 @@ int main(int argc, char **argv) {
   bool sta_bad = false;
   const auto sta_req = devourer::station_arm_request_from_env(logger, sta_bad);
   if (sta_bad)
+    return 1;
+  /* DEVOURER_BLOCKACK_SESSION (examples/common/blockack_session_env.h), same
+   * rule: a malformed value stops the run. */
+  bool ba_bad = false;
+  const auto ba_req =
+      devourer::blockack_session_request_from_env(logger, ba_bad);
+  if (ba_bad)
     return 1;
   /* Backend-scoped measurement hook. Scheduling belongs to each measured
    * concrete backend so the delay starts after its arm/bring-up rather than
@@ -2289,6 +2303,24 @@ int main(int argc, char **argv) {
     });
   }
 
+  /* The BlockAck session: the backend refuses until bring-up has armed the
+   * responder, so wait for the first frame (10 s cap) and let the helper
+   * retry. */
+  std::thread ba_thread;
+  if (ba_req) {
+    IRadio *dev = rtlDevice;
+    const devourer::BlockAckSessionRequest req = *ba_req;
+    ba_thread = std::thread([&sta_stop, dev, req, logger]() {
+      for (uint32_t s = 0; s < 10000 && !sta_stop.load() &&
+                           !g_rx_ended.load() && g_rx_count.load() == 0;
+           s += 50)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      if (!sta_stop.load())
+        (void)devourer::blockack_session_run(dev, req, *g_ev, logger, sta_stop,
+                                             g_rx_ended);
+    });
+  }
+
   /* Every path below may have one or more background register readers alive.
    * Stop them before DeviceSession tears down the device/USB transport, and do
    * the same on exceptions: a joinable std::thread destructor terminates the
@@ -2306,6 +2338,8 @@ int main(int argc, char **argv) {
       busycmp_emitter.join();
     if (sta_thread.joinable())
       sta_thread.join();
+    if (ba_thread.joinable())
+      ba_thread.join();
     if (busy_emitter.joinable())
       busy_emitter.join();
     if (therm_emitter.joinable())

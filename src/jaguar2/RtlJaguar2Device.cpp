@@ -1438,6 +1438,8 @@ devourer::AdapterCaps RtlJaguar2Device::GetAdapterCaps() {
    * die is measured on both counts; the 8821C shares the recipe but has no
    * bench cell yet, so its flags stay false-as-unmeasured. */
   c.ack_responder_ok = _variant == jaguar2::ChipVariant::C8822B;
+  if (c.ack_responder_ok)
+    c.blockack_rx = devourer::BlockAckRx::Native;
   c.rx_mac_filters_ok = true;
   c.tx_ac_lifetime_ok = c.tx_be_fast_retry_ok = ac_queue_ok();
   c.tx_retry_limit_ok = _variant == jaguar2::ChipVariant::C8822B;

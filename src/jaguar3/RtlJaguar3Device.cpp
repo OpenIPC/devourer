@@ -2096,6 +2096,7 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   /* Hardware ARQ (truth table at the AdapterCaps declarations): both dies
    * measured — responder matrix + retry-knob A/B + the arq_e2e ledgers. */
   c.ack_responder_ok = true;
+  c.blockack_rx = devourer::BlockAckRx::Native;
   c.tx_retry_limit_ok = true;
   /* station_mode_ok: the 8822C die only - both halves measured on one
    * RTL8812CU by tests/realtek_station_onair.sh (numbers and limits at the

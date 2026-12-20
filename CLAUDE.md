@@ -347,6 +347,10 @@ those are the ones listed below.
   RX loop is up, `DEVOURER_STA_CLEAR_AFTER_MS=N` to clear it later; `sta.arm`
   / `sta.clear` events (`examples/common/station_arm_env.h`); txdemo sends
   nothing after a refused arm. The Realtek cell is `tests/realtek_station_onair.sh`.
+- `DEVOURER_BLOCKACK_SESSION=<peer>,<tid>,<ssn>` (rxdemo, with
+  `DEVOURER_ACK_RESPONDER`) — call `IRadio::SetBlockAckSession` once the
+  responder is up; `ba.session` event
+  (`examples/common/blockack_session_env.h`).
 - `DEVOURER_RX_BUSY_MS=N` (rxdemo) — the vendor-neutral busy-airtime window
   at a fixed cadence: arm, wait N ms, read, one `rx.busy` event per window
   (`IRadio::ArmChannelBusy`/`GetChannelBusy`, so it runs on the MT7612U where

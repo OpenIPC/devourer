@@ -706,7 +706,7 @@ constexpr uint32_t ADDR_CAM_MEM_BASE = 0x18850000;
 constexpr uint32_t BA_CAM_MEM_BASE = 0x18854000;
 constexpr uint8_t BA_CAM_ENT_SIZE = 64;
 /* CMAC control table (CCTL), one entry per macid (vendor type.h
- * CMAC_TBL_BASE_ADDR / CCTL_INFO_SIZE). Bits the BlockAck arm sets, at the
+ * CMAC_TBL_BASE_ADDR / CCTL_INFO_SIZE). Fields the ACK responder sets, at the
  * SRAM positions measured on the 8852C: dword 5 bit 12 ALL_ACK_SUPPORT
  * (fwcmd_intf.h FWCMD_H2C_CCTRL_ALL_ACK_SUPPORT) and dword 6 [7:0]
  * ADDR_CAM_INDEX. */

@@ -41,10 +41,10 @@ if [ -z "${TX_SA:-}" ]; then
 fi
 
 if ! [[ "$SECS" =~ ^[0-9]+$ && "$RETRY_LIMIT" =~ ^[0-9]+$ &&
-        "$REPS" =~ ^[1-9][0-9]*$ && "$TID" =~ ^[0-9]+$ ]] ||
+        "$REPS" =~ ^[1-9][0-9]*$ && "$TID" = 0 ]] ||
    [ "$SECS" -lt 10 ] || [ "$RETRY_LIMIT" -lt 5 ] ||
    [ "$RETRY_LIMIT" -gt 63 ]; then
-  echo "ABORT: require SECS>=10, RETRY_LIMIT=5..63, REPS>=1 and a numeric TID" >&2
+  echo "ABORT: require SECS>=10, RETRY_LIMIT=5..63, REPS>=1 and TID=0 (txdemo QoS data)" >&2
   exit 2
 fi
 min_secs=$((RETRY_LIMIT + 1))
@@ -61,15 +61,22 @@ if [ "$TX_VID:$TX_PID" = "$RESP_VID:$RESP_PID" ] ||
   exit 2
 fi
 
-# pkill/pgrep use EREs. Escape every ERE metacharacter so a build directory
-# containing characters such as '+', '?', '(' or '|' remains an exact prefix.
-ESC_BUILD=$(printf '%s' "$BUILD" | sed 's#[][\\.^$*+?(){}|/]#\\&#g')
+# Run as documented so $! identifies each receiver directly.
+if (( EUID != 0 )); then
+  echo "Run with sudo bash tests/kestrel_blockack_onair.sh" >&2
+  exit 2
+fi
+receivers=()
 cleanup() {
-  sudo pkill -9 -f "^$ESC_BUILD/rxdemo" 2>/dev/null
-  sudo pkill -9 -f "^$ESC_BUILD/txdemo" 2>/dev/null
-  return 0
+  local pid
+  for pid in "${receivers[@]}"; do
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+  receivers=()
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 mkdir -p "$OUT"
 RESULTS="$OUT/results.jsonl"; : >"$RESULTS"
 
@@ -86,14 +93,21 @@ wait_rx() {
 }
 
 stop_receivers() {
-  sudo pkill -INT -f "^$ESC_BUILD/rxdemo" 2>/dev/null || true
+  local pid alive
+  kill -INT "${receivers[@]}" 2>/dev/null || true
   for _ in 1 2 3 4 5; do
-    if ! pgrep -f "^$ESC_BUILD/rxdemo" >/dev/null; then
+    alive=0
+    for pid in "${receivers[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then alive=1; fi
+    done
+    if (( !alive )); then
+      for pid in "${receivers[@]}"; do wait "$pid" || true; done
+      receivers=()
       return 0
     fi
     sleep 1
   done
-  sudo pkill -9 -f "^$ESC_BUILD/rxdemo" 2>/dev/null || true
+  cleanup
   return 1
 }
 
@@ -112,11 +126,11 @@ run_phase() {
   # All phases keep the same kind of receiver process fully initialized and receiving;
   # only the arming knobs differ. A powered-down off arm would confound
   # the gate with the entire active MAC/RX state.
-  # shellcheck disable=SC2024
-  sudo env DEVOURER_VID="$RESP_VID" DEVOURER_PID="$RESP_PID" \
+  env DEVOURER_VID="$RESP_VID" DEVOURER_PID="$RESP_PID" \
     DEVOURER_CHANNEL="$CH" "${resp_env[@]}" DEVOURER_LOG_LEVEL=info \
     "$BUILD/rxdemo" >"$OUT/resp_$phase.jsonl" 2>"$OUT/resp_$phase.err" &
   resp_pid=$!
+  receivers+=("$resp_pid")
   if [ "$responder" -eq 1 ]; then
     waited=0
     until grep -q "hardware ACK responder armed for $RESP_MAC" \
@@ -152,13 +166,13 @@ run_phase() {
     fi
   fi
 
-  # shellcheck disable=SC2024
-  sudo env DEVOURER_VID="$WIT_VID" DEVOURER_PID="$WIT_PID" \
+  env DEVOURER_VID="$WIT_VID" DEVOURER_PID="$WIT_PID" \
     DEVOURER_CHANNEL="$CH" DEVOURER_RX_PCTR=1 \
     DEVOURER_RX_AGG_SA="$TX_SA" DEVOURER_RX_CONTROL=1 \
     DEVOURER_LOG_LEVEL=info \
     "$BUILD/rxdemo" >"$OUT/wit_$phase.jsonl" 2>"$OUT/wit_$phase.err" &
   wit_pid=$!
+  receivers+=("$wit_pid")
   wait_rx "$OUT/wit_$phase.err"
   if ! kill -0 "$wit_pid" 2>/dev/null; then
     echo "ABORT: witness process exited during phase=$phase init" >&2
@@ -171,8 +185,7 @@ run_phase() {
   # limit. QSEL 0 and the gapless feed let the Jaguar2 MAC form A-MPDUs. Keep
   # one host feeder: on this bench a two-thread feed can fill the no-BA queue
   # without presenting a measurable negative arm to the independent witness.
-  # shellcheck disable=SC2024
-  sudo env DEVOURER_VID="$TX_VID" DEVOURER_PID="$TX_PID" \
+  env DEVOURER_VID="$TX_VID" DEVOURER_PID="$TX_PID" \
     DEVOURER_CHANNEL="$CH" DEVOURER_TX_QOS_DATA=1 \
     DEVOURER_TX_RA="$RESP_MAC" DEVOURER_TX_SA="$TX_SA" \
     DEVOURER_TX_RATE="$RATE" DEVOURER_TX_PAYLOAD_BYTES=200 \
@@ -223,10 +236,11 @@ run_phase() {
     exit 1
   fi
 
-  if ! python3 - "$mode" "$sent" "$OUT/wit_$phase.jsonl" \
+  if ! PYTHONPATH="$ROOT/tests" python3 -B - "$mode" "$sent" "$OUT/wit_$phase.jsonl" \
        "$TX_SA" "$RESP_MAC" "$w5" \
        >>"$RESULTS" <<'PY'
 import collections, json, sys
+from devourer_events import iter_events
 phase, sent, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 tx_sa = sys.argv[4].replace(":", "").lower()
 resp_mac = sys.argv[5].replace(":", "").lower()
@@ -234,23 +248,15 @@ w5 = sys.argv[6]
 events = []
 copies = collections.Counter()
 blockacks = []
-for line in open(path, errors="replace"):
-    if line.startswith('{"ev":"rx.blockack"'):
-        try:
-            ba = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if (not ba.get("crc") and ba.get("ra", "").lower() == tx_sa and
-                ba.get("ta", "").lower() == resp_mac):
-            blockacks.append(ba)
-        continue
-    if not line.startswith('{"ev":"rx.seq"'):
-        continue
-    try:
-        ev = json.loads(line)
-    except json.JSONDecodeError:
-        continue
+for ev in iter_events(open(path, errors="replace")):
     if ev.get("crc"):
+        continue
+    if ev["ev"] == "rx.blockack":
+        if (ev.get("ra", "").lower() == tx_sa and
+                ev.get("ta", "").lower() == resp_mac):
+            blockacks.append(ev)
+        continue
+    if ev["ev"] != "rx.seq":
         continue
     events.append(ev)
     copies[int(ev["pctr"])] += 1
@@ -271,8 +277,13 @@ aggregated = sum(bool(e.get("paggr")) for e in events)
 total = len(events)
 nonzero_bitmaps = sum(ba.get("bitmap", "0" * 16) != "0" * 16
                       for ba in blockacks)
-compressed = sum(bool(int(ba.get("ctrl", 0)) & 0x4) for ba in blockacks)
-compressed_nonzero = sum(bool(int(ba.get("ctrl", 0)) & 0x4) and
+def compressed_tid0(ba):
+    # BA type bits 1..4 must be compressed, and TID bits 12..15 zero.
+    # Multi-STA (0x0017) also has bit 2 set.
+    return int(ba.get("ctrl", 0)) & 0xf01e == 0x4
+
+compressed = sum(compressed_tid0(ba) for ba in blockacks)
+compressed_nonzero = sum(compressed_tid0(ba) and
                          ba.get("bitmap", "0" * 16) != "0" * 16
                          for ba in blockacks)
 print(json.dumps({"ev": "kestrel.blockack", "phase": phase,

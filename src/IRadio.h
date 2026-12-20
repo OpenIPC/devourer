@@ -251,21 +251,15 @@ public:
   }
   virtual void ClearAckResponder() {}
 
-  /* Hardware BlockAck for one receive Block Ack session, on a backend that
-   * needs one set up per (peer, TID). Read AdapterCaps::blockack_rx before
-   * accepting a peer's ADDBA Request; false here does not mean "decline" on
-   * every chip:
-   *  - Native (the Jaguar generations, the RTL8733B): the ACK responder
-   *    answers A-MPDUs by itself (src/AckResponder.h). Accept, and do not
-   *    call this; it is not ported there and returns false.
-   *  - NeedsSession (the 8852C over USB): call this, and decline the request
-   *    when it returns false.
-   *  - Unsupported: decline.
+  /* Hardware BlockAck for one receive session. Arm SetAckResponder with
+   * the address the peer sends to. Follow the policy on BlockAckRx in
+   * AdapterCaps.h before accepting ADDBA. Only NeedsSession calls this
+   * method. A refusal can mean a partial arm or a busy slot, neither of
+   * which was tested by deliberately skipping the call.
    *
-   * Call once the peer's ADDBA Request for `tid` (starting sequence number
-   * `ssn`, window <= 64) is to be accepted, before the ADDBA Response goes
-   * out. Needs SetAckResponder armed
-   * with the address the peer sends to. A repeated call for the same (peer,
+   * Call before sending the ADDBA Response, with the peer's TID (0..15),
+   * starting sequence number (0..4095) and negotiated window <= 64.
+   * A repeated call for the same (peer,
    * tid) moves the scoreboard to the new `ssn`. A backend that holds fewer
    * sessions than asked refuses the extra one rather than evicting a live
    * session. Returns false when unsupported, refused or not read back.

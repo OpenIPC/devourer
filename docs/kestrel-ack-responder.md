@@ -200,9 +200,10 @@ bit of its macid's CCTL, `ALL_ACK_SUPPORT` (word 5 bit 12). Nothing programs
 that table on this die, so the bit came up set on some bring-ups and clear on
 others. Clear, the responder sends ordinary compressed BlockAcks. Set, it sends
 an HE Multi-STA BlockAck that the peers tried here did not take, and they
-resent everything. `SetAckResponder` clears the bit, so every bring-up behaves
-the same. A receiver that accepts an ADDBA also calls `SetBlockAckSession`,
-which sets up the receive scoreboard for that peer and TID. The contracts are in
+resent everything. `SetAckResponder` clears the bit. With it clear, neither
+peer showed a measurable gain from `SetBlockAckSession`. The USB backend
+follows the vendor's per-peer, per-TID setup as a conservative policy.
+The contracts are in
 `src/IRadio.h` and `src/AdapterCaps.h` (`blockack_rx`); the Kestrel steps are on
 the overrides in `src/kestrel/RtlKestrelDevice.h`.
 
@@ -226,11 +227,10 @@ On a second TX50UH, on a Windows 11 host, three bring-ups in a row
 the bit set in all three, and read back clear after `SetAckResponder`. Those
 three checked the registers only; nothing was sent to the responder.
 
-The runs in the table predate the move of the clear from `SetBlockAckSession` into
-`SetAckResponder`; `tests/kestrel_blockack_onair.sh` repeats them on the
-current code and has not been run yet, for lack of a third adapter. With this sender the session added
-nothing measurable once the bit was clear, and the same held with an iPhone
-(below).
+The table measures the implementation reviewed at `495e37a`, where only
+the session arm cleared the bit. The Jaguar2 comparison with the clear in
+`SetAckResponder` remains pending. `tests/kestrel_blockack_onair.sh`
+requires three adapters and has not been run on the current code.
 
 **Trying it from this repository.** `rxdemo` arms the responder and then the
 session; there is no ADDBA exchange, so the peer must aggregate without one:
@@ -259,10 +259,8 @@ added:
   each A-MPDU was answered at 6 Mbit/s with a 20-byte BlockAck whose BA
   control read 0x0017: an HE Multi-STA ("All Ack") BlockAck, with a TA that
   changed from one bring-up to the next. The iPhone ignored it and resent
-  everything, so the file took 160-185 s. This is why a caller must decline
-  the ADDBA when `blockack_rx` is unsupported, or when it asks for a session
-  and `SetBlockAckSession` returns false: a session the hardware answers
-  wrongly is much worse than no session.
+  everything, so the file took 160-185 s. This measures a wrong BlockAck
+  format with the scoreboard armed. It does not test a refused arm.
 - **CCTL word 6 `ADDR_CAM_INDEX` alone** did not change that reply.
 - **CCTL word 5 bit 12 (`ALL_ACK_SUPPORT`)** of the responder's macid, which
   read 1 on those bring-ups. Clearing it turned the reply into a
@@ -278,9 +276,8 @@ needed once the CCTL bit is cleared was not tested on its own.
 by an AirDrop receiver built on devourer (not part of this repository). One
 TX50UH (8832CU) at USB 3, on one Windows 11 host, 80 MHz on ch149 with hops
 to ch161. Both runs on 2026-12-13, about two minutes apart (18:37 and
-18:39-18:41, UTC-3), with the same build, from before the CCTL clear moved
-into `SetAckResponder`; the only change was whether the receiver accepted the
-ADDBA:
+18:39-18:41, UTC-3). Both used a build where the session arm cleared the
+CCTL bit. The comparison measures ADDBA acceptance:
 
 | | ADDBA declined | ADDBA accepted, `SetBlockAckSession` armed |
 |---|---|---|
@@ -306,9 +303,9 @@ Four minutes later the same receiver accepted the ADDBA without calling
 `SetBlockAckSession`, on one bring-up that also started with the bit set
 (0xc3ffff73): 12.12, 7.05, 7.63 and 9.64 s, 48 MPDUs per PPDU, 1.9% retried,
 the same SHA-256. So once the bit is clear the session showed no measurable
-gain here, with either peer. `blockack_rx` still says `NeedsSession`: a
-scoreboard per peer and TID is how the vendor driver sets up an accepted
-session, and it is the path with the most runs. Several peers at once, more
+gain here, with either peer. Skipping the call did not exercise a failed
+arm or an occupied slot. Neither case has evidence for accepting a new
+agreement after refusal. Several peers at once, more
 than one TID and a lossy link were not measured with or without it. In the run
 without the session the BA CAM was not read back, so what the chip held there
 is not known. Both test builds were these changes merged into the receiver's

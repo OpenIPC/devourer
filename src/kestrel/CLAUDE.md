@@ -94,8 +94,8 @@ harness: `tests/kestrel_cca_default_check.sh`. `ReadTsf` reads the per-port MAC 
 **A-MPDUs on the 8852C ACK responder.** Which BlockAck it sends is decided by
 the responder macid's CCTL (`ALL_ACK_SUPPORT`), which nothing else programs
 and which came up set on some bring-ups and clear on others; `SetAckResponder`
-now clears it. The receiver of an accepted ADDBA also arms
-`SetBlockAckSession` (`AdapterCaps::blockack_rx`). Where that is refused:
+clears it. For the ADDBA policy see `BlockAckRx` in `src/AdapterCaps.h`.
+The session availability check is
 `blockack_session_supported()` in `RtlKestrelDevice.h`. Evidence, with the bit
 set and clear: `docs/kestrel-ack-responder.md`.
 

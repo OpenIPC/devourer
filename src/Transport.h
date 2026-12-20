@@ -68,6 +68,13 @@ public:
     return read32(static_cast<uint16_t>(addr));
   }
 
+  /* Checked indirect reads. Without an independent transfer status (MMIO),
+   * an all-ones completion is ambiguous. USB can confirm it as data. */
+  virtual bool try_read32_wide(uint32_t addr, uint32_t &out) {
+    out = read32_wide(addr);
+    return out != 0xffffffffu;
+  }
+
   /* ---- pipelined register writes ----
    * Inside a write batch, register writes are submitted as asynchronous
    * in-order transfers and only a read (or a bulk transfer, or flush_writes)

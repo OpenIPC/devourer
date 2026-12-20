@@ -59,8 +59,9 @@ enum class ChipGeneration : uint8_t {
  *                 makes the peer resend everything, worse than no session.
  *   Native        accept. The ACK responder answers aggregates by itself;
  *                 SetBlockAckSession is not needed and not ported.
- *   NeedsSession  call SetBlockAckSession first; decline if it returns
- *                 false. */
+ *   NeedsSession  the supported policy follows the vendor driver. Call
+ *                 SetBlockAckSession first and decline on failure. This
+ *                 does not establish a hardware requirement. */
 enum class BlockAckRx : uint8_t { Unsupported = 0, Native, NeedsSession };
 
 inline const char *blockack_rx_name(BlockAckRx b) {
@@ -306,11 +307,11 @@ struct AdapterCaps {
    * cells on fewer dies (docs/aggregation.md): the pairs of
    * tests/ampdu_ba_check.sh and the RTL8733B of
    * tests/rtl8733b_blockack_onair.sh; the rest share the gate, not the cell.
-   * NeedsSession on the 8852C over USB, measured with an iPhone's A-MPDUs
-   * after an accepted ADDBA and with a Jaguar2 sender without one. In those
-   * runs the responder alone did as well as with the session
-   * (docs/kestrel-ack-responder.md, with what was not measured). Unsupported as unmeasured: the 8852B,
-   * the 8852CE over PCIe, the 8821C and the MT7612U. */
+   * NeedsSession on the 8852C over USB follows the vendor's per-TID setup.
+   * Neither peer showed a measurable gain over the corrected responder
+   * alone. The iPhone run without the call did not read back the BA CAM
+   * (docs/kestrel-ack-responder.md). Unsupported as unmeasured on the
+   * 8852B, the 8852CE over PCIe, the 8821C and the MT7612U. */
   BlockAckRx blockack_rx = BlockAckRx::Unsupported;
 
   /* station_mode_ok: IRadio::SetStationIdentity can program this MAC for the

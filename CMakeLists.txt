@@ -1062,7 +1062,13 @@ target_link_libraries(KestrelBaCamSelftest PRIVATE devourer)
 
 add_test(NAME kestrel_ba_cam COMMAND KestrelBaCamSelftest)
 
-# Headless guard for the all-ones rule of the Kestrel indirect SRAM read
+if(DEVOURER_KESTREL_8852C)
+    add_executable(KestrelResponderSelftest tests/kestrel_responder_selftest.cpp)
+    target_link_libraries(KestrelResponderSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME kestrel_responder COMMAND KestrelResponderSelftest)
+endif()
+
+# Headless guard for the transfer status of the Kestrel indirect SRAM read
 # (src/kestrel/KestrelIndirectRead.h): one failed read never passes as data.
 add_executable(KestrelIndirectReadSelftest
     tests/kestrel_indirect_read_selftest.cpp

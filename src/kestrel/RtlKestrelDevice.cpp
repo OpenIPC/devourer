@@ -835,15 +835,28 @@ bool RtlKestrelDevice::program_responder_cctl_locked() {
   const uint32_t n5 = w5 & ~r::B_AX_CCTL_W5_ALL_ACK_SUPPORT;
   const uint32_t n6 =
       (w6 & ~r::B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK) | ack_slot();
-  uint32_t g5 = 0, g6 = 0;
-  const bool ok = _hal.write_mac_mem32(cctl + 20, n5) &&
-                  _hal.write_mac_mem32(cctl + 24, n6) &&
-                  _hal.try_read_mac_mem32(cctl + 20, g5) &&
-                  _hal.try_read_mac_mem32(cctl + 24, g6) && g5 == n5 &&
-                  g6 == n6;
+  /* A reported write failure can still have reached the chip. Verify both
+   * words independently, including when restoring a partial update. */
+  const auto program = [&](uint32_t v5, uint32_t v6) {
+    const bool sent5 = _hal.write_mac_mem32(cctl + 20, v5);
+    const bool sent6 = _hal.write_mac_mem32(cctl + 24, v6);
+    uint32_t g5, g6;
+    const bool read5 = _hal.try_read_mac_mem32(cctl + 20, g5);
+    const bool read6 = _hal.try_read_mac_mem32(cctl + 24, g6);
+    const bool match = read5 && read6 && g5 == v5 && g6 == v6;
+    if (!sent5 || !sent6)
+      _logger->warn("Kestrel: CCTL write status w5={} w6={}, verified={}",
+                    sent5, sent6, match);
+    return match;
+  };
+  const bool ok = program(n5, n6);
+  const bool restored = ok || program(w5, w6);
+  if (!restored)
+    _logger->warn("Kestrel: responder CCTL rollback could not be verified");
   _logger->info("Kestrel: ACK responder CCTL (macid {}) w5 0x{:08x} -> "
                 "0x{:08x}, w6 0x{:08x} -> 0x{:08x}{}", ack_slot(), w5, n5, w6,
-                n6, ok ? "" : " (NOT read back)");
+                n6, ok ? "" : restored ? " (NOT read back; restored)"
+                                       : " (NOT read back; NOT restored)");
   return ok;
 }
 
@@ -851,6 +864,10 @@ bool RtlKestrelDevice::SetBlockAckSession(const devourer::MacAddr &peer,
                                           uint8_t tid, uint16_t ssn) {
   namespace r = kestrel::reg;
   const uint8_t *p = peer.bytes.data();
+  if (ssn > 0x0fff) {
+    _logger->error("Kestrel: BlockAck session refused: SSN {} exceeds 4095", ssn);
+    return false;
+  }
   if ((p[0] & 0x01u) || tid > 15) {
     _logger->error("Kestrel: BlockAck session refused: {} (tid {})",
                    (p[0] & 0x01u) ? "group peer address" : "TID out of range",
@@ -956,9 +973,14 @@ bool RtlKestrelDevice::SetBlockAckSession(const devourer::MacAddr &peer,
     ba_by_fw = ba_ok;
     if (ba_by_fw)
       _ba_arm_pending = false;
-    if (!ba_ok)
-      ba_ok = _hal.write_mac_mem32(ba + 4, words.w1) &&
-              _hal.write_mac_mem32(ba, words.w0) && ba_holds();
+    if (!ba_ok) {
+      const bool sent1 = _hal.write_mac_mem32(ba + 4, words.w1);
+      const bool sent0 = _hal.write_mac_mem32(ba, words.w0);
+      ba_ok = ba_holds();
+      if (!sent1 || !sent0)
+        _logger->warn("Kestrel: BA CAM write status w1={} w0={}, verified={}",
+                      sent1, sent0, ba_ok);
+    }
   }
 
   if (!cleared || !cam_ok || !ba_ok) {
@@ -989,7 +1011,7 @@ bool RtlKestrelDevice::ClearBlockAckSession(const devourer::MacAddr &peer,
   return clear_ba_session_locked();
 }
 
-bool RtlKestrelDevice::invalidate_ba_cam_locked() {
+bool RtlKestrelDevice::invalidate_ba_cam_locked() try {
   namespace r = kestrel::reg;
   const bool c = _variant == kestrel::ChipVariant::C8852C;
   const uint8_t idx = ba_cam_entry();
@@ -1027,17 +1049,20 @@ bool RtlKestrelDevice::invalidate_ba_cam_locked() {
       clean = false;
       if (now - t0 >= std::chrono::milliseconds(150))
         break;
-      (void)(_hal.write_mac_mem32(ba + 4, words.w1) &&
-             _hal.write_mac_mem32(ba, words.w0));
+      (void)_hal.write_mac_mem32(ba + 4, words.w1);
+      (void)_hal.write_mac_mem32(ba, words.w0);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   _logger->warn("Kestrel: BA CAM entry {} still reads valid after the "
                 "invalidate (H2C {})", idx, h2c ? "sent" : "failed");
   return false;
+} catch (const std::exception &e) {
+  _logger->warn("Kestrel: BA CAM invalidate failed: {}", e.what());
+  return false;
 }
 
-bool RtlKestrelDevice::clear_ba_session_locked() {
+bool RtlKestrelDevice::clear_ba_session_locked() try {
   if (!_ba_session)
     return true;
   const uint8_t slot = ack_slot();
@@ -1080,20 +1105,25 @@ bool RtlKestrelDevice::clear_ba_session_locked() {
                 mac_text(_ba_session->peer.bytes.data()), _ba_session->tid);
   _ba_session.reset();
   return true;
+} catch (const std::exception &e) {
+  if (_ba_session)
+    _ba_session->live = false;
+  _logger->warn("Kestrel: BlockAck session not fully cleared: {}", e.what());
+  return false;
 }
 
-void RtlKestrelDevice::ClearAckResponder() {
+void RtlKestrelDevice::ClearAckResponder() try {
   std::lock_guard<std::mutex> lock(_ack_mutex);
+  /* A pending scoreboard can outlive a successful address disarm. */
+  (void)clear_ba_session_locked();
   if (!_ack_responder)
     return;
-  /* A scoreboard that will not clear stays recorded (and logged) for the next
-   * clear to retry; the responder is disarmed either way, as this call
-   * promises. */
-  (void)clear_ba_session_locked();
   const devourer::MacAddr mac = *_ack_responder;
   /* Forgotten only once the CAM read-back confirms it; a failed clear stays
    * armed on record so the next call retries. */
   _ack_responder = disarm_ack_locked({&mac, 1});
+} catch (const std::exception &e) {
+  _logger->warn("Kestrel: ACK responder not fully cleared: {}", e.what());
 }
 
 std::optional<devourer::MacAddr>
@@ -1118,7 +1148,8 @@ RtlKestrelDevice::disarm_ack_locked(std::span<const devourer::MacAddr> held) {
    * full 50 ms, so the worst case is about 200 ms. */
   const auto still_held = [&]() -> const devourer::MacAddr * {
     for (const auto &a : held)
-      if (_hal.addr_cam_holds(ack_slot(), a.bytes.data()))
+      /* A failed read cannot confirm that the address is gone. */
+      if (_hal.addr_cam_holds(ack_slot(), a.bytes.data(), true))
         return &a;
     return nullptr;
   };

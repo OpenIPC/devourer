@@ -287,9 +287,9 @@ remains unported.
 On the RTL8852CU (Kestrel) the kind of BlockAck the responder sends depends
 on a bit nothing initialised, so it varied from one bring-up to the next: with
 it clear the responder answered a Jaguar2 sender's A-MPDUs correctly, with it
-set it did not. `SetAckResponder` now clears it. The receiver of an accepted
-ADDBA also arms a per-(peer, TID) scoreboard with
-`IRadio::SetBlockAckSession`. `AdapterCaps::blockack_rx` tells a caller which
+set it did not. `SetAckResponder` clears it. With the bit clear, neither
+tested peer showed a measurable gain from the vendor's per-TID setup.
+`AdapterCaps::blockack_rx` tells a caller which
 rule its chip follows. The 8852B shares the AX MAC but was not measured, so it
 reports unsupported. Mechanism and measurements, the bad cases included:
 `docs/kestrel-ack-responder.md`, "BlockAck for a peer's A-MPDUs".

@@ -313,6 +313,7 @@ public:
   void EnableTxScheduler();
 
 private:
+  friend struct KestrelResponderTest;
   /* One pass of BringUpMonitor, no firmware-halt check. */
   bool BringUpMonitorOnce(SelectedChannel channel);
   /* The TX half of InitWrite, run after BringUpMonitorOnce. */
@@ -379,8 +380,8 @@ private:
   std::optional<devourer::MacAddr>
   disarm_ack_locked(std::span<const devourer::MacAddr> held);
   /* 8852C: make the responder macid's CCTL deterministic. Nothing programs it
-   * on that die and it differs from one bring-up to the next (word 5 read
-   * 0xed49482e, 0xad49492b and 0xfd49592b on one unit in one power cycle).
+   * on that die and it varies between bring-ups (measurements in
+   * docs/kestrel-ack-responder.md, "BlockAck for a peer's A-MPDUs").
    * ALL_ACK_SUPPORT is cleared: set, the RMAC answers an A-MPDU with an HE
    * Multi-STA BlockAck an HT or VHT peer does not take. ADDR_CAM_INDEX is
    * pointed at our entry. True once both words read back. Measured over USB;

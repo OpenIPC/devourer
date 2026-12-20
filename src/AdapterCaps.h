@@ -377,8 +377,19 @@ struct AdapterCaps {
   /* DeviceConfig::Tx::be_fast_retry is applied. TRUE where
    * tx_ac_lifetime_ok is, except the RTL8812A, which ignores it (it cut
    * saturated throughput there) and logs that it does; also TRUE on Jaguar3
-   * below three endpoints, where it is written but DATA stays on MGMT. */
+   * below three endpoints, where it is written but DATA stays on MGMT.
+   * DeviceConfig::Tx::be_fast_edca_th is applied on the same parts. */
   bool tx_be_fast_retry_ok = false;
+  /* DeviceConfig::Tx::be_aifs_us and be_cw are applied. TRUE where
+   * tx_be_fast_retry_ok is, and on the MT7612U (MT_EDCA_CFG_AC0, in slots).
+   * On the MT7612U only the AIFS was measured on air; be_cw there is
+   * written and read back, not measured. */
+  bool tx_be_aifs_ok = false;
+  /* DeviceConfig::Tx::response_rates is applied, at a receive-only
+   * bring-up too: the RTL8733B, Jaguar3 (RTL8822C, RTL8822E) and the
+   * MT7612U. Not Jaguar1 or Jaguar2 (not measured there; they log that
+   * they ignore it). */
+  bool tx_response_rates_ok = false;
 
   /* --- feature flags --- */
   /* Per-packet TX power: a per-frame power trim driven by radiotap

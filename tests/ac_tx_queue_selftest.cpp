@@ -3,6 +3,8 @@
  *   - edca_fast_retry: TXOP limit cleared, CWmax pulled down to CWmin,
  *     AIFS and CWmin kept, on the vendor BE words of every generation that
  *     applies it;
+ *   - edca_be_access: AIFS and the window exponent set, the rest kept, on
+ *     the words measured on air (0x0000222b, 0x00000022);
  *   - pkt_life_time_reg: 256 us units rounded up, both halves equal,
  *     clamped to the 16-bit field;
  *   - apply_ac_tx_queue through an RtlAdapter on a fake transport (the
@@ -101,6 +103,29 @@ static void test_edca() {
   }
 }
 
+static void test_be_access() {
+  using devourer::edca_be_access;
+  /* The two shapes measured on the RTL8733BU and RTL8812EU, from the word
+   * be_fast_retry leaves: a window of 3, and no window with AIFS 34. */
+  CHECK(edca_be_access(0x0000442bu, -1, 3) == 0x0000222bu, "cw 3 -> 0x%08x",
+        edca_be_access(0x0000442bu, -1, 3));
+  CHECK(edca_be_access(0x0000442bu, 34, 0) == 0x00000022u, "34/0 -> 0x%08x",
+        edca_be_access(0x0000442bu, 34, 0));
+  /* Nothing asked: the word is kept. AIFS alone keeps the window, the
+   * window alone the AIFS, and the TXOP limit stays in both. */
+  CHECK(edca_be_access(0x005ea42bu, -1, -1) == 0x005ea42bu, "none");
+  CHECK(edca_be_access(0x005ea42bu, 34, -1) == 0x005ea422u, "AIFS alone");
+  CHECK(edca_be_access(0x005ea42bu, -1, 15) == 0x005e442bu, "cw alone");
+  /* A window that is not 2^n - 1 rounds down; the field tops out at 1023. */
+  const struct { int cw; uint32_t ecw; } w[] = {
+      {0, 0}, {1, 1}, {2, 1}, {3, 2}, {6, 2}, {7, 3}, {15, 4}, {16, 4},
+      {1023, 10}, {5000, 10}};
+  for (const auto &c : w)
+    CHECK(edca_be_access(0, -1, c.cw) == ((c.ecw << 8) | (c.ecw << 12)),
+          "cw %d -> 0x%08x", c.cw, edca_be_access(0, -1, c.cw));
+  CHECK(edca_be_access(0, 999, -1) == 0xffu, "AIFS clamped");
+}
+
 static void test_lifetime() {
   using devourer::pkt_life_time_reg;
   CHECK(pkt_life_time_reg(30000) == 0x00760076u, "30 ms -> 0x%08x",
@@ -149,12 +174,60 @@ static void test_apply() {
           regs->read32(devourer::kRegEdcaBeParam));
   }
   {
+    /* The BE access knobs: after be_fast_retry, on its word; the Fast EDCA
+     * threshold is one byte, its timeout byte beside it untouched. Each
+     * alone leaves the other register alone. */
+    auto regs = std::make_shared<FakeRegs>();
+    RtlAdapter dev(regs, logger);
+    regs->write32(devourer::kRegEdcaBeParam, 0x005ea42bu);
+    regs->write32(devourer::kRegFastEdcaBeTh, 0x08060806u);
+    devourer::DeviceConfig::Tx on;
+    on.be_fast_retry = true;
+    on.be_aifs_us = 34;
+    on.be_cw = 0;
+    on.be_fast_edca_th = 0;
+    CHECK(devourer::apply_ac_tx_queue(dev, on), "access: reported failure");
+    CHECK(regs->read32(devourer::kRegEdcaBeParam) == 0x00000022u, "BE 0x%08x",
+          regs->read32(devourer::kRegEdcaBeParam));
+    CHECK(regs->read32(devourer::kRegFastEdcaBeTh) == 0x08060800u,
+          "FAST_EDCA 0x%08x", regs->read32(devourer::kRegFastEdcaBeTh));
+    devourer::DeviceConfig::Tx th;
+    th.be_fast_edca_th = 3;
+    regs->write32(devourer::kRegEdcaBeParam, 0x005ea42bu);
+    CHECK(devourer::apply_ac_tx_queue(dev, th), "th: reported failure");
+    CHECK(regs->read32(devourer::kRegEdcaBeParam) == 0x005ea42bu,
+          "th alone moved BE to 0x%08x",
+          regs->read32(devourer::kRegEdcaBeParam));
+    CHECK(regs->read8(devourer::kRegFastEdcaBeTh) == 3, "th 0x%02x",
+          regs->read8(devourer::kRegFastEdcaBeTh));
+    devourer::DeviceConfig::Tx cw;
+    cw.be_cw = 3;
+    CHECK(devourer::apply_ac_tx_queue(dev, cw), "cw: reported failure");
+    CHECK(regs->read32(devourer::kRegEdcaBeParam) == 0x005e222bu,
+          "cw alone: BE 0x%08x", regs->read32(devourer::kRegEdcaBeParam));
+    CHECK(regs->read8(devourer::kRegFastEdcaBeTh) == 3, "cw moved th");
+    th.be_fast_edca_th = 255; /* bit 7 is another field: clamped below it */
+    CHECK(devourer::apply_ac_tx_queue(dev, th) &&
+              regs->read8(devourer::kRegFastEdcaBeTh) == 127,
+          "th clamp 0x%02x", regs->read8(devourer::kRegFastEdcaBeTh));
+    CHECK(devourer::ac_tx_queue_requested(cw) &&
+              devourer::be_access_requested(th) &&
+              !devourer::be_access_requested(devourer::DeviceConfig::Tx{}),
+          "requested");
+  }
+  {
     auto regs = std::make_shared<FakeRegs>();
     RtlAdapter dev(regs, logger);
     regs->fail_writes = true;
     devourer::DeviceConfig::Tx on;
     on.be_fast_retry = true;
     CHECK(!devourer::apply_ac_tx_queue(dev, on), "failed write not reported");
+    devourer::DeviceConfig::Tx th;
+    th.be_fast_edca_th = 0;
+    CHECK(!devourer::apply_ac_tx_queue(dev, th), "failed th write not reported");
+    devourer::DeviceConfig::Tx cw;
+    cw.be_cw = 0;
+    CHECK(!devourer::apply_ac_tx_queue(dev, cw), "failed cw write not reported");
   }
   {
     /* The lifetime write fails, a later write would succeed: the enable must
@@ -173,6 +246,39 @@ static void test_apply() {
   }
 }
 
+static void test_response_rates() {
+  using devourer::rrsr_with_rates;
+  /* The rate bits are replaced, bits 12 and up kept. */
+  CHECK(rrsr_with_rates(0x00000011u, 0x151) == 0x00000151u, "0x151");
+  CHECK(rrsr_with_rates(0x006ff011u, 0x111) == 0x006ff111u, "upper bits kept");
+  CHECK(rrsr_with_rates(0x00000fffu, 0x011) == 0x00000011u, "narrowed");
+  auto logger = std::make_shared<Logger>();
+  auto regs = std::make_shared<FakeRegs>();
+  RtlAdapter dev(regs, logger);
+  devourer::DeviceConfig::Tx tx;
+  CHECK(devourer::apply_response_rates(dev, tx) && regs->write_calls == 0,
+        "unset: %d register writes", regs->write_calls);
+  regs->write32(devourer::kRegRrsr, 0x00600011u);
+  tx.response_rates = 0x111;
+  CHECK(devourer::apply_response_rates(dev, tx), "set: reported failure");
+  CHECK(regs->read32(devourer::kRegRrsr) == 0x00600111u, "set -> 0x%08x",
+        regs->read32(devourer::kRegRrsr));
+  /* A set with no OFDM rate (empty, or CCK only) is refused: not written. */
+  CHECK(!devourer::response_rates_refused(-1), "unset is not a refusal");
+  CHECK(devourer::response_rates_refused(0), "the empty set");
+  CHECK(devourer::response_rates_refused(0x00f), "CCK only");
+  CHECK(!devourer::response_rates_refused(0x010), "6 Mbit/s alone");
+  CHECK(!devourer::response_rates_refused(0x151), "0x151");
+  for (int refused : {0, 0x00f}) {
+    const int before = regs->write_calls;
+    tx.response_rates = refused;
+    CHECK(devourer::apply_response_rates(dev, tx) &&
+              regs->write_calls == before &&
+              regs->read32(devourer::kRegRrsr) == 0x00600111u,
+          "0x%03x: written, or reported as a failure", refused);
+  }
+}
+
 static void test_is_data() {
   CHECK(devourer::dot11_is_data(0x08), "Data");
   CHECK(devourer::dot11_is_data(0x88), "QoS Data");
@@ -182,8 +288,10 @@ static void test_is_data() {
 
 int main() {
   test_edca();
+  test_be_access();
   test_lifetime();
   test_apply();
+  test_response_rates();
   test_is_data();
   if (g_fail) {
     std::printf("ac_tx_queue_selftest: %d failure(s)\n", g_fail);

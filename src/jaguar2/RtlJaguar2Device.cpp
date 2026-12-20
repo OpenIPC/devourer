@@ -1439,7 +1439,7 @@ devourer::AdapterCaps RtlJaguar2Device::GetAdapterCaps() {
    * bench cell yet, so its flags stay false-as-unmeasured. */
   c.ack_responder_ok = _variant == jaguar2::ChipVariant::C8822B;
   c.rx_mac_filters_ok = true;
-  c.tx_ac_lifetime_ok = c.tx_be_fast_retry_ok = ac_queue_ok();
+  c.tx_ac_lifetime_ok = c.tx_be_fast_retry_ok = c.tx_be_aifs_ok = ac_queue_ok();
   c.tx_retry_limit_ok = _variant == jaguar2::ChipVariant::C8822B;
   /* station_mode_ok: the 8822B die only - both halves measured on one
    * RTL8812BU by tests/realtek_station_onair.sh (numbers and limits at the
@@ -1556,10 +1556,14 @@ bool RtlJaguar2Device::ac_queue_ok() const {
  * and InitWrite program them: data_on_be routes DATA to BE after either.
  * After MAC init, before a configured A-MPDU mode and the debug replay. */
 void RtlJaguar2Device::apply_ac_tx_queue_knobs() {
+  if (_cfg.tx.response_rates >= 0)
+    _logger->warn("Jaguar2: tx.response_rates is not applied (not measured "
+                  "here)");
   if (!devourer::ac_tx_queue_requested(_cfg.tx))
     return;
   if (!ac_queue_ok()) {
-    _logger->warn("Jaguar2: tx.data_on_be / be_fast_retry / ac_lifetime_us "
+    _logger->warn("Jaguar2: tx.data_on_be / be_fast_retry / ac_lifetime_us / "
+                  "be_aifs_us / be_cw / be_fast_edca_th "
                   "not applied: measured on the RTL8822B with three "
                   "bulk-OUT endpoints only");
     return;

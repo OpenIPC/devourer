@@ -325,6 +325,30 @@ void mt7612u_clear_ack_responder(struct mt7612u_dev *dev);
 int  mt7612u_set_retry_limit(struct mt7612u_dev *dev, int limit);
 
 /*
+ * Channel access of the data queue (MT_EDCA_CFG_AC0): an AIFS of `aifs_us`
+ * microseconds, rounded up to whole slots (SIFS 16 + 0..15 slots of 9, so
+ * 151 us at most), and a contention window of `cw` slots, CWmin and CWmax
+ * both (2^n - 1, another value rounds down to one). A negative argument
+ * means the power-on value of that field (34 us; a window of 7 growing to
+ * 127). The whole word is written, the power-on one included, because the
+ * register keeps its value across a restart of the library: the library
+ * does not call this for you - Mt7612uRadio does, at every bring-up, from
+ * DeviceConfig tx.be_aifs_us and tx.be_cw (a failure with both unset is a
+ * warning there, not a failed bring-up). Returns 0 once read back.
+ */
+int  mt7612u_set_be_access(struct mt7612u_dev *dev, int aifs_us, int cw);
+
+/*
+ * The legacy rates a control response (an ACK) may be sent at
+ * (MT_LEGACY_BASIC_RATE): bit 0 = 1 Mbit/s, 2, 5.5, 11, then bit 4 = 6
+ * Mbit/s, 9, 12, 18, 24, 36, 48, 54. Bring-up leaves 0x17f. Mt7612uRadio
+ * calls this from DeviceConfig tx.response_rates when that is set and has
+ * an OFDM rate in it (it logs and skips a set without one; a direct call
+ * here writes what it is given). Returns 0 once read back.
+ */
+int  mt7612u_set_response_rates(struct mt7612u_dev *dev, unsigned rates);
+
+/*
  * Infrastructure-station identity: this adapter is `own`, the AP it has
  * joined is `bssid`. Backs IRadio::SetStationIdentity.
  *

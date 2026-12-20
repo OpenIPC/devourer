@@ -217,6 +217,48 @@ enum mt_mcu_cr_mode { MT_RF_CR, MT_BBP_CR, MT_RF_BBP_CR, MT_HL_TEMP_CR_UPDATE };
 #define MT_US_CYC_CFG        0x02a4
 #define MT_US_CYC_CNT        GENMASK(7, 0)
 
+/* MT_EDCA_CFG_AC0: channel access of the queue DATA leaves on here (QSEL
+ * EDCA, AC_BE). [7:0] TXOP in 32 us, [11:8] AIFSN in slots, [15:12] ECWmin,
+ * [19:16] ECWmax. Power-on 0x00073200 (AIFSN 2, window 7..127); the init here
+ * never writes it, and a written value outlives a driver restart (it goes
+ * with the adapter's power). Measured, frames nobody ACKs, gap between
+ * frames: 19 + 9 x AIFSN + 9 x backoff us. MT_WMM_AIFSN/CWMIN/CWMAX, which
+ * init does write, changed nothing on air, nor did AC1..3 (0x1304..0x130c). */
+#define MT_EDCA_CFG_AC0      0x1300
+#define MT_EDCA_CFG_AC0_DEF  0x00073200u
+#define MT_EDCA_CFG_AIFSN    GENMASK(11, 8)
+#define MT_EDCA_CFG_CWMIN    GENMASK(15, 12)
+#define MT_EDCA_CFG_CWMAX    GENMASK(19, 16)
+/* The word for an AIFS of aifs_us microseconds and a window of cw slots,
+ * from the power-on one; a negative argument keeps that field. AIFS = SIFS 16
+ * + AIFSN slots of 9: the AIFSN is the smallest that is not shorter than
+ * asked, 0..15 (so 151 us at most). The window sets ECWmin and ECWmax both
+ * to the exponent of the largest 2^n - 1 not above cw, n 0..10. */
+static inline uint32_t mt_edca_cfg_be(int aifs_us, int cw)
+{
+	uint32_t v = MT_EDCA_CFG_AC0_DEF;
+
+	if (aifs_us >= 0) {
+		uint32_t n = aifs_us <= 16 ? 0 : ((uint32_t)aifs_us - 16 + 8) / 9;
+
+		v &= ~MT_EDCA_CFG_AIFSN;
+		v |= FIELD_PREP(MT_EDCA_CFG_AIFSN, n > 15 ? 15 : n);
+	}
+	if (cw >= 0) {
+		uint32_t ecw = 0;
+
+		while (ecw < 10 && (2u << ecw) - 1 <= (uint32_t)cw)
+			ecw++;
+		v &= ~(MT_EDCA_CFG_CWMIN | MT_EDCA_CFG_CWMAX);
+		v |= FIELD_PREP(MT_EDCA_CFG_CWMIN, ecw) | FIELD_PREP(MT_EDCA_CFG_CWMAX, ecw);
+	}
+	return v;
+}
+/* The legacy rates a control response may be sent at: bit 0 = 1 Mbit/s, 2,
+ * 5.5, 11, then bit 4 = 6 Mbit/s, 9, 12, 18, 24, 36, 48, 54. The initvals
+ * leave 0x17f. */
+#define MT_LEGACY_BASIC_RATE 0x1408
+
 #define MT_TXOP_CTRL_CFG     0x1340
 #define MT_TXOP_ED_CCA_EN    BIT(20)
 #define MT_TX_RTS_CFG        0x1344

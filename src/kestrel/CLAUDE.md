@@ -59,10 +59,12 @@ port, matching it by the PAD_CTRL2 delay byte it wrote; two adapters of one
 model switched at once cannot be told apart. The re-enumeration costs about
 3 s. **A failed switch can lose the adapter until a physical replug**: on one
 Linux host with an unusable SuperSpeed hub above it, a TX50UH never came back,
-not even across `uhubctl` port power cycles. On Linux the helper now refuses a
-port without a SuperSpeed `peer` in sysfs (not yet run on hardware); other
-platforms have no check. A fallback to USB 2 has not been observed, and the
-SuperSpeed comeback is unverified on Linux. Weigh it also against USB 3 noise
+not even across `uhubctl` port power cycles. In one test on that same port
+after a replug, the helper found no SuperSpeed `peer` in sysfs and refused
+the switch. The adapter kept working at USB 2. On Linux, allowing a switch
+on a paired port and re-enumerating at SuperSpeed remain untested. Other
+platforms have no such check. A fallback to USB 2 after a switch has not
+been observed. Weigh it also against USB 3 noise
 in 2.4 GHz: the vendor driver switches back down for 2.4 GHz scan and BT, and
 devourer has not measured that band at USB 3. Details:
 `docs/8852c-quirks.md`.

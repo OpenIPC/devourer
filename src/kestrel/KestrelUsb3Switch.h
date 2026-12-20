@@ -46,10 +46,12 @@ class UsbDeviceLock;
  *  - A failed switch can lose the adapter until it loses power. On one Linux
  *    host whose SuperSpeed hub above the adapter was unusable, a TX50UH left
  *    the bus and never came back: this call timed out, cycling hub port power
- *    with uhubctl did not recover it, and it needs a physical replug. The
- *    Linux check above was added for that case but has not been run on
- *    hardware, and it cannot see a bad cable or a link that fails later.
- *    Other platforms have no such check.
+ *    with uhubctl did not recover it, and it needs a physical replug.
+ *    In one test on that same port after replugging, the Linux check found
+ *    no SuperSpeed peer and refused the switch. The adapter kept receiving
+ *    at USB 2. On Linux, allowing a switch on a paired port and returning
+ *    at SuperSpeed remain untested (docs/8852c-quirks.md). The check cannot
+ *    detect a bad cable or a later link failure. Other platforms lack it.
  *  - A device that comes back at USB 2 is taken, with a warning, but that
  *    comeback has not been observed on any port. Do not rely on it as a
  *    fallback.

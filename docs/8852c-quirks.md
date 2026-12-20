@@ -245,14 +245,21 @@ The SuperSpeed side of that hub tree does not work on that host: the
 upstream USB 3 hub fails `set config` with `-ENOSPC`. The likely reading,
 not proven, is that the chip trained SuperSpeed with the hub and so had no
 reason to fall back to USB 2, while the host could not enumerate it there.
-The Linux `peer` check was added after this, to refuse such a port before
-anything is written. The hub above should have no SuperSpeed ports to pair
-with there, so the check should refuse, but it has not been run on that host
-or on any other hardware. It cannot see a bad cable or a link that fails
-later, and it can refuse a good port the kernel did not pair. Windows and
-macOS have no such check. Do not turn the switch on for an adapter nobody can
-reach to replug, unless that same port has already been seen to bring it back
-at USB 3.
+
+In [one follow-up run at `772e0df`](https://github.com/OpenIPC/devourer/pull/619#pullrequestreview-6428855705),
+josephnef replugged the same TX50UH into the same port on that Linux 6.18
+host. The port had no `port/peer` link in sysfs. With
+`DEVOURER_KESTREL_USB3=1`, rxdemo refused the switch before either write.
+The `demo.usb3_switch` stage took 19 ms. The adapter stayed at USB 2
+(480 Mbit/s) and rxdemo continued to receive frames.
+
+No Linux port with a SuperSpeed peer has been tested. Whether the check
+allows the switch there and whether the adapter then re-enumerates at
+SuperSpeed both remain unverified on Linux. The check cannot detect a bad
+cable or a later link failure, and it can refuse a good port the kernel
+did not pair. Windows and macOS have no such check. Do not turn the switch
+on for an adapter nobody can reach to replug, unless that same port has
+already been seen to bring it back at USB 3.
 
 ### Residual cost
 

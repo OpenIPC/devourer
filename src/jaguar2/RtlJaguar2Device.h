@@ -433,6 +433,13 @@ private:
    * (Stop() and the destructor; idempotent). */
   void pcie_quiesce();
   bool _pcie_quiesced = false;
+  /* RX filter closed, TRX off, card-disable: the power-down that
+   * pcie_quiesce and usb_power_down share. Caller holds _reg_mu. */
+  void power_down_locked();
+  /* USB only: the chip powered down by the destructor, so that an adapter
+   * left plugged in stops drawing on its host (Stop() leaves it up). Off
+   * with tuning.teardown_power_down. */
+  void usb_power_down();
 
   void start_rx_loop(Action_ParsedRadioPacket packetProcessor, bool clear_stale);
 

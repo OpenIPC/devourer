@@ -36,7 +36,10 @@ Jaguar1 (shared `PhyTableLoader`).
   8821CE-only (rtw88), left on for the 8822BE.
   Teardown on PCIe runs `pcie_quiesce` (`Stop()` and the destructor) —
   the card-disable sequence is what stops the RX DMA engine; the why is at
-  the function. The 8822B's interface-PHY MDIO rows are cut-C-gated and run
+  the function. On USB only the destructor powers the chip down
+  (`usb_power_down`, off with `tuning.teardown_power_down`); `Stop()`
+  leaves it up. Both share `power_down_locked`, and run after the
+  station clear. The 8822B's interface-PHY MDIO rows are cut-C-gated and run
   before the first power-on (the cut reads on the unpowered MAC).
   Measured 8822BE (one HP `103c:831b` module, cut D, j6412-1) vs an
   RTL8852CE on the same host over PCIe as the witness, 6M, 10,000

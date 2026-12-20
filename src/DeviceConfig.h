@@ -681,6 +681,8 @@ struct DeviceConfig {
     /* env: DEVOURER_TEARDOWN_POWER_DOWN=0|1 — Jaguar1: run the die's
      * card-disable power sequence at Stop()/destruction (default on), instead
      * of leaving the chip in ACT with its RF front end live indefinitely.
+     * Jaguar2 on USB: at destruction only (its Stop() leaves the chip up);
+     * on PCIe it always powers down, since that is what stops its DMA.
      *
      * Turning it OFF is what a post-mortem needs: a powered-down chip answers
      * every register read with the CARDEMU fill (0xEA...), so the state a

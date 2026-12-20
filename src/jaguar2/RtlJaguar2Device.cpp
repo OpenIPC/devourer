@@ -53,15 +53,21 @@ RtlJaguar2Device::~RtlJaguar2Device() {
   StopCwTone();
   stop_pwrtrack();
   stop_dig();
-  pcie_quiesce();
   /* Safety net: a station arm the caller did not clear ends with the
-   * device, not with whatever state the chip is left in. */
+   * device, not with whatever state the chip is left in. Before the
+   * power-down below, as in Stop(): the clear writes registers, and a
+   * card-disabled chip drops them. */
   try {
     std::lock_guard<std::mutex> lk(_reg_mu);
     if (_station.armed())
       (void)_station.clear(_device, _logger, "Jaguar2");
   } catch (...) {
   }
+  /* Last: the chip powered down as the device goes. On PCIe the
+   * card-disable is what stops the RX DMA; on USB it stops an adapter left
+   * plugged in from drawing on its host. */
+  pcie_quiesce();
+  usb_power_down();
 }
 
 void RtlJaguar2Device::bring_up(SelectedChannel channel) {
@@ -825,7 +831,7 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
 }
 
 /* PCIe teardown. This generation leaves the chip powered after Stop() on
- * USB (the beacon keeps airing until re-enumeration), but over PCIe the
+ * USB (the beacon keeps airing until the destructor), but over PCIe the
  * chip's RX DMA keeps fetching buffer descriptors from the slab the
  * transport is about to unmap: the 8822BE logged an IOMMU read fault at the
  * RXBD ring IOVA on every session exit until this ran. rtw88's order:
@@ -843,9 +849,7 @@ void RtlJaguar2Device::pcie_quiesce() {
                   "DMA under it");
   try {
     std::lock_guard<std::mutex> lk(_reg_mu);
-    _device.rtw_write32(0x0608, 0);    /* RCR: accept nothing more */
-    _device.rtw_write16(0x0100, 0);    /* CR: MACRXEN/MACTXEN off */
-    _hal.power_off();                  /* card-disable: TRX DMA stops */
+    power_down_locked();               /* card-disable: TRX DMA stops */
     _device.rtw_write32(0x00B0, 0);    /* HIMR0: no further RX interrupts */
   } catch (const std::exception &e) {
     /* Left un-marked so the destructor's call retries the card-disable. */
@@ -854,6 +858,40 @@ void RtlJaguar2Device::pcie_quiesce() {
   }
   _pcie_quiesced = true;
   _logger->info("Jaguar2 PCIe: DMA quiesced (card-disable) before transport teardown");
+}
+
+/* RX filter closed, MAC TX/RX off, then the card-disable sequence: rtw88's
+ * rtw_mac_power_off order. Caller holds _reg_mu. */
+void RtlJaguar2Device::power_down_locked() {
+  _device.rtw_write32(0x0608, 0); /* RCR: accept nothing more */
+  _device.rtw_write16(0x0100, 0); /* CR: MACRXEN/MACTXEN off */
+  _hal.power_off();               /* card-disable */
+}
+
+/* USB teardown. Stop() leaves the chip powered (above), and so did the
+ * destructor: an adapter left plugged in after a session stayed in ACT with
+ * its RF front end live, drawing on its host. MEASURED through wifi-sdr
+ * (fpvDROID, an Android app) on an LG G7+ with an RTL8812BU at USB 3, screen
+ * off, adapter idle after a session closed it: the phone drew 285 mA with the
+ * chip left powered, 165 mA with this; 95 mA with a freshly plugged adapter
+ * (linked at USB 2), most of the gap being the USB 3 link that wifi-sdr kept
+ * out of U1/U2 (wifi-sdr now lets it sleep again: 111-113 mA with both).
+ * Against it: the next bring-up then starts from a powered-down chip; one
+ * reopen on that phone took 2.4 s, within the 1.8-2.6 s seen before, but
+ * only that phone was timed. Not measured: the 8821CU, a desktop host.
+ * Bring-up's power_on() runs this same power_off() first, so the sequence
+ * itself is one every bring-up already runs. Off with
+ * tuning.teardown_power_down (chipstate's post-mortems). Best effort: the
+ * adapter may be gone. */
+void RtlJaguar2Device::usb_power_down() {
+  if (!_device.is_usb() || !_brought_up || !_cfg.tuning.teardown_power_down)
+    return;
+  try {
+    std::lock_guard<std::mutex> lk(_reg_mu);
+    power_down_locked();
+  } catch (const std::exception &e) {
+    _logger->info("Jaguar2 USB: power-down incomplete: {}", e.what());
+  }
 }
 
 void RtlJaguar2Device::stop_dig() {

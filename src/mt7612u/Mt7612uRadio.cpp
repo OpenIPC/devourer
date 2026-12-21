@@ -243,6 +243,35 @@ void Mt7612uRadio::apply_config() {
                   "frames only)", limit);
   }
 
+  /* tx.be_aifs_us / be_cw, at every bring-up, the power-on word when
+   * neither is set: the register outlives a restart, so a session must not
+   * inherit the last one's. A refusal is fatal only when a knob was asked
+   * for: the power-on word is the one read on the units measured, and a
+   * part that holds another must not lose its bring-up to a caller who set
+   * nothing. be_fast_edca_th has no counterpart here (this MAC does not
+   * wait at a shallow queue). */
+  if (_cfg.tx.be_aifs_us > 151)
+    _logger->warn("MT7612U: tx.be_aifs_us={} is over the 151 us the AIFSN "
+                  "field holds - applying 151", _cfg.tx.be_aifs_us);
+  if (_cfg.tx.be_fast_edca_th >= 0)
+    _logger->warn("MT7612U: tx.be_fast_edca_th is not applied (no such wait "
+                  "on this part)");
+  if (mt7612u_set_be_access(_dev, _cfg.tx.be_aifs_us, _cfg.tx.be_cw) != 0) {
+    if (_cfg.tx.be_aifs_us >= 0 || _cfg.tx.be_cw >= 0)
+      throw std::runtime_error("MT7612U channel access could not be set");
+    _logger->warn("MT7612U: the power-on channel-access word could not be "
+                  "written or read back - carrying on with the adapter's "
+                  "own (tx.be_aifs_us and be_cw are unset)");
+  }
+  if (devourer::response_rates_refused(_cfg.tx.response_rates))
+    _logger->warn("MT7612U: tx.response_rates=0x{:03x} has no OFDM rate - "
+                  "not applied, the chip's own set stays",
+                  _cfg.tx.response_rates);
+  else if (_cfg.tx.response_rates >= 0 &&
+           mt7612u_set_response_rates(
+               _dev, static_cast<unsigned>(_cfg.tx.response_rates)) != 0)
+    throw std::runtime_error("MT7612U response rates could not be set");
+
   if (_cfg.tuning.disable_cca)
     _logger->warn("MT7612U: DEVOURER_DIS_CCA / tuning.disable_cca is not "
                   "implemented by this backend - carrier-sense stays ENABLED "
@@ -1330,6 +1359,11 @@ devourer::AdapterCaps Mt7612uRadio::GetAdapterCaps() {
    * bring-up and is read back. On air, by the chip's own TX status:
    * docs/mt7612u-tx-retry.md. */
   c.tx_retry_limit_ok = true;
+  /* tx.be_aifs_us / be_cw reach MT_EDCA_CFG_AC0, tx.response_rates
+   * MT_LEGACY_BASIC_RATE, at every bring-up, read back. be_cw was not
+   * measured on air here (AdapterCaps.h). */
+  c.tx_be_aifs_ok = true;
+  c.tx_response_rates_ok = true;
   c.narrowband_ok = false;
   /* Measured 526 ms full / 48 ms with calibration skipped, against 0.5-2.5 ms
    * on the Realtek parts: the RF plane lives behind the MCU. Not "fast". */

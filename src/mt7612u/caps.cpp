@@ -121,6 +121,37 @@ out:
 	return rc;
 }
 
+/* One register written and read back, under io_lock. `what` names it in the
+ * error line. */
+static int mt_set_checked(struct mt7612u_dev *d, uint32_t reg, uint32_t v, const char *what)
+{
+	uint32_t rb;
+	int rc = -1;
+
+	if (!d) return -1;
+	d->io_lock.lock();
+	if (mt_wr_chk(d, reg, v))
+		ERR("%s not set: write of %04x failed", what, reg);
+	else if (mt_rr_chk(d, reg, &rb))
+		ERR("%s not verified: readback of %04x failed", what, reg);
+	else if (rb != v)
+		ERR("%s not verified: %04x reads %08x, wrote %08x", what, reg, rb, v);
+	else
+		rc = 0;
+	d->io_lock.unlock();
+	return rc;
+}
+
+int mt7612u_set_be_access(struct mt7612u_dev *d, int aifs_us, int cw)
+{
+	return mt_set_checked(d, MT_EDCA_CFG_AC0, mt_edca_cfg_be(aifs_us, cw), "channel access");
+}
+
+int mt7612u_set_response_rates(struct mt7612u_dev *d, unsigned rates)
+{
+	return mt_set_checked(d, MT_LEGACY_BASIC_RATE, rates & 0xfff, "response rates");
+}
+
 /*
  * Hardware ACK responder.
  *

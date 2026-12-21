@@ -170,6 +170,7 @@ private:
 
   void start_rx_loop(Action_ParsedRadioPacket packetProcessor, bool clear_stale);
   void bring_up_to_phy();
+  void apply_response_rates_locked();
   void apply_cca_gates_locked(bool primary_disabled, bool edcca_disabled);
   void apply_ampdu_mode_locked();
   /* Bulk-OUT endpoint for a descriptor QSEL, from the normal-profile

@@ -48,6 +48,27 @@ MAC off from any retained state, while a USB reset on running firmware drops
 the chip to ROM — a stale-handle re-enumeration that can land in the dead
 ZeroCD DISK id (`0bda:1a2b`).
 
+USB 2 vs USB 3 on the 8852C, seen on one TX50UH on one Windows host: it
+came up at USB 2 in a USB 3 port and stayed there until something wrote the
+vendor switch (`R_AX_PAD_CTRL2`). At USB 2 each register access cost about
+375 µs instead of about 28 µs. As a result, bring-up took 9.6 s instead of
+1.2 s, and a 149↔161 80 MHz hop took 19 ms instead of 1.7 ms.
+`kestrel_usb3_switch_reopen` (`KestrelUsb3Switch.h`; opt-in, rx/txdemo
+`DEVOURER_KESTREL_USB3=1`) switches the chip and finds it again at its new
+port, matching it by the PAD_CTRL2 delay byte it wrote; two adapters of one
+model switched at once cannot be told apart. The re-enumeration costs about
+3 s. **A failed switch can lose the adapter until a physical replug**: on one
+Linux host with an unusable SuperSpeed hub above it, a TX50UH never came back,
+not even across `uhubctl` port power cycles. In one test on that same port
+after a replug, the helper found no SuperSpeed `peer` in sysfs and refused
+the switch. The adapter kept working at USB 2. On Linux, allowing a switch
+on a paired port and re-enumerating at SuperSpeed remain untested. Other
+platforms have no such check. A fallback to USB 2 after a switch has not
+been observed. Weigh it also against USB 3 noise
+in 2.4 GHz: the vendor driver switches back down for 2.4 GHz scan and BT, and
+devourer has not measured that band at USB 3. Details:
+`docs/8852c-quirks.md`.
+
 Bring-up drains the USB bulk-IN from `intf_init` on and checks for a halted
 firmware at its end; do not move the drain later (8852C quirk,
 `docs/8852c-quirks.md`).

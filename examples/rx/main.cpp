@@ -54,6 +54,9 @@
 #include "RtlAdapter.h"
 #include "SignalStop.h"
 #include "UsbOpen.h"
+#if defined(DEVOURER_HAVE_KESTREL)
+#include "kestrel/KestrelUsb3Switch.h"
+#endif
 #include "WiFiDriver.h"
 #include "IRtlRadio.h"
 #include "env_config.h"
@@ -1687,6 +1690,25 @@ int main(int argc, char **argv) {
     session.adopt_handle(dev_handle);
     return 1;
   }
+  /* DEVOURER_KESTREL_USB3=1: move an 8852C found at USB 2 onto USB 3 before
+   * bring-up (opt-in; contract in src/kestrel/KestrelUsb3Switch.h). Any other
+   * value, empty included, leaves the adapter alone. Not on a wrapped fd: it
+   * cannot follow a re-enumeration. */
+#if defined(DEVOURER_HAVE_KESTREL)
+  if (const char *usb3 = std::getenv("DEVOURER_KESTREL_USB3");
+      !termux_mode && usb3 != nullptr && std::string(usb3) == "1") {
+    rc = devourer::kestrel_usb3_switch_reopen(ctx, dev_handle, logger,
+                                              usb_lock);
+    devourer::Ev(*g_ev, "init.timing")
+        .f("stage", "demo.usb3_switch")
+        .f("ms", ms_since_start());
+    if (rc != 0) {
+      if (dev_handle != nullptr)
+        session.adopt_handle(dev_handle);
+      return 1;
+    }
+  }
+#endif
   session.adopt_handle(dev_handle);
   session.adopt_lock(usb_lock);
 

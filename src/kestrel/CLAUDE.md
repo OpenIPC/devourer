@@ -94,11 +94,9 @@ harness: `tests/kestrel_cca_default_check.sh`. `ReadTsf` reads the per-port MAC 
 **A-MPDUs on the USB 8852C ACK responder.** Which BlockAck it sends is decided by
 the responder macid's CCTL (`ALL_ACK_SUPPORT`), which nothing else programs
 and which came up set on some bring-ups and clear on others; `SetAckResponder`
-clears it on USB only. For the ADDBA policy see `BlockAckRx` in
-`src/AdapterCaps.h`.
-The session availability check is
-`blockack_session_supported()` in `RtlKestrelDevice.h`. Evidence, with the bit
-set and clear: `docs/kestrel-ack-responder.md`.
+clears it on USB only, and the responder then answers aggregates by itself
+(`AdapterCaps::blockack_rx_ok`). Evidence, with the bit set and clear:
+`docs/kestrel-ack-responder.md`.
 
 **Per-frame retry limit** (`DEVOURER_TX_RETRY_LIMIT`): the AX WD wd_info
 dword1 `DATA_TXCNT_LMT[30:25]` + SEL(31) — NOT a mac_ax H2C (the per-MACID

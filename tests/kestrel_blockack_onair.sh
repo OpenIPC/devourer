@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# How does the RTL8852C (Kestrel) ACK responder answer a received A-MPDU, with
-# and without a BlockAck session? Adapted from tests/rtl8733b_blockack_onair.sh:
+# Does the RTL8852C (Kestrel) ACK responder answer a received A-MPDU with a
+# compressed BlockAck? Adapted from tests/rtl8733b_blockack_onair.sh:
 # a Jaguar2 TX forms normal-ack-policy A-MPDUs and a third adapter witnesses
 # aggregate structure, copies per payload counter, and the BlockAck frames.
 #
 # Phases, REPS measured runs each:
 #   off        active receiver, never armed: copies approach 1 + RETRY_LIMIT,
 #              no BlockAck.
-#   responder  SetAckResponder only (DEVOURER_ACK_RESPONDER).
-#   session    the same plus SetBlockAckSession (DEVOURER_BLOCKACK_SESSION).
-# Both armed phases must collapse the copies and produce addressed compressed
+#   responder  SetAckResponder (DEVOURER_ACK_RESPONDER).
+# The armed phase must collapse the copies and produce addressed compressed
 # BlockAcks with nonzero bitmaps. What CCTL word 5 held before the arm differs
 # between bring-ups (docs/kestrel-ack-responder.md), so each armed row carries
-# it. Before the first responder-only TX, try up to MAX_BRINGUPS starts
-# for bit 12 set. Exit 77 if the checks pass but no responder-only run
+# it. Before the first responder TX, try up to MAX_BRINGUPS starts
+# for bit 12 set. Exit 77 if the checks pass but no responder run
 # exercised the fix.
 #
 # There is no ADDBA exchange: the sender aggregates without one.
@@ -143,9 +142,6 @@ run_phase() {
   if [ "$responder" -eq 1 ]; then
     resp_env+=("DEVOURER_ACK_RESPONDER=$RESP_MAC")
   fi
-  if [ "$mode" = session ]; then
-    resp_env+=("DEVOURER_BLOCKACK_SESSION=$TX_SA,$TID,0")
-  fi
   local w5 attempt=1
   while true; do
     # All phases keep the same kind of receiver process fully initialized and receiving;
@@ -189,22 +185,6 @@ run_phase() {
     attempt=$((attempt + 1))
     sleep 2
   done
-
-  if [ "$mode" = session ]; then
-    waited=0
-    until grep -q '"ev":"ba.session"' "$OUT/resp_$phase.jsonl"; do
-      sleep 1; waited=$((waited + 1))
-      if [ "$waited" -ge 25 ]; then
-        echo "ABORT: no ba.session event in phase=$phase" >&2
-        exit 1
-      fi
-    done
-    if ! grep -q '"ev":"ba.session","ok":1' "$OUT/resp_$phase.jsonl"; then
-      echo "ABORT: the BlockAck session did not arm in phase=$phase" >&2
-      tail -8 "$OUT/resp_$phase.err" >&2
-      exit 1
-    fi
-  fi
 
   env DEVOURER_VID="$WIT_VID" DEVOURER_PID="$WIT_PID" \
     DEVOURER_CHANNEL="$CH" DEVOURER_RX_PCTR=1 \
@@ -330,7 +310,6 @@ PY
 for rep in $(seq 1 "$REPS"); do
   run_phase off "$rep"
   run_phase responder "$rep"
-  run_phase session "$rep"
 done
 
 python3 - "$RESULTS" "$RETRY_LIMIT" "$RATE" <<'PY'
@@ -352,26 +331,24 @@ structure = all(r["paggr_ratio"] >= 0.50 and
 control = all(0.60 * (limit + 1) <= r["copies_per_observed_frame"]
               <= 1.15 * (limit + 1) and r["blockacks"] == 0
               for r in of("off"))
-armed = of("responder") + of("session")
-resp_ok = all(answered(r) for r in of("responder"))
-sess_ok = all(answered(r) for r in of("session"))
+armed = of("responder")
+resp_ok = all(answered(r) for r in armed)
 exercised = any(r["all_ack_before"] for r in of("responder"))
-passed = structure and control and resp_ok and sess_ok
+passed = structure and control and resp_ok
 ok = passed and exercised
 print(json.dumps({"ev": "kestrel.blockack.verdict", "ok": ok, "rate": rate,
                   "shared_tsf": shared_tsf, "fix_exercised": exercised,
                   "aggregation_proven": structure, "off_control": control,
-                  "responder_ok": resp_ok, "session_ok": sess_ok,
+                  "responder_ok": resp_ok,
                   "off_copies": copies("off"),
                   "responder_copies": copies("responder"),
-                  "session_copies": copies("session"),
                   "armed_bringups": len(armed),
                   "bringups_with_all_ack_set":
                       sum(bool(r["all_ack_before"]) for r in armed)}))
 if not passed:
     raise SystemExit(1)
 if not exercised:
-    print("INCONCLUSIVE: no responder-only run started with ALL_ACK_SUPPORT "
+    print("INCONCLUSIVE: no responder run started with ALL_ACK_SUPPORT "
           "set. Raise MAX_BRINGUPS.", file=sys.stderr)
     raise SystemExit(77)
 PY

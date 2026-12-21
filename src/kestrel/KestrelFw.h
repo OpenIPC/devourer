@@ -7,7 +7,6 @@
 #include <vector>
 
 #include "ChipVariant.h"
-#include "KestrelBaCam.h"
 #include "RtlAdapter.h"
 #include "Sounding.h"
 #include "TriggerTwt.h"
@@ -72,14 +71,6 @@ public:
    * mac_ax_wifi_role, `upd_mode` = mac_ax_upd_mode (CREATE/REMOVE). */
   bool fw_role_maintain(uint8_t macid, uint8_t self_role, uint8_t wifi_role,
                         uint8_t upd_mode, uint8_t band, uint8_t port);
-
-  /* H2C cat=MAC, class=BA_CAM (0xc), func=BA_CAM (0x0): one BA CAM entry,
-   * words from kestrel::ba_cam_words (KestrelBaCam.h). */
-  bool fw_ba_cam(const BaCamWords &w);
-  /* Vendor mac_bacam_init_upd: H2C class BA_CAM func BA_CAM_INIT (0x2),
-   * dword0 = USERS[7:0] | OFFSET[19:12] | BAND_SEL bit 24 -- reserves the
-   * 8852C's temporary (dynamic) entries; standard entries follow them. */
-  bool fw_ba_cam_init(uint8_t users, uint8_t offset, uint8_t band);
 
   /* rtw89_fw_h2c_join_info: H2C cat=MAC, class=MEDIA_RPT, func=JOININFO --
    * the firmware's "station connected" op (`connect` sends OP=0). Without it

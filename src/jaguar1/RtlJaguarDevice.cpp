@@ -2409,7 +2409,7 @@ devourer::AdapterCaps RtlJaguarDevice::GetAdapterCaps() {
    * measured working on all four dies — 8821A included; the 8814A die keeps
    * the vendor retry carve-out (knob inert). */
   c.ack_responder_ok = true;
-  c.blockack_rx = devourer::BlockAckRx::Native;
+  c.blockack_rx_ok = true;
   c.rx_mac_filters_ok = true;
   c.tx_ac_lifetime_ok = ac_queue_ok();
   c.tx_retry_limit_ok = _eepromManager->version_id.ICType != CHIP_8814A;

@@ -95,10 +95,8 @@ int main() {
   check(!r->GetFwBootStatus().supported, "GetFwBootStatus default is unsupported");
   check(!r->GetTxPowerCaps().supported, "GetTxPowerCaps default is unsupported");
   check(!r->SetAckResponder(devourer::MacAddr{}), "SetAckResponder default refuses");
-  check(!r->SetBlockAckSession(devourer::MacAddr{}, 0, 0),
-        "SetBlockAckSession default refuses");
-  check(r->GetAdapterCaps().blockack_rx == devourer::BlockAckRx::Unsupported,
-        "blockack_rx defaults to unsupported (decline an ADDBA)");
+  check(!r->GetAdapterCaps().blockack_rx_ok,
+        "blockack_rx_ok defaults to false (decline an ADDBA)");
   check(r->ReadTsf() == 0, "ReadTsf default is 0");
   check(!r->WriteTsf(123456789ull), "WriteTsf default refuses and reports false");
   {

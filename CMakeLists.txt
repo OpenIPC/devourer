@@ -1053,15 +1053,6 @@ target_link_libraries(KestrelAddrCamSelftest PRIVATE devourer)
 
 add_test(NAME kestrel_addr_cam COMMAND KestrelAddrCamSelftest)
 
-# Headless guard for the Kestrel BA CAM entry encoder and the read-back masks
-# the BlockAck arm is judged by (src/kestrel/KestrelBaCam.h).
-add_executable(KestrelBaCamSelftest
-    tests/kestrel_ba_cam_selftest.cpp
-)
-target_link_libraries(KestrelBaCamSelftest PRIVATE devourer)
-
-add_test(NAME kestrel_ba_cam COMMAND KestrelBaCamSelftest)
-
 if(DEVOURER_KESTREL_8852C)
     add_executable(KestrelResponderSelftest tests/kestrel_responder_selftest.cpp)
     target_link_libraries(KestrelResponderSelftest PRIVATE devourer PkgConfig::libusb)

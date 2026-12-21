@@ -251,40 +251,6 @@ public:
   }
   virtual void ClearAckResponder() {}
 
-  /* Hardware BlockAck for one receive session. Arm SetAckResponder with
-   * the address the peer sends to. Follow the policy on BlockAckRx in
-   * AdapterCaps.h before accepting ADDBA. Only NeedsSession calls this
-   * method. A refusal can mean a partial arm or a busy slot, neither of
-   * which was tested by deliberately skipping the call.
-   *
-   * Call before sending the ADDBA Response, with the peer's TID (0..15),
-   * starting sequence number (0..4095) and negotiated window <= 64.
-   * A repeated call for the same (peer,
-   * tid) moves the scoreboard to the new `ssn`. A backend that holds fewer
-   * sessions than asked refuses the extra one rather than evicting a live
-   * session. Returns false when unsupported, refused or not read back.
-   *
-   * ClearBlockAckSession ends it: call it when either side sends a DELBA for
-   * that (peer, tid), or when the session times out. ClearAckResponder and a
-   * SetAckResponder retarget end every session first; a SetAckResponder for
-   * the address already armed keeps them. Returns whether everything the arm
-   * changed read back undone; on false the session stays recorded and the
-   * next clear retries it. The not-ported default returns true, as nothing
-   * was armed. */
-  virtual bool SetBlockAckSession(const devourer::MacAddr &peer, uint8_t tid,
-                                  uint16_t ssn) {
-    (void)peer;
-    (void)tid;
-    (void)ssn;
-    return false;
-  }
-  virtual bool ClearBlockAckSession(const devourer::MacAddr &peer,
-                                    uint8_t tid) {
-    (void)peer;
-    (void)tid;
-    return true;
-  }
-
   /* --- 802.11 infrastructure station (client) identity ---------------------
    *
    * Program the MAC for the STATION half of an infrastructure BSS: this

@@ -52,29 +52,6 @@ enum class ChipGeneration : uint8_t {
   Mt76x0u
 };
 
-/* How this chip answers a peer's A-MPDUs once the peer's ADDBA Request is
- * accepted and SetAckResponder is armed: what a receiver must know before it
- * accepts one. The rule is per value:
- *   Unsupported   decline. Not measured, or no ACK responder: a wrong answer
- *                 makes the peer resend everything, worse than no session.
- *   Native        accept. The ACK responder answers aggregates by itself;
- *                 SetBlockAckSession is not needed and not ported.
- *   NeedsSession  the supported policy follows the vendor driver. Call
- *                 SetBlockAckSession first and decline on failure. This
- *                 does not establish a hardware requirement. */
-enum class BlockAckRx : uint8_t { Unsupported = 0, Native, NeedsSession };
-
-inline const char *blockack_rx_name(BlockAckRx b) {
-  switch (b) {
-  case BlockAckRx::Native:
-    return "native";
-  case BlockAckRx::NeedsSession:
-    return "needs_session";
-  default:
-    return "unsupported";
-  }
-}
-
 inline const char *generation_name(ChipGeneration g) {
   switch (g) {
   case ChipGeneration::Jaguar1:
@@ -301,18 +278,18 @@ struct AdapterCaps {
   bool ack_responder_ok = false;
   bool tx_retry_limit_ok = false;
 
-  /* blockack_rx: the rule for accepting a peer's ADDBA Request, at the enum.
-   * Native where the Jaguar/RTL8733B responder recipe (src/AckResponder.h) is
-   * measured to ACK, as ack_responder_ok. Its BlockAck half has recorded
-   * cells on fewer dies (docs/aggregation.md): the pairs of
-   * tests/ampdu_ba_check.sh and the RTL8733B of
-   * tests/rtl8733b_blockack_onair.sh; the rest share the gate, not the cell.
-   * NeedsSession on the 8852C over USB follows the vendor's per-TID setup.
-   * Neither peer showed a measurable gain over the corrected responder
-   * alone. The iPhone run without the call did not read back the BA CAM
-   * (docs/kestrel-ack-responder.md). Unsupported as unmeasured on the
-   * 8852B, the 8852CE over PCIe, the 8821C and the MT7612U. */
-  BlockAckRx blockack_rx = BlockAckRx::Unsupported;
+  /* blockack_rx_ok: with SetAckResponder armed, the responder answers a
+   * peer's A-MPDUs addressed to it with a compressed BlockAck, so a caller
+   * may accept the peer's ADDBA Request; false means decline it (a wrong
+   * answer makes the peer resend every aggregate). No session state is
+   * programmed: the responder does it alone. Set with ack_responder_ok on
+   * the Jaguar generations and the RTL8733B (src/AckResponder.h); only some
+   * of those dies have a recorded cell, the pairs of tests/ampdu_ba_check.sh
+   * and the RTL8733B of tests/rtl8733b_blockack_onair.sh, the rest share
+   * the gate. On the 8852C over USB, measured with SetAckResponder clearing
+   * the responder macid's CCTL (docs/kestrel-ack-responder.md). False as
+   * unmeasured on the 8852B, the 8852CE, the 8821C and the MediaTek parts. */
+  bool blockack_rx_ok = false;
 
   /* station_mode_ok: IRadio::SetStationIdentity can program this MAC for the
    * STATION half of an infrastructure BSS, and the behaviour a station needs

@@ -225,11 +225,6 @@ public:
 
   /* Diagnostic: route the fw log to C2H packets (probe packet-C2H delivery). */
   bool enable_fw_log_c2h() { return _fw.enable_fw_log_c2h(); }
-  /* Receive Block Ack scoreboard (BA CAM) H2Cs; see KestrelFw. */
-  bool fw_ba_cam_init(uint8_t users, uint8_t offset, uint8_t band) {
-    return _fw.fw_ba_cam_init(users, offset, band);
-  }
-  bool fw_ba_cam(const BaCamWords &w) { return _fw.fw_ba_cam(w); }
 
   /* Pseudo-STA — register a station-role MACID with the firmware
    * (mac_fw_role_maintain, CREATE). This is the linchpin that lets the fw
@@ -417,29 +412,6 @@ public:
         [&](uint32_t &word) {
           return _device.try_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY, word);
         });
-  }
-
-  /* addr_cam_holds plus the TMA: whether entry `idx` is valid with SMA `sma`
-   * and TMA `tma` (rtw89 cam.h: TMA[0..1] in the high half of word 3,
-   * TMA[2..5] in word 4). For the firmware-committed entry, whose other
-   * words the host did not write. */
-  bool addr_cam_holds_pair(uint8_t idx, const uint8_t sma[6],
-                           const uint8_t tma[6]) {
-    const uint32_t base = addr_cam_entry_addr(idx);
-    uint32_t w0 = 0, w2 = 0, w3 = 0, w4 = 0;
-    if (!try_read_mac_mem32(base, w0) || !(w0 & 0x1u) ||
-        !try_read_mac_mem32(base + 8, w2) ||
-        !try_read_mac_mem32(base + 12, w3) ||
-        !try_read_mac_mem32(base + 16, w4))
-      return false;
-    const uint8_t got[12] = {
-        static_cast<uint8_t>(w2), static_cast<uint8_t>(w2 >> 8),
-        static_cast<uint8_t>(w2 >> 16), static_cast<uint8_t>(w2 >> 24),
-        static_cast<uint8_t>(w3), static_cast<uint8_t>(w3 >> 8),
-        static_cast<uint8_t>(w3 >> 16), static_cast<uint8_t>(w3 >> 24),
-        static_cast<uint8_t>(w4), static_cast<uint8_t>(w4 >> 8),
-        static_cast<uint8_t>(w4 >> 16), static_cast<uint8_t>(w4 >> 24)};
-    return std::memcmp(got, sma, 6) == 0 && std::memcmp(got + 6, tma, 6) == 0;
   }
 
   /* Whether the PHYSICAL address-CAM entry `idx` is valid and carries `sma` --

@@ -1,24 +1,22 @@
 // Exercise the real responder methods without powering up a radio.
 #include <cstdio>
 #include <map>
-#include <stdexcept>
 #include "kestrel/RtlKestrelDevice.h"
 #include "kestrel/MacRegAx.h"
 
 namespace r = kestrel::reg;
-constexpr uint32_t ba = r::BA_CAM_MEM_BASE + 2 * r::BA_CAM_ENT_SIZE;
 constexpr uint32_t w5 = r::CMAC_TBL_MEM_BASE + 63 * r::CCTL_INFO_SIZE + 20;
 
 struct KestrelResponderTest {
   static void ready(RtlKestrelDevice &dev) { dev._brought_up = true; }
 };
 
-// H2Cs go out but never commit, exercising the host fallback.
+// A register window whose CCTL writes report failure even when they land.
 struct Window final : devourer::ITransport {
   std::map<uint32_t, uint32_t> words;
   uint32_t addr = 0;
   int writes = 0;
-  bool fail_clear = false, drop_w6 = false;
+  bool drop_w6 = false;
   bool usb = true;
   bool is_usb() const override { return usb; }
   uint8_t read8(uint16_t) override { return 0; }
@@ -32,8 +30,6 @@ struct Window final : devourer::ITransport {
     return true;
   }
   bool try_read32_wide(uint32_t, uint32_t &v) override {
-    if (addr == ba && fail_clear)
-      throw std::runtime_error("injected read failure");
     v = words[addr];
     return true;
   }
@@ -42,7 +38,7 @@ struct Window final : devourer::ITransport {
     if (!(drop_w6 && addr == w5 + 4))
       words[addr] = v;
     // Report failure even when the store landed.
-    return addr != w5 && addr != w5 + 4 && addr != ba && addr != ba + 4;
+    return addr != w5 && addr != w5 + 4;
   }
   bool write_bytes(uint16_t, const uint8_t *, size_t) override { return true; }
   bool tx_async(uint8_t, uint8_t *, size_t, unsigned) override { return true; }
@@ -60,7 +56,7 @@ int main() {
   auto log = std::make_shared<Logger>();
   RtlKestrelDevice dev(RtlAdapter(bus, log), log, kestrel::ChipVariant::C8852C);
   KestrelResponderTest::ready(dev);
-  const devourer::MacAddr own{{2, 0, 0, 0, 0, 2}}, peer{{2, 0, 0, 0, 0, 3}};
+  const devourer::MacAddr own{{2, 0, 0, 0, 0, 2}};
   {
     auto pcie = std::make_shared<Window>();
     pcie->usb = false;
@@ -68,25 +64,19 @@ int main() {
     KestrelResponderTest::ready(ce);
     CHECK(ce.SetAckResponder(own));
     CHECK(!pcie->words.count(w5) && !pcie->words.count(w5 + 4));
-    CHECK(!ce.SetBlockAckSession(peer, 0, 0));
     ce.ClearAckResponder();
   }
   bus->words[w5] = 0x1234;
   bus->drop_w6 = true;
   CHECK(!dev.SetAckResponder(own));
-  CHECK(bus->words[w5] == 0x1234);
+  CHECK(bus->words[w5] == 0x1234); // a failed arm restores what it read
   bus->drop_w6 = false;
+  bus->words[w5] = 0x0234 | r::B_AX_CCTL_W5_ALL_ACK_SUPPORT;
+  bus->words[w5 + 4] = 0xabcd00ffu;
   CHECK(dev.SetAckResponder(own));
-  CHECK(dev.SetBlockAckSession(peer, 0, 4095));
-  CHECK(bus->words[ba] >> 20 == 4095);
-  const int writes = bus->writes;
-  CHECK(!dev.SetBlockAckSession(peer, 0, 4096));
-  CHECK(bus->writes == writes);
-  bus->fail_clear = true;
+  CHECK(bus->words[w5] == 0x0234);
+  CHECK(bus->words[w5 + 4] == 0xabcd003fu);
   dev.ClearAckResponder();
-  CHECK(bus->words[ba] & 1u);
-  bus->fail_clear = false;
-  dev.ClearAckResponder();
-  CHECK(!(bus->words[ba] & 1u));
+  CHECK(bus->words[w5] == 0x0234);
   return 0;
 }

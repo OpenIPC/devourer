@@ -1055,6 +1055,20 @@ target_link_libraries(KestrelAddrCamSelftest PRIVATE devourer)
 
 add_test(NAME kestrel_addr_cam COMMAND KestrelAddrCamSelftest)
 
+if(DEVOURER_KESTREL_8852C)
+    add_executable(KestrelResponderSelftest tests/kestrel_responder_selftest.cpp)
+    target_link_libraries(KestrelResponderSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME kestrel_responder COMMAND KestrelResponderSelftest)
+endif()
+
+# Headless guard for the transfer status of the Kestrel indirect SRAM read
+# (src/kestrel/KestrelIndirectRead.h): one failed read never passes as data.
+add_executable(KestrelIndirectReadSelftest
+    tests/kestrel_indirect_read_selftest.cpp
+)
+target_link_libraries(KestrelIndirectReadSelftest PRIVATE devourer)
+add_test(NAME kestrel_indirect_read COMMAND KestrelIndirectReadSelftest)
+
 # Headless guard for the rule that finds a USB device again after it
 # re-enumerated at another port (src/UsbReenum.h, used by the Kestrel USB 3
 # switch): a second identical adapter, missing port paths, the old path.

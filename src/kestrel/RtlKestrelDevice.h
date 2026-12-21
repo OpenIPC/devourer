@@ -106,7 +106,10 @@ public:
    * entry has read back empty for 50 ms; an address still held after a failed
    * clear (or a failed retarget, which checks the old address too) stays
    * recorded, so a later ClearAckResponder retries it. Arm and clear are
-   * serialized. On the 8852C the response also depends on the bring-up
+   * serialized. On the 8852C over USB the arm sets the two CCTL fields of the
+   * macid that decide how it answers an A-MPDU (program_responder_cctl_locked),
+   * left in place by the clear: nothing else uses that macid.
+   * On the 8852C the response also depends on the bring-up
    * taking the TX path selection from the BB's P-MAC registers
    * (kestrel_halbb_ctrl_tx_path); without it some bring-ups armed and
    * answered no ACK (docs/kestrel-ack-responder.md). */
@@ -285,6 +288,7 @@ public:
   void EnableTxScheduler();
 
 private:
+  friend struct KestrelResponderTest;
   /* One pass of BringUpMonitor, no firmware-halt check. */
   bool BringUpMonitorOnce(SelectedChannel channel);
   /* The TX half of InitWrite, run after BringUpMonitorOnce. */
@@ -350,6 +354,14 @@ private:
    * timeout, nullopt once gone. Caller holds _ack_mutex. */
   std::optional<devourer::MacAddr>
   disarm_ack_locked(std::span<const devourer::MacAddr> held);
+  /* 8852C: make the responder macid's CCTL deterministic. Nothing programs it
+   * on that die and it varies between bring-ups (measurements in
+   * docs/kestrel-ack-responder.md, "BlockAck for a peer's A-MPDUs").
+   * ALL_ACK_SUPPORT is cleared: set, the RMAC answers an A-MPDU with an HE
+   * Multi-STA BlockAck an HT or VHT peer does not take. ADDR_CAM_INDEX is
+   * pointed at our entry. True once both words read back. Skip this step
+   * on the unmeasured 8852CE (PCIe) and 8852B. Caller holds _ack_mutex. */
+  bool program_responder_cctl_locked();
   /* The ACK responder's own macid and ADDR_CAM entry (the same number), past
    * the injection context at macid 0 / entry 0 and the low slots peer
    * registrations take by convention (RegisterPeerSta callers use 1, 2, ...).

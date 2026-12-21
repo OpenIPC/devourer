@@ -699,6 +699,15 @@ constexpr uint8_t ADDR_CAM_ENT_SHORT_SIZE = 0x20;
 /* ADDR_CAM in the MAC table SRAM (rtw89 ADDR_CAM_BASE_ADDR), read through the
  * FILTER_MODEL_ADDR / INDIR_ACCESS_ENTRY window. */
 constexpr uint32_t ADDR_CAM_MEM_BASE = 0x18850000;
+/* CMAC control table (CCTL), one entry per macid (vendor type.h
+ * CMAC_TBL_BASE_ADDR / CCTL_INFO_SIZE). Fields the ACK responder sets, at the
+ * SRAM positions measured on the 8852C: dword 5 bit 12 ALL_ACK_SUPPORT
+ * (fwcmd_intf.h FWCMD_H2C_CCTRL_ALL_ACK_SUPPORT) and dword 6 [7:0]
+ * ADDR_CAM_INDEX. */
+constexpr uint32_t CMAC_TBL_MEM_BASE = 0x18840000;
+constexpr uint8_t CCTL_INFO_SIZE = 32;
+constexpr uint32_t B_AX_CCTL_W5_ALL_ACK_SUPPORT = 1u << 12;
+constexpr uint32_t B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK = 0xffu;
 constexpr uint8_t BSSID_CAM_ENT_SIZE = 0x08;
 /* mac_ax_addr_msk_sel (mac_def.h). */
 constexpr uint8_t MAC_AX_NO_MSK = 0;

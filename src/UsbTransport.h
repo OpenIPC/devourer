@@ -75,11 +75,17 @@ public:
     return ok;
   }
   uint32_t read32_wide(uint32_t addr) override {
+    uint32_t data;
+    return try_read32_wide(addr, data) ? data : 0xffffffffu;
+  }
+  bool try_read32_wide(uint32_t addr, uint32_t &out) override {
     uint32_t data = 0;
     if (_batch) {
       if (async_read(static_cast<uint16_t>(addr & 0xFFFF),
-                     static_cast<uint16_t>(addr >> 16), &data, sizeof(data)))
-        return data;
+                     static_cast<uint16_t>(addr >> 16), &data, sizeof(data))) {
+        out = data;
+        return true;
+      }
       /* A pipelined read that could not be submitted or completed is a
        * queue problem, not a register problem: say so, then read it
        * synchronously below — EP0 order still places that read behind
@@ -93,9 +99,10 @@ public:
                                 static_cast<uint16_t>(addr & 0xFFFF),
                                 static_cast<uint16_t>(addr >> 16),
                                 (uint8_t *)&data, sizeof(data),
-                                USB_TIMEOUT) == static_cast<int>(sizeof(data)))
-      return data;
-    return 0xFFFFFFFFu; /* INVALID_RF_DATA-style sentinel on a failed read */
+                                USB_TIMEOUT) != static_cast<int>(sizeof(data)))
+      return false;
+    out = data;
+    return true;
   }
   bool write_bytes(uint16_t reg, const uint8_t *p, size_t n) override;
   void write_batch_begin() override;

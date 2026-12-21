@@ -278,6 +278,19 @@ struct AdapterCaps {
   bool ack_responder_ok = false;
   bool tx_retry_limit_ok = false;
 
+  /* blockack_rx_ok: with SetAckResponder armed, the responder answers a
+   * peer's A-MPDUs addressed to it with a compressed BlockAck, so a caller
+   * may accept the peer's ADDBA Request; false means decline it (a wrong
+   * answer makes the peer resend every aggregate). No session state is
+   * programmed: the responder does it alone. Set with ack_responder_ok on
+   * the Jaguar generations and the RTL8733B (src/AckResponder.h); only some
+   * of those dies have a recorded cell, the pairs of tests/ampdu_ba_check.sh
+   * and the RTL8733B of tests/rtl8733b_blockack_onair.sh, the rest share
+   * the gate. On the 8852C over USB, measured with SetAckResponder clearing
+   * the responder macid's CCTL (docs/kestrel-ack-responder.md). False as
+   * unmeasured on the 8852B, the 8852CE, the 8821C and the MediaTek parts. */
+  bool blockack_rx_ok = false;
+
   /* station_mode_ok: IRadio::SetStationIdentity can program this MAC for the
    * STATION half of an infrastructure BSS, and the behaviour a station needs
    * from the silicon has been measured on air. Gate station-mode callers on

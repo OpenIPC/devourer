@@ -1,7 +1,7 @@
 # Hardware ACK responder on Kestrel (RTL8852BU, RTL8832CU)
 
-How `SetAckResponder` arms the AX MAC's SIFS ACK on both Kestrel dies, what
-was measured to be needed, and what is still open. The bench numbers are the
+How `SetAckResponder` arms the AX MAC's SIFS ACK on both Kestrel dies (and
+its BlockAck for A-MPDUs on the 8852C), what was measured to be needed, and what is still open. The bench numbers are the
 `ack_responder_ok` row in `src/AdapterCaps.h`.
 
 ## Evidence behind the mechanism
@@ -191,3 +191,101 @@ the fix (MCS12, VHT2SS_MCS1: 0/2000, while the 8852B's are received by the
 The 8852B showed the same shape far more rarely (about one bring-up in 55, not
 reproduced since); it routes TX paths per station through its CMAC antenna
 model and is not changed.
+
+## BlockAck for a peer's A-MPDUs (8852C)
+
+**In short.** How the 8852C's responder answers an A-MPDU is decided by one
+bit of its macid's CCTL, `ALL_ACK_SUPPORT` (word 5 bit 12). Nothing programs
+that table on this die, so the bit came up set on some bring-ups and clear on
+others. Clear, the responder sends ordinary compressed BlockAcks. Set, it sends
+an HE Multi-STA BlockAck that the peers tried here did not take, and they
+resent everything. On the 8852C over USB, `SetAckResponder` clears the bit and
+points `ADDR_CAM_INDEX` at its entry, read back, before the address entry goes
+valid. The 8852CE over PCIe and the 8852B skip these unmeasured CCTL accesses.
+No per-peer session state is programmed: the responder answers aggregates by
+itself, which is what `AdapterCaps::blockack_rx_ok` reports. The Kestrel step
+is on `SetAckResponder` in `src/kestrel/RtlKestrelDevice.h`.
+
+**What decides it.** One TX50UH at USB 2 on Linux as responder, an RTL8812BU
+sending normal-ack HT A-MPDUs (MCS3, ch36, retry limit 12) without an ADDBA
+exchange, and an RTL8812EU as witness. One run per row, about 14 s each, short
+range. Before the clear existed, word 5 read 0xed49482e, 0xad49492b (clear)
+and 0xfd49592b (set) on that one unit within one power cycle:
+
+| Responder state | `ALL_ACK_SUPPORT` | Copies per frame | Compressed BlockAcks |
+|---|---|---|---|
+| no responder | n/a | 10.37 | 0 |
+| armed, bit left as it came up | clear (inferred, not read in that run) | 1.018 | 8671 |
+| armed, bit left as it came up | set | 6.93 | 6 |
+| armed, `SetAckResponder` clears the bit | set before the arm (word 5 0xed49582f -> 0xed49482f, word 6 0xdfff7fbf -> 0xdfff7f3f) | 1.001 | 9593 |
+
+The last row needed ten bring-ups to find one with the bit set. On that unit
+the bit came up set about 2 times in 45 bring-ups. On a second TX50UH, on a
+Windows 11 host, three bring-ups in a row (2026-12-19) read 0xe3ffbf56,
+0x63ffbf77 and 0xf3ffbf56: different each time, set in all three, and read
+back clear after `SetAckResponder`. Those three checked the registers only.
+
+**The script.** `sudo bash tests/kestrel_blockack_onair.sh` (three adapters,
+one a Jaguar2 sender) compares no responder with the responder armed over
+several bring-ups. Before the first armed run it tries up to `MAX_BRINGUPS`
+starts (default 20) to find bit 12 set. If no armed run exercises the clear,
+otherwise passing results are inconclusive (exit 77). A failed check exits 1.
+Every run needs at least 50% of frames marked aggregated. If any run shows a
+shared RX TSF, every run must also show a burst of at least four MPDUs; an
+RTL8812EU witness timestamps each MPDU separately and never does. The copy
+counts and addressed compressed BlockAcks with nonzero bitmaps are checked in
+both cases.
+
+On the Linux bench above (`TX_PID=0x012d`, witness `0bda:a81a`), one
+short-range run of about 14 s per start:
+
+| Phase | Copies per frame | Compressed BlockAcks per run |
+|---|---|---|
+| off | 10.53 / 10.62 / 10.64 / 10.88 / 10.94 | 0 |
+| responder | 1.001 / 1.002 / 1.002 / 1.002 / 1.002 | 9377–9731 |
+
+All of these armed starts had bit 12 clear before the arm. In the last two,
+20 of 20 bring-ups came up clear, so the script ended inconclusive (exit 77):
+on a unit like this one, a run usually does not exercise the clear, and the
+bit-set row in the table above is the evidence for it.
+
+To look at one bring-up without the script, arm the responder from `rxdemo`:
+
+```sh
+DEVOURER_VID=0x35bc DEVOURER_PID=0x0101 DEVOURER_CHANNEL=36 \
+  DEVOURER_ACK_RESPONDER=02:12:34:56:78:9a build/rxdemo
+```
+
+The `ACK responder CCTL` line on stderr gives both words before and after the
+arm, so it shows what that bring-up started with.
+
+**With an iPhone.** One TX50UH (8832CU) at USB 3 on one Windows 11 host,
+receiving the same 437.6 MB file from the same iPhone over AWDL, with an
+AirDrop receiver built on devourer (not part of this repository), 80 MHz on
+ch149 with hops to ch161, short range. The receiver accepted the iPhone's
+ADDBA Request and armed only `SetAckResponder`. One bring-up, word 5 0xc3ffff73
+before the arm, so the bit set (2026-12-19): four transfers in a row of 12.12,
+7.05, 7.63 and 9.64 s (36-62 MB/s), 48 MPDUs per PPDU, 1.9% of the iPhone's
+frames retried, the same SHA-256 for all four. The build was these changes
+merged into that receiver's own devourer branch.
+
+The adversarial counterparts, same file, iPhone, adapter and host:
+
+- **ADDBA declined** (2026-12-13): the iPhone sent one MPDU per PPDU and asked
+  again 129 times; 114.9 s (about 3.8 MB/s), 2.7% retried.
+- **The bit set, the ADDBA accepted** (2026-10-16, 20 MHz on ch149, a 15 MB
+  file): each A-MPDU was answered at 6 Mbit/s with a 20-byte BlockAck whose
+  BA control read 0x0017, the HE Multi-STA ("All Ack") form. The iPhone
+  ignored it and resent everything: 160-185 s. Pointing `ADDR_CAM_INDEX` at
+  the entry alone did not change that reply. Clearing the bit turned it into
+  a compressed BlockAck with RA = peer, TA = us and the real bitmap: 7.9 s.
+- **A per-peer, per-TID receive scoreboard** (the vendor's BA CAM entry) armed
+  as well, on a bring-up that also started with the bit set (2026-12-19):
+  10.25, 7.32, 9.04 and 7.57 s, 49 MPDUs per PPDU, 1.9% retried. No
+  measurable difference from the responder alone, so this tree does not
+  program it. The bit-set and bit-clear Linux runs agree (1.012-1.019 copies
+  with the scoreboard, 1.018 without).
+
+Not measured: the 8852B and the 8852CE (PCIe), so `blockack_rx_ok` is false
+there; several peers at once, more than one TID, a lossy link, a DELBA in
+mid-transfer, and VHT or HE senders other than the iPhone.

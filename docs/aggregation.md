@@ -284,6 +284,16 @@ copies/frame at retry limit 12 and zero matching BlockAcks. Both arms had
 `paggr >= 0.665` and aggregate bursts of 9. RTL8733B's own A-MPDU **TX** path
 remains unported.
 
+On the RTL8852CU (Kestrel) the kind of BlockAck the responder sends depends
+on a bit nothing initialised, so it varied from one bring-up to the next: with
+it clear the responder answered a Jaguar2 sender's A-MPDUs correctly, with it
+set it did not. `SetAckResponder` clears it on the 8852C over USB, and the
+responder then answers aggregates by itself, with no per-peer session state.
+`AdapterCaps::blockack_rx_ok` tells a caller whether its chip's responder
+answers A-MPDUs. The 8852B shares the AX MAC but was not measured, so it
+reports false. Mechanism and measurements, the bad cases included:
+`docs/kestrel-ack-responder.md`, "BlockAck for a peer's A-MPDUs".
+
 Every MAC address in the loop must be **unicast** (I/G bit clear): the
 responder `mac` (an ACK/BlockAck cannot target a group address) and the TX
 frame's TA/addr2 (the response's RA is the soliciting frame's addr2). The

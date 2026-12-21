@@ -187,6 +187,9 @@ public:
   uint32_t rtw_read32_wide(uint32_t addr) {
     return _transport->read32_wide(addr);
   }
+  bool try_read32_wide(uint32_t addr, uint32_t &out) {
+    return _transport->try_read32_wide(addr, out);
+  }
 
   template <typename T> T rtw_read(uint16_t reg_num) {
     if constexpr (sizeof(T) == 1)

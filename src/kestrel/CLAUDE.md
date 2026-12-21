@@ -112,6 +112,13 @@ comment in `RtlKestrelDevice.cpp` and the gate doc in `MacRegAx.h`;
 harness: `tests/kestrel_cca_default_check.sh`. `ReadTsf` reads the per-port MAC TSF;
 `StartBeacon` drives the AX HW beacon engine.
 
+**A-MPDUs on the USB 8852C ACK responder.** Which BlockAck it sends is decided by
+the responder macid's CCTL (`ALL_ACK_SUPPORT`), which nothing else programs
+and which came up set on some bring-ups and clear on others; `SetAckResponder`
+clears it on USB only, and the responder then answers aggregates by itself
+(`AdapterCaps::blockack_rx_ok`). Evidence, with the bit set and clear:
+`docs/kestrel-ack-responder.md`.
+
 **Per-frame retry limit** (`DEVOURER_TX_RETRY_LIMIT`): the AX WD wd_info
 dword1 `DATA_TXCNT_LMT[30:25]` + SEL(31) — NOT a mac_ax H2C (the per-MACID
 CCTRL twin exists but the WD field is the injection-path mechanism). The

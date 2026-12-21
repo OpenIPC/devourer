@@ -710,6 +710,15 @@ bool RtlKestrelDevice::SetAckResponder(const devourer::MacAddr &mac) {
     return false;
   }
   std::lock_guard<std::mutex> lock(_ack_mutex);
+  /* Before the address entry goes valid, so no A-MPDU is ever answered from
+   * uninitialised CCTL. The address entry is not written yet: on failure an
+   * earlier responder stays armed. */
+  if (!program_responder_cctl_locked()) {
+    _logger->error("Kestrel: ACK responder for {} did not arm: macid {}'s "
+                   "CCTL did not read back as written", mac_text(m),
+                   ack_slot());
+    return false;
+  }
   uint8_t bssid[6];
   std::memcpy(bssid, kAckResponderBssid, sizeof bssid);
   if (std::memcmp(bssid, m, sizeof bssid) == 0)
@@ -781,7 +790,45 @@ bool RtlKestrelDevice::SetAckResponder(const devourer::MacAddr &mac) {
   return true;
 }
 
-void RtlKestrelDevice::ClearAckResponder() {
+bool RtlKestrelDevice::program_responder_cctl_locked() {
+  namespace r = kestrel::reg;
+  if (_variant != kestrel::ChipVariant::C8852C || !_device.is_usb())
+    return true;
+  const uint32_t cctl =
+      r::CMAC_TBL_MEM_BASE + uint32_t{ack_slot()} * r::CCTL_INFO_SIZE;
+  uint32_t w5 = 0, w6 = 0;
+  if (!_hal.try_read_mac_mem32(cctl + 20, w5) ||
+      !_hal.try_read_mac_mem32(cctl + 24, w6))
+    return false;
+  const uint32_t n5 = w5 & ~r::B_AX_CCTL_W5_ALL_ACK_SUPPORT;
+  const uint32_t n6 =
+      (w6 & ~r::B_AX_CCTL_W6_ADDR_CAM_INDEX_MSK) | ack_slot();
+  /* A reported write failure can still have reached the chip. Verify both
+   * words independently, including when restoring a partial update. */
+  const auto program = [&](uint32_t v5, uint32_t v6) {
+    const bool sent5 = _hal.write_mac_mem32(cctl + 20, v5);
+    const bool sent6 = _hal.write_mac_mem32(cctl + 24, v6);
+    uint32_t g5, g6;
+    const bool read5 = _hal.try_read_mac_mem32(cctl + 20, g5);
+    const bool read6 = _hal.try_read_mac_mem32(cctl + 24, g6);
+    const bool match = read5 && read6 && g5 == v5 && g6 == v6;
+    if (!sent5 || !sent6)
+      _logger->warn("Kestrel: CCTL write status w5={} w6={}, verified={}",
+                    sent5, sent6, match);
+    return match;
+  };
+  const bool ok = program(n5, n6);
+  const bool restored = ok || program(w5, w6);
+  if (!restored)
+    _logger->warn("Kestrel: responder CCTL rollback could not be verified");
+  _logger->info("Kestrel: ACK responder CCTL (macid {}) w5 0x{:08x} -> "
+                "0x{:08x}, w6 0x{:08x} -> 0x{:08x}{}", ack_slot(), w5, n5, w6,
+                n6, ok ? "" : restored ? " (NOT read back; restored)"
+                                       : " (NOT read back; NOT restored)");
+  return ok;
+}
+
+void RtlKestrelDevice::ClearAckResponder() try {
   std::lock_guard<std::mutex> lock(_ack_mutex);
   if (!_ack_responder)
     return;
@@ -789,6 +836,8 @@ void RtlKestrelDevice::ClearAckResponder() {
   /* Forgotten only once the CAM read-back confirms it; a failed clear stays
    * armed on record so the next call retries. */
   _ack_responder = disarm_ack_locked({&mac, 1});
+} catch (const std::exception &e) {
+  _logger->warn("Kestrel: ACK responder not fully cleared: {}", e.what());
 }
 
 std::optional<devourer::MacAddr>
@@ -813,7 +862,8 @@ RtlKestrelDevice::disarm_ack_locked(std::span<const devourer::MacAddr> held) {
    * full 50 ms, so the worst case is about 200 ms. */
   const auto still_held = [&]() -> const devourer::MacAddr * {
     for (const auto &a : held)
-      if (_hal.addr_cam_holds(ack_slot(), a.bytes.data()))
+      /* A failed read cannot confirm that the address is gone. */
+      if (_hal.addr_cam_holds(ack_slot(), a.bytes.data(), true))
         return &a;
     return nullptr;
   };
@@ -1402,6 +1452,10 @@ devourer::AdapterCaps RtlKestrelDevice::GetAdapterCaps() {
   c.tx_retry_limit_ok = true;
   c.ack_responder_ok = _variant == kestrel::ChipVariant::C8852B ||
                        _variant == kestrel::ChipVariant::C8852C;
+  /* Measured on the 8852C over USB once SetAckResponder clears its CCTL
+   * (docs/kestrel-ack-responder.md); not on the 8852B or the 8852CE. */
+  c.blockack_rx_ok =
+      _variant == kestrel::ChipVariant::C8852C && _device.is_usb();
   c.bw_mask = devourer::bw_mask_for_generation(c.generation);
   if (_variant == kestrel::ChipVariant::C8852C)
     c.bw_mask |= devourer::kBw160; /* 8852C-only (vendor bw_sup BW_CAP_160M) */

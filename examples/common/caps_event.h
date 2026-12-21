@@ -82,6 +82,7 @@ inline void emit_adapter_caps(EventSink &sink, IRadio *dev) {
       .f("narrowband", c.narrowband_ok ? 1 : 0)
       .f("fastretune", c.fastretune_ok ? 1 : 0)
       .f("ack_responder", c.ack_responder_ok ? 1 : 0)
+      .f("blockack_rx", c.blockack_rx_ok ? 1 : 0)
       .f("station_mode", c.station_mode_ok ? 1 : 0)
       .f("tx_retry_limit", c.tx_retry_limit_ok ? 1 : 0)
       .f("tx_no_agg", c.tx_no_agg_ok ? 1 : 0)

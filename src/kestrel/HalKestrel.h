@@ -8,6 +8,7 @@
 #include "ChipVariant.h"
 #include "KestrelFw.h"
 #include "KestrelAddrCam.h"
+#include "KestrelIndirectRead.h"
 #include "MacRegAx.h" /* mac_ax role enums */
 #include "RtlAdapter.h"
 #include "SelectedChannel.h" /* ChannelWidth_t */
@@ -384,9 +385,11 @@ public:
     const auto w = addr_cam_sta_entry(own, bssid, reg::MAC_AX_NET_TYPE_INFRA,
                                       bssid_cam_idx, macid);
     const uint32_t base = addr_cam_entry_addr(idx);
-    for (int i = 0; i < 8; ++i)
-      if (i != 5 && read_mac_mem32(base + 4 * i) != w[i])
+    for (int i = 0; i < 8; ++i) {
+      uint32_t word;
+      if (i != 5 && (!try_read_mac_mem32(base + 4 * i, word) || word != w[i]))
         return false;
+    }
     return true;
   }
 
@@ -399,16 +402,32 @@ public:
     return _device.rtw_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY);
   }
 
+  /* Fail if the address select or the window transfer failed. */
+  bool try_read_mac_mem32(uint32_t internal_addr, uint32_t &out) {
+    return kestrel::try_read_indirect(
+        internal_addr, out,
+        [&](uint32_t a) {
+          return _device.rtw_write32(reg::R_AX_FILTER_MODEL_ADDR, a);
+        },
+        [&](uint32_t &word) {
+          return _device.try_read32_wide(reg::R_AX_INDIR_ACCESS_ENTRY, word);
+        });
+  }
+
   /* Whether the PHYSICAL address-CAM entry `idx` is valid and carries `sma` --
    * what the RMAC actually matches A1 against, as opposed to what an H2C asked
    * the firmware to write. Layout (rtw89 cam.h): word0 bit0 = VALID, then
    * SMA[0..3] in word2 and SMA[4..5] in the low half of word3. */
-  bool addr_cam_holds(uint8_t idx, const uint8_t sma[6]) {
+  bool addr_cam_holds(uint8_t idx, const uint8_t sma[6],
+                      bool on_read_error = false) {
     const uint32_t base = addr_cam_entry_addr(idx);
-    if (!(read_mac_mem32(base) & 0x1u))
+    uint32_t w0, w2, w3;
+    if (!try_read_mac_mem32(base, w0))
+      return on_read_error;
+    if (!(w0 & 0x1u))
       return false;
-    const uint32_t w2 = read_mac_mem32(base + 8);
-    const uint32_t w3 = read_mac_mem32(base + 12);
+    if (!try_read_mac_mem32(base + 8, w2) || !try_read_mac_mem32(base + 12, w3))
+      return on_read_error;
     const uint8_t got[6] = {static_cast<uint8_t>(w2), static_cast<uint8_t>(w2 >> 8),
                             static_cast<uint8_t>(w2 >> 16), static_cast<uint8_t>(w2 >> 24),
                             static_cast<uint8_t>(w3), static_cast<uint8_t>(w3 >> 8)};

@@ -263,7 +263,8 @@ Jaguar2 `MAC_TRX_ENABLE` back at `0x0F`):
   (fault at 358 frames), which lands with the station-mode PR.
 - **But the LLT shows the mechanism, with a control.** `chipstate --pid
   0xb812 --pktbuf 1938`, read-only right after a 2000-frame beacon-armed run
-  (Jaguar2 stays powered after a session), 2 runs per arm, identical both
+  (Jaguar2 then stayed powered after a session; it now needs
+  `DEVOURER_TEARDOWN_POWER_DOWN=0` on that run), 2 runs per arm, identical both
   times:
 
   | build | `LLT[1936]` | `LLT[1937]` | `LLT[1938]` | TX page 1938, first bytes |

@@ -122,6 +122,7 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
      * power seq touches 0x300. No-op on USB. */
     _device.hci_setup();
     _macinit.pre_init_system_cfg();
+    _power_on_tried = true;
     _hal.power_on();
     _hal.read_chip_version();
     _macinit.init_system_cfg(channel.ChannelWidth, _hal.chip_version().cut);
@@ -881,10 +882,14 @@ void RtlJaguar2Device::power_down_locked() {
  * only that phone was timed. Not measured: the 8821CU, a desktop host.
  * Bring-up's power_on() runs this same power_off() first, so the sequence
  * itself is one every bring-up already runs. Off with
- * tuning.teardown_power_down (chipstate's post-mortems). Best effort: the
- * adapter may be gone. */
+ * tuning.teardown_power_down (chipstate's post-mortems). Gated on a
+ * power-on having been tried, not on _brought_up: a bring-up that fails after
+ * power_on() (a firmware download that never succeeds) leaves the chip
+ * powered too. Best effort: the adapter may be gone, and a failed write is
+ * not reported (the HAL's sequence does not check them either). */
 void RtlJaguar2Device::usb_power_down() {
-  if (!_device.is_usb() || !_brought_up || !_cfg.tuning.teardown_power_down)
+  if (!_device.is_usb() || !_power_on_tried ||
+      !_cfg.tuning.teardown_power_down)
     return;
   try {
     std::lock_guard<std::mutex> lk(_reg_mu);
@@ -2092,8 +2097,9 @@ bool RtlJaguar2Device::StartBeacon(const uint8_t *beacon, size_t len,
    * DIS_TSF_UDT (0x18); EN_BCNQ_DL (BIT22 REG_FWHW_TXQ_CTRL).
    *
    * ROLLBACK: from the first enabling write on, a failure must not leave a
-   * half-armed beacon behind - the chip beacons autonomously, and Jaguar2 has
-   * no teardown power-down to silence it. The touch is recorded BEFORE that
+   * half-armed beacon behind - the chip beacons autonomously, and on Jaguar2
+   * only the destructor's power-down silences it (Stop() leaves the chip up;
+   * DEVOURER_TEARDOWN_POWER_DOWN=0 skips it). The touch is recorded BEFORE that
    * write; a refused write (false) rolls back and returns false, a throw
    * rolls back and rethrows (rollback_beacon_arm_locked), and StopBeacon also
    * disarms a touched-but-never-armed beacon. The && chain stops at the first

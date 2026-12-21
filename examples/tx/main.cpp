@@ -2095,7 +2095,8 @@ int main(int argc, char **argv) {
       /* Three failures: `attempted` stays set so a later stop() tries again. */
       log->error("DEVOURER_TX_BEACON_TU: StopBeacon failed 3 times - the "
                  "beacon may keep airing until the adapter is re-enumerated "
-                 "or powered down (Jaguar2 has no teardown power-down)");
+                 "or powered down (Jaguar2 powers down as the device goes, "
+                 "unless DEVOURER_TEARDOWN_POWER_DOWN=0)");
     }
     /* The device is about to be destroyed: stop calling into it. */
     void detach() { dev = nullptr; }

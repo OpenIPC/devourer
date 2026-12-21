@@ -246,12 +246,10 @@ upstream USB 3 hub fails `set config` with `-ENOSPC`. The likely reading,
 not proven, is that the chip trained SuperSpeed with the hub and so had no
 reason to fall back to USB 2, while the host could not enumerate it there.
 
-In [one follow-up run at `772e0df`](https://github.com/OpenIPC/devourer/pull/619#pullrequestreview-6428855705),
-josephnef replugged the same TX50UH into the same port on that Linux 6.18
-host. The port had no `port/peer` link in sysfs. With
-`DEVOURER_KESTREL_USB3=1`, rxdemo refused the switch before either write.
-The `demo.usb3_switch` stage took 19 ms. The adapter stayed at USB 2
-(480 Mbit/s) and rxdemo continued to receive frames.
+After a replug, the same TX50UH in the same port on that host had no
+`port/peer` link in sysfs. With `DEVOURER_KESTREL_USB3=1`, rxdemo refused
+the switch before either write (`demo.usb3_switch` took 19 ms), and the
+adapter stayed at USB 2 (480 Mbit/s) and kept receiving.
 
 No Linux port with a SuperSpeed peer has been tested. Whether the check
 allows the switch there and whether the adapter then re-enumerates at
@@ -274,9 +272,10 @@ already been seen to bring it back at USB 3.
   open after a replug paid it. Whether that holds on other boards and hosts
   is unchecked.
 - **Limited coverage.** Every completed switch was one adapter on one
-  Windows host. On Linux only the writes and the departure have run,
-  before the `peer` check existed. The SuperSpeed comeback there (the
-  re-open, the match on another bus and the timings) is unverified. Other
+  Windows host. On Linux the writes and the departure ran once, and the
+  adapter was lost; the `peer` check ran once, and refused. A switch on a
+  port with a SuperSpeed peer and the SuperSpeed comeback there (the
+  re-open, the match on another bus and the timings) are unverified. Other
   boards, cables and hubs are not measured.
   The 8852CE is on PCIe, so it has nothing to switch.
 

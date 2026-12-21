@@ -588,8 +588,9 @@ MAC-latched `tsfl` RX timestamp — on the four Jaguar/Kestrel generations,
 auto-transmits at each TBTT with the live TSF stamped at the TX instant — the
 sub-µs downlink. The chip beacons **autonomously**, so `StopBeacon()` is what
 stops it mid-session; a session that ends via `Stop()` or destruction powers the
-chip down and takes the beacon with it (Jaguar1/Jaguar3 — Jaguar2 has no
-teardown power-down yet, so there it keeps airing until the adapter is
+chip down and takes the beacon with it (Jaguar1/Jaguar3. On Jaguar2 over USB
+only destruction does: `Stop()` leaves the chip up, and with
+`DEVOURER_TEARDOWN_POWER_DOWN=0` the beacon keeps airing until the adapter is
 re-enumerated).
 `UpdateBeaconPayload` swaps the airing content in place (frame-atomic on air,
 TBTT-quantized latency); `PinBeaconTbtt` steers the TBTT to an absolute TSF

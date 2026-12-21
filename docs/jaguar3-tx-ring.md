@@ -263,8 +263,8 @@ Jaguar2 `MAC_TRX_ENABLE` back at `0x0F`):
   (fault at 358 frames), which lands with the station-mode PR.
 - **But the LLT shows the mechanism, with a control.** `chipstate --pid
   0xb812 --pktbuf 1938`, read-only right after a 2000-frame beacon-armed run
-  (Jaguar2 stays powered after a session), 2 runs per arm, identical both
-  times:
+  (on Jaguar2 that run needs `DEVOURER_TEARDOWN_POWER_DOWN=0`, or the read
+  returns the power-down fill), 2 runs per arm, identical both times:
 
   | build | `LLT[1936]` | `LLT[1937]` | `LLT[1938]` | TX page 1938, first bytes |
   |---|---|---|---|---|
@@ -392,8 +392,9 @@ Available with this PR:
   terminated) and page 1938 not holding the beacon (`00 00 00 00 ...` on the
   8812BU). Measured 2 runs per arm (item 3). The read is only meaningful
   after a run past one traversal - `LLT[1937]` reads `0x792` at init either
-  way - and only where the chip stays up after the session: Jaguar2 (no
-  teardown power-down yet). Jaguar3's `Stop()` powers the chip down, so
+  way - and only where the chip stays up after the session: Jaguar2 with
+  `DEVOURER_TEARDOWN_POWER_DOWN=0` (its destructor powers a USB chip down
+  otherwise). Jaguar3's `Stop()` powers the chip down, so
   there it reads the power-down fill; `--mac-dump` adds the MAC registers.
 
 **Lands with the station-mode PR - not runnable on this branch:**

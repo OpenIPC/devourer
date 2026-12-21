@@ -145,3 +145,161 @@ and Linux hosts.
 (exit 1 on any). Run it against a build with the early `start_wp_drain()` in
 `BringUpMonitorOnce` removed to see the halt, and against the stock build for
 the drained arm.
+
+## The TX50UH came up at USB 2 and stayed there until switched
+
+### What the chip does
+
+Unless it says otherwise, what follows was seen on one TX50UH
+(`35bc:0101`) on one Windows 11 host. The switch was also tried on one Linux
+host, where it lost the adapter ("A failed switch can lose the adapter"
+below). Other 8852C boards, hosts, hubs and cables were not checked.
+
+Plugged into a USB 3 port, that adapter came up at USB 2.0 high speed. The
+link was 480 Mbit/s, and the SuperSpeed side of the port went unused. It
+moved to USB 3 only when asked to. The vendor driver asks with two byte
+writes to `R_AX_PAD_CTRL2` (0x00C4): the switch delay into byte 1 (0xC5),
+then `U2SWITCHU3` (0x0B) into byte 2 (0xC6) (`u2u3_switch_8852c` in
+`mac_8852c/_usb_8852c.c`). The vendor driver does this only when
+`rtw_switch_usb_mode` is set, and that option is off by default.
+
+After the write, the chip dropped off the bus within about 10 ms. It came
+back about 3 s later as a SuperSpeed device on a **different port**: from
+`Port_#0001` to `Port_#0003` of the same root hub. On Linux, the SuperSpeed
+side of a port is a separate bus. Writing `U3SWITCHU2` (0x17) to the same
+byte switched it back down. The mode-byte write can itself fail with a pipe
+error, because the device starts leaving during the transfer.
+
+The delay byte that was written (0x0F) was still there after the
+re-enumeration. After a power-on the chip reads 0x00 there, also on the two
+TX50UHs of the Linux host. After a replug, the adapter was back at USB 2.
+
+At USB 2, each register access was a control transfer of about 375 µs,
+against about 28 µs at USB 3. Bring-up and the FastRetune hop are made of
+those accesses, so they pay the difference.
+
+### What devourer does about it
+
+Nothing, by default. `devourer::kestrel_usb3_switch_reopen`
+(`src/kestrel/KestrelUsb3Switch.h`) is an opt-in helper. Call it on the
+handle that `claim_interface_reset_reopen` just claimed, before
+`CreateRadio`. In order:
+
+1. **Checks.** It returns 0 and changes nothing unless all of these hold:
+   - The device is an 8852C.
+   - It is at high speed.
+   - It has a USB port path.
+   - The bus could be listed.
+   - On Linux, the kernel pairs the port with a SuperSpeed one: the device's
+     `port/peer` link exists in sysfs. If sysfs is not readable, the helper
+     does not switch.
+2. **Writes the two bytes** over EP0. No firmware is needed.
+3. **Waits for the device to leave the bus.** If it never leaves, the helper
+   keeps the handle and lock. It returns the write error if there was one,
+   and 0 if not.
+4. **Waits for a device that matches this adapter.** `src/UsbReenum.h`
+   narrows the candidates. A candidate must have the same VID:PID, and must
+   be either:
+   - at a bus and port path no device held before the switch, or
+   - at the old path, once that path was seen empty.
+
+   The helper then checks the candidate's serial string and its PAD_CTRL2
+   delay byte. A chip that was not switched fails the delay-byte check: it
+   is ignored, and the helper keeps waiting. Two candidates at once fail
+   closed. Two adapters of the same model switched at the same time cannot
+   be told apart (the header says why), so switch one at a time.
+5. **Claims the device** without a reset. A claim that fails while the
+   device is still settling is retried until the timeout.
+
+A device that comes back at high speed on its old path would be taken, with
+a warning. That comeback has not been observed on any port, so it is not a
+fallback to count on. In the one failed switch seen, the device did not come
+back at all.
+
+rxdemo and txdemo call the helper only when `DEVOURER_KESTREL_USB3=1`. Any
+other value, empty included, leaves the adapter alone.
+
+Measured on that TX50UH and host, rear USB 3 port, the same build in both
+arms. Each switch was done with the helper or with the reverse write.
+
+| | USB 2 | USB 3 |
+|---|---|---|
+| `reglat` `rtw_read32`, 3000 reads | mean 375 µs, p99 414 | mean 30 µs, p50 28, p99 69 |
+| txdemo bring-up to first TX | 9.6 s | 1.2 s |
+| 149↔161 hop at 80 MHz, `fast_set_primary_80`, 118 hops | p50 19.0 ms, max 48 ms | p50 1.7 ms, max 2.4 ms |
+
+With `DEVOURER_KESTREL_USB3=1` starting from USB 2, the first TX came at
+4.3 s: 3.1 s for the switch and the comeback, then the 1.2 s bring-up.
+Across three runs, the device came back in 3.1 to 3.2 s. With the adapter
+already at USB 3, the helper left it alone.
+
+### A failed switch can lose the adapter
+
+On one Linux host (kernel 6.18), a TX50UH behind a two-level hub chain took
+the two writes, left the bus at once and never came back. The helper timed
+out at 10 s and rxdemo exited 1. The adapter was still absent 35 s later.
+Cycling port power with `uhubctl`, on its own hub and on the upstream one,
+did not bring it back: it needs a physical replug.
+
+The SuperSpeed side of that hub tree does not work on that host: the
+upstream USB 3 hub fails `set config` with `-ENOSPC`. The likely reading,
+not proven, is that the chip trained SuperSpeed with the hub and so had no
+reason to fall back to USB 2, while the host could not enumerate it there.
+
+After a replug, the same TX50UH in the same port on that host had no
+`port/peer` link in sysfs. With `DEVOURER_KESTREL_USB3=1`, rxdemo refused
+the switch before either write (`demo.usb3_switch` took 19 ms), and the
+adapter stayed at USB 2 (480 Mbit/s) and kept receiving.
+
+No Linux port with a SuperSpeed peer has been tested. Whether the check
+allows the switch there and whether the adapter then re-enumerates at
+SuperSpeed both remain unverified on Linux. The check cannot detect a bad
+cable or a later link failure, and it can refuse a good port the kernel
+did not pair. Windows and macOS have no such check. Do not turn the switch
+on for an adapter nobody can reach to replug, unless that same port has
+already been seen to bring it back at USB 3.
+
+### Residual cost
+
+- **USB 3 noise in 2.4 GHz.** A USB 3 link radiates broadband noise into
+  2.4 GHz. That is why the vendor driver switches back **down** to USB 2
+  whenever it scans 2.4 GHz or runs Bluetooth or P2P there. Devourer
+  measured none of this. Every number above is 5 GHz, so 2.4 GHz
+  sensitivity at USB 3 is unmeasured. A 2.4 GHz link should measure
+  delivery both ways before turning this on.
+- **The re-enumeration is not free.** It took about 3 s. On the adapter
+  tested, the chip stayed at USB 3 until it was unplugged, so only the first
+  open after a replug paid it. Whether that holds on other boards and hosts
+  is unchecked.
+- **Limited coverage.** Every completed switch was one adapter on one
+  Windows host. On Linux the writes and the departure ran once, and the
+  adapter was lost; the `peer` check ran once, and refused. A switch on a
+  port with a SuperSpeed peer and the SuperSpeed comeback there (the
+  re-open, the match on another bus and the timings) are unverified. Other
+  boards, cables and hubs are not measured.
+  The 8852CE is on PCIe, so it has nothing to switch.
+
+### Reproducer
+
+Only rxdemo and txdemo read `DEVOURER_KESTREL_USB3`. `kestrelprobe` and
+`reglat` measure whatever link the adapter is on. In order:
+
+1. Replug the adapter.
+2. Run `kestrelprobe id --vid 0x35bc --pid 0x0101` and check that it prints
+   `Running USB bus at 480MBit/s`.
+3. Run `reglat` with `DEVOURER_VID=0x35bc DEVOURER_PID=0x0101`. This gives
+   the USB 2 read numbers.
+4. Run txdemo with:
+
+   ```
+   DEVOURER_CHANNEL=149 DEVOURER_HOP_CHANNELS=149,161 DEVOURER_HOP_BW=80
+   DEVOURER_HOP_FAST=1 DEVOURER_HOP_DWELL_FRAMES=10 DEVOURER_HOP_ROUNDS=60
+   ```
+
+   Read `switch_us` from the `hop.dwell` events. This gives the USB 2 hop
+   numbers.
+5. Run the same txdemo again with `DEVOURER_KESTREL_USB3=1` added. This run
+   switches the adapter and gives the USB 3 hop numbers. If the adapter does
+   not come back, replug it.
+6. Without replugging, run `kestrelprobe` again (it should print
+   `5000MBit/s`), then `reglat` again.

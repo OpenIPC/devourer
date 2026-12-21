@@ -1306,6 +1306,14 @@ constexpr uint8_t USB_EP_LIST[7] = {0x5, 0x6, 0x7, 0x9, 0xA, 0xB, 0xC};
 constexpr uint32_t MAC_AX_USB3 = 3;
 constexpr uint32_t MAC_AX_USB2 = 2;
 constexpr uint32_t MAC_AX_USB11 = 1;
+/* USB mode switch (u2u3_switch_8852c, mac_8852c/_usb_8852c.c; values from
+ * mac_ax/_usb.h, USB_SWITCH_DELAY as built without CONFIG_FT_SUPPORT): byte 1
+ * of PAD_CTRL2 is the switch delay, byte 2 the target mode. Writing the mode
+ * byte makes the chip drop off the bus and re-enumerate in that mode. */
+constexpr uint16_t R_AX_PAD_CTRL2 = 0x00C4;
+constexpr uint8_t USB_SWITCH_DELAY = 0xF;
+constexpr uint8_t U2SWITCHU3 = 0xB;
+constexpr uint8_t U3SWITCHU2 = 0x17;
 
 /* ---- MAC TRX init (M2a; trxcfg.c, mac_reg_ax.h) ---- */
 constexpr uint32_t TRXCFG_WAIT_CNT = 2000;

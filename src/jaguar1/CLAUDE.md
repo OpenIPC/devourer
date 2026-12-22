@@ -77,7 +77,13 @@ halt the MAC engines (`REG_CR`, `REG_RCR`), then the die's card-disable power
 sequence via the existing `HalPwrSeqCmdParsing` (`rtl8812_card_disable_flow` /
 `rtl8814A_` / `rtl8821A_`, dispatched exactly like `InitPowerOn` dispatches the
 enable flows). Both call sites are best-effort — a chip already off the bus
-makes the writes fail, which is fine on a teardown path.
+makes the writes fail, which is fine on a teardown path. On the 8812/8821
+`PowerOff()` follows the kernel's `hal_poweroff_8812au`: it skips the
+card-disable when the session never powered the MAC on, and clears
+`APDM_HPDN` (0x04 BIT15) around the flow. An RTL8812AU-VS (0bda:881a) has that
+bit set from EFUSE; without the clear it dropped off USB at every stop, and a
+card-disable on its unpowered MAC latched 0x05=0x83, which no enable flow
+(ours or the kernel's) could leave until a power cycle.
 
 This is not tidiness: left in ACT the chip keeps its RF front end live
 indefinitely after the owning process exits, and an autonomously-airing beacon

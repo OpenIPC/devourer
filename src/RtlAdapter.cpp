@@ -119,7 +119,23 @@ void RtlAdapter::rtl8812au_hw_reset() {
     /* reset TRX path */
     rtw_write16(REG_CR, 0);
 
-    /* reset MAC */
+    /* reset MAC
+     *
+     * An APFM_OFF request while APDM_HPDN (0x04 BIT15) is set takes the die
+     * into HW power down instead of MAC-off. The RTL8812AU-VS (0bda:881a) sets
+     * that bit from EFUSE (the 0bda:8812 leaves it clear), so it dropped off
+     * USB here at every init of a chip left powered by its previous owner:
+     * measured MCUFWDL=0xC6, APS_FSMCO=0x20028012, and the read of 0x05 below
+     * failed with LIBUSB_ERROR_IO. The kernel's rtl8812au_hw_reset has the
+     * same code; its own power-off clears MCUFWDL, so it only reaches this
+     * after an unclean stop. Clear the bit around the reset, as PowerOff does
+     * around the card-disable flow, and restore it afterwards. */
+    const uint16_t fsmco = rtw_read16(REG_APS_FSMCO);
+    if ((fsmco & APDM_HPDN) &&
+        !rtw_write16(REG_APS_FSMCO, (uint16_t)(fsmco & ~APDM_HPDN))) {
+      _logger->warn("hw_reset: clearing APDM_HPDN failed; the MAC reset may "
+                    "power the adapter down and drop it off USB");
+    }
     reg_val = rtw_read8(REG_APS_FSMCO + 1);
     reg_val |= BIT1;
     rtw_write8(REG_APS_FSMCO + 1,
@@ -136,6 +152,10 @@ void RtlAdapter::rtl8812au_hw_reset() {
     reg_val |= BIT0;
     rtw_write8(REG_APS_FSMCO + 1,
                (uint8_t)reg_val); /* reg0x5[0] ,auto FSM on */
+    if (fsmco & APDM_HPDN) {
+      rtw_write16(REG_APS_FSMCO,
+                  (uint16_t)(rtw_read16(REG_APS_FSMCO) | APDM_HPDN));
+    }
 
     reg_val = rtw_read8(REG_SYS_FUNC_EN + 1);
     reg_val = (uint8_t)(reg_val & ~(BIT4 | BIT7));

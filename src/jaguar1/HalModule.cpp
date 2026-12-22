@@ -124,6 +124,7 @@ bool HalModule::rtl8812au_hal_init(uint8_t init_channel) {
   _logger->info("power-on :REG_SYS_CLKR 0x09=0x{:X}. REG_CR 0x100=0x{:X}",
                 (int)value8, (int)regCr);
   const bool macAlreadyOn = (value8 & BIT3) != 0 && (regCr != 0 && regCr != 0xEA);
+  _macFoundOn = macAlreadyOn;
   if (macAlreadyOn) {
     /* pHalData.bMACFuncEnable = TRUE; */
     _logger->info("MAC has already power on");
@@ -715,18 +716,25 @@ bool HalModule::PowerOff() {
    *
    * The 8814A powers on inside its firmware download, never through
    * InitPowerOn, so _macPwrCtrlOn says nothing about it: keep its teardown
-   * unconditional. */
+   * unconditional. A MAC found powered at init (_macFoundOn) is disabled
+   * even when this session's InitPowerOn did not complete. */
   const bool kernel_8812_poweroff =
       _eepromManager->version_id.ICType != CHIP_8814A;
-  if (kernel_8812_poweroff && !_macPwrCtrlOn) {
+  if (kernel_8812_poweroff && !_macPwrCtrlOn && !_macFoundOn) {
     _logger->info("PowerOff: MAC was never powered on, card-disable skipped");
     return true;
   }
   const uint16_t fsmco_before =
       kernel_8812_poweroff ? _device.rtw_read16(REG_APS_FSMCO) : 0;
-  if (fsmco_before & APDM_HPDN) {
-    _device.rtw_write16(REG_APS_FSMCO,
-                        (uint16_t)(fsmco_before & ~APDM_HPDN));
+  /* A failed clear is logged, and the card-disable still runs: powering the
+   * RF front end down matters more than the adapter staying enumerated, and a
+   * register write that fails here usually means the device is already
+   * leaving the bus. */
+  if ((fsmco_before & APDM_HPDN) &&
+      !_device.rtw_write16(REG_APS_FSMCO,
+                           (uint16_t)(fsmco_before & ~APDM_HPDN))) {
+    _logger->warn("PowerOff: clearing APDM_HPDN failed; the card-disable may "
+                  "drop the adapter off USB");
   }
   const bool ok = HalPwrSeqCmdParsing(disable_flow);
   if (!ok) {
@@ -754,6 +762,7 @@ bool HalModule::PowerOff() {
    * assumes, so clear the latch — otherwise a re-init on this same HalModule
    * would skip the power-on sequence and bring up a half-powered chip. */
   _macPwrCtrlOn = false;
+  _macFoundOn = false;
   return ok;
 }
 
@@ -963,8 +972,10 @@ bool HalModule::HalPwrSeqCmdParsing(WLAN_PWR_CFG *PwrSeqCmd) {
 
       maxPollingCnt = 5000;
 
+      uint8_t polled = 0;
       do {
         auto value = _device.rtw_read8(offset);
+        polled = value;
 
         value = (uint8_t)(value & PwrCfgCmd.msk);
         if (value == ((PwrCfgCmd.value) & PwrCfgCmd.msk)) {
@@ -980,7 +991,9 @@ bool HalModule::HalPwrSeqCmdParsing(WLAN_PWR_CFG *PwrSeqCmd) {
         if (pollingCount++ > maxPollingCnt) {
           _logger->error("HalPwrSeqCmdParsing: poll failed at step {} offset "
                          "0x{:04X}: read 0x{:02X} & mask 0x{:02X}, want 0x{:02X}",
-                         AryIdx, offset, (int)_device.rtw_read8(offset),
+                         /* The loop's own read: another control transfer
+                          * here could throw before the retry below. */
+                         AryIdx, offset, (int)polled,
                          (int)PwrCfgCmd.msk,
                          (int)(PwrCfgCmd.value & PwrCfgCmd.msk));
 

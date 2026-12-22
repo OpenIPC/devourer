@@ -32,6 +32,17 @@ methods), `RadioManagementModule` (channel/BW/TX power, up to 4 RF paths),
   rising delta is the early warning, hence bucketed status rather than a
   fake temperature. On the 8814 the EFUSE baseline is read at the 8812
   offset, so absolute delta may be off; the trend is valid.
+- **CCK RX power is not in the per-path gain bytes.** A CCK frame's
+  PHY status reuses the OFDM layout's bytes with other meanings: the power is
+  the AGC report in byte 5 (`CckRssi.h`, the vendor's per-LNA table, one for
+  all three dies), and `gain_trsw`, SNR, EVM and the CFO tail are not written
+  for the frame. `FrameParser` therefore reports CCK as path-A power only
+  (`rssi[0]`, the rest 0), like the HalMAC generations' CCK page. Measured on
+  one 8812AU against ambient 2.4 GHz transmitters: the AGC-report figure holds
+  each transmitter to 1-4 dB sd at levels 30 dB apart, where `gain_trsw` read
+  about -80 dBm +/- 18 for every one of them. Its absolute level is the
+  vendor table's, not cross-checked here against an OFDM frame from the same
+  transmitter, and it floors at -94 dBm.
 - The 8812A/8821A have no LA capture block (the 8814A does).
 - The 8821A's VHT-LDPC RX is broken (field-reported; HT-LDPC fine); the
   8814A decodes LDPC but reports no per-frame flag (`ldpc_rx_flag=0`,

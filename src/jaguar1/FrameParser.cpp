@@ -1,5 +1,6 @@
 #include "FrameParser.h"
 
+#include "CckRssi.h"
 #include "RxParseAbort.h" /* rx.parse_abort — abandoned-aggregate event */
 
 #define CONFIG_USB_RX_AGGREGATION 1
@@ -239,10 +240,24 @@ std::vector<Packet> FrameParser::recvbuf2recvframe(std::span<uint8_t> ptr) {
        * decodes stale RSSI/SNR/EVM/CFO — including the per-chain values the
        * 8814AU spatial-diversity work reads. The size check still guards the
        * tail over-read it was added for. */
+      bool have_physt = false;
       if (pattrib.physt && pattrib.drvinfo_sz >= sizeof(driver_data) &&
           pbuf.size() >= RXDESC_SIZE + sizeof(driver_data)) {
         memcpy(static_cast<void *>(&driver_data), pbuf.data() + RXDESC_SIZE,
                sizeof(driver_data));
+        have_physt = true;
+      }
+      /* A CCK frame's report is a different layout behind the same bytes: the
+       * one power figure is the AGC report in cfosho[0], and the per-path
+       * gain, SNR, EVM and CFO slots are not measurements of this frame
+       * (CckRssi.h). Path A carries the power, as on the HalMAC generations'
+       * CCK page; everything else stays 0, which every accumulator reads as
+       * "not reported". */
+      if (have_physt &&
+          devourer::jaguar1::is_cck_desc_rate(pattrib.data_rate)) {
+        const uint8_t agc_rpt = static_cast<uint8_t>(driver_data.cfosho[0]);
+        driver_data = {};
+        driver_data.gain_trsw[0] = devourer::jaguar1::cck_rssi_raw(agc_rpt);
       }
       ret.back().RxAtrib.rssi[0] = driver_data.gain_trsw[0];
       ret.back().RxAtrib.rssi[1] = driver_data.gain_trsw[1];

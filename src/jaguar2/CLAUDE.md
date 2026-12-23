@@ -180,6 +180,19 @@ Jaguar1 (shared `PhyTableLoader`).
   bisected on the 8822C only) at 358 frames, then every bulk-OUT timed out;
   with `0xFF`, 4000/4000 clean and `LLT[1937] = 0` by the end of the run.
   The 8821C and the PCIe 8821CE ride the same constant and are unverified.
+- **An 8812BU register write can store something else, with no error**: what the
+  control transfer before it carried (a read's answer, another write's value).
+  Measured with traffic: 1466 of 801 940 writes on the receiving end, 14 of
+  762 101 on the sending one, 1-byte writes too; plain reads never in about 8
+  million. One dword read-modify-write every 100 ms was enough to clear
+  `0x9a4[31]` in the field: TX silent, RX fine. So what the driver writes again
+  and again on its own (DIG, the 8822B thermal tracker) writes only the byte or
+  half-word it means, with the BB table's bits around it, and puts it right on
+  a later pass; keep new periodic writes to that
+  (`tests/jaguar2_periodic_writes_selftest.cpp`). Occasional writes (retune, TX
+  power, busy window, the opt-in CFO tracker) stay exposed. None seen on one
+  8812AU, 8812EU, 8812CU, MT7612U and 8733BU each; the 8821C is unmeasured and
+  its thermal tracker is as it was.
 - **Runtime threads must survive a failed register read** (the guards: the
   DIG / thermal-track loops in `RtlJaguar2Device.cpp`). Before them, an
   uncaught `rtw_read: iostream error` in the DIG thread terminated an 8812BU AP

@@ -2704,8 +2704,8 @@ void HalJaguar2::apply_tx_power(uint8_t channel, uint8_t bw, uint8_t rfe_type,
  *
  * Only the BYTE that holds each bit is written, never the dword, with its other
  * bits as the BB table has them (the same on both chips). On an 8812BU with
- * traffic, a register write now and then stores the answer of the control read
- * before it instead of the value sent, with no error. This runs every ~100 ms,
+ * traffic, a register write now and then stores what the control transfer before
+ * it carried instead of the value sent, with no error. This runs every ~100 ms,
  * so it met that: 0x9a4 took 0x990's value, which clears 0x9a4[31] (DAC clock
  * select), and the read-modify-write kept it so: TX silent until the next init,
  * RX going on. A byte write cannot reach that bit, and the next step puts a

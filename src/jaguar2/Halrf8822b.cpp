@@ -824,12 +824,12 @@ void Halrf8822b::pwr_track(int current_ofdm_index) {
       _pt_last_swing[p] = swing;
     }
     /* Also when nothing moved: it writes only what is not as it should be, so a
-     * write that threw (the thermal thread skips the tick) is made up for. */
+     * tick cut short by a failed read (the thermal thread skips it) or a write
+     * that did not land is made up for. */
     pwr_track_write(static_cast<uint8_t>(p));
-    if (!moved)
-      continue;
-    _logger->info("Jaguar2 8822B thermal-track: path{} avg={} d={} swing={}",
-                  p, avg, delta, swing);
+    if (moved)
+      _logger->info("Jaguar2 8822B thermal-track: path{} avg={} d={} swing={}",
+                    p, avg, delta, swing);
   }
 }
 

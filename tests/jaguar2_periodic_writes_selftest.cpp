@@ -1,7 +1,7 @@
 /* What the driver writes to an 8822B again and again on its own - dig_step()'s
  * counter reset and gain, and the thermal tracker's two fields - against a chip whose register writes can
- * go wrong: the register takes the answer of the control read before instead of
- * the value sent, and no error is reported. Seen on an RTL8812BU: 0x9a4 took
+ * go wrong: the register takes what the control transfer before carried instead
+ * of the value sent, and no error is reported. Seen on an RTL8812BU: 0x9a4 took
  * 0x990's 0x2710c350 and TX was silent until the next init (0x9a4[31] is the
  * DAC clock select).
  *
@@ -20,6 +20,11 @@
 #include "RtlAdapter.h"
 #include "jaguar2/HalJaguar2.h"
 #include "jaguar2/Halrf8822b.h"
+
+#include "Hal8822b_PhyTables.h"
+#if defined(DEVOURER_HAVE_JAGUAR2_8821C)
+#include "Hal8821c_PhyTables.h"
+#endif
 
 static int failures = 0;
 
@@ -140,10 +145,66 @@ void thermal(const std::shared_ptr<Logger> &logger) {
   CHECK(writes > 0 && writes < 40);
 }
 
+/* The bits the driver writes as constants are the BB table's. */
+template <typename Len>
+void table(const uint32_t *t, Len len, bool thermal_too) {
+  struct { uint32_t reg, mask, value; } const want[] = {
+      {0x9a4, 0x00fd0000, 0},          {0xa2c, 0x00007f00, 0},
+      {0xb58, 0x000000fe, 0x08},       {0xc50, 0x00000080, 0},
+      {0xe50, 0x00000080, 0},          {0xc94, 0xc1000000, 0x01000000},
+      {0xe94, 0xc1000000, 0x01000000}, {0xc1c, 0x001f0000, 0x00040000},
+      {0xe1c, 0x001f0000, 0x00040000}};
+  for (const auto &w : want) {
+    if (!thermal_too && ((w.reg & 0xff) == 0x94 || (w.reg & 0xff) == 0x1c))
+      continue;
+    int seen = 0;
+    for (size_t i = 0; i + 1 < static_cast<size_t>(len); i += 2)
+      if (t[i] == w.reg) {
+        seen++;
+        CHECK((t[i + 1] & w.mask) == w.value);
+      }
+    CHECK(seen > 0);
+  }
+}
+
+/* What the tracker decides, as it was before it wrote by the byte; and wrong
+ * bits next to a field, with the field itself right. */
+void thermal_values(const std::shared_ptr<Logger> &logger) {
+  struct { int ofdm; uint32_t meter, c94, e94, c1c; } const want[] = {
+      {30, 38, 0x0d000100, 0x0f000100, 0x40040053},
+      {58, 26, 0x01000100, 0x01000100, 0x35e40053}};
+  for (const auto &w : want) {
+    auto regs = std::make_shared<FaultyRegs>();
+    regs->set(0xc94, 0x01000100, 4);
+    regs->set(0xe94, 0x01000100, 4);
+    regs->set(0xc1c, 0x40040053, 4);
+    regs->set(0xe1c, 0x40040053, 4);
+    jaguar2::Halrf8822b rf(RtlAdapter(regs, logger), logger, 1, true);
+    rf.set_pwr_track_ctx(30, 36);
+    regs->set(0x2908, w.meter << 10, 4);
+    const auto right = [&] {
+      for (int i = 0; i < 4; i++)
+        rf.pwr_track(w.ofdm);
+      CHECK(regs->get(0xc94, 4) == w.c94 && regs->get(0xe94, 4) == w.e94);
+      CHECK(regs->get(0xc1c, 4) == w.c1c && regs->get(0xe1c, 4) == w.c1c);
+    };
+    right();
+    regs->set(0xe94, w.e94 ^ 0x80000000, 4);
+    regs->set(0xe1c, w.c1c ^ 0x00100000, 4);
+    right();
+  }
+}
+
 } // namespace
 
 int main() {
   auto logger = std::make_shared<Logger>();
+  logger->set_level(Logger::Level::Warn);
+  table(array_mp_8822b_phy_reg, array_mp_8822b_phy_reg_len, true);
+#if defined(DEVOURER_HAVE_JAGUAR2_8821C)
+  table(array_mp_8821c_phy_reg, array_mp_8821c_phy_reg_len, false);
+#endif
+  thermal_values(logger);
   int writes = 0;
   /* 0x990's value while linked, all ones and zeros: what a read before may
    * have answered, this thread's or another's. */
@@ -177,6 +238,9 @@ int main() {
         hal.dig_step();
       CHECK(regs->get(0xc50, 4) == ((kGain & ~0xffu) | 0x1c));
       CHECK(!two || regs->get(0xe50, 4) == ((kGain & ~0xffu) | 0x1c));
+      regs->set(0xc50, (kGain & ~0xffu) | 0x9c, 4); /* only bit 7 is wrong */
+      hal.dig_step();
+      CHECK(regs->get(0xc50, 4) == ((kGain & ~0xffu) | 0x1c));
       const int steady = regs->writes;
       hal.dig_step(); /* on its gain: the reset's six writes and no more */
       CHECK(regs->writes == steady + 6);
@@ -198,13 +262,13 @@ int main() {
           }
           return n;
         };
-        CHECK(flips(regs->v9a4, k9a4, 1u << 17) == 48);
-        CHECK(flips(regs->va2c, kA2c, 1u << 15) == 48);
-        CHECK(flips(regs->vb58, kB58, 1u) == 48);
+        CHECK(flips(regs->v9a4, k9a4, 1u << 17) == 50);
+        CHECK(flips(regs->va2c, kA2c, 1u << 15) == 50);
+        CHECK(flips(regs->vb58, kB58, 1u) == 50);
       }
     }
   CHECK(writes > 0 && writes < 40); /* so every write had its turn */
   thermal(logger);
-  std::printf("jaguar2_dig_reset: %s\n", failures ? "FAILED" : "ok");
+  std::printf("jaguar2_periodic_writes: %s\n", failures ? "FAILED" : "ok");
   return failures ? 1 : 0;
 }

@@ -35,8 +35,8 @@ public:
   void pwr_track(int current_ofdm_index) override;
 
 private:
-  /* MIX_MODE split (get_mix_mode_tx_agc_bb_swing_offset_8822b) + register
-   * write for one path: coarse swing -> 0xc94/0xe94[29:25] TXAGC, remnant ->
+  /* MIX_MODE split (get_mix_mode_tx_agc_bb_swing_offset_8822b) for one path,
+   * then the write of what is not there yet: coarse swing -> 0xc94/0xe94[29:25] TXAGC, remnant ->
    * 0xc1c/0xe1c[31:21] BB scale via tx_scaling_table_jaguar. */
   void pwr_track_target(uint8_t path, int swing, int current_ofdm_index);
   void pwr_track_write(uint8_t path);
@@ -113,7 +113,7 @@ private:
   uint8_t _pt_default_ofdm = 24; /* reverse-mapped 0xc1c[31:21]; 24 = 0 dB */
   int _pt_avg[2][4] = {};        /* AVG_THERMAL_NUM_8822B=4 rolling window */
   int _pt_avg_idx[2] = {};
-  int _pt_last_swing[2] = {0x7fffffff, 0x7fffffff}; /* write-on-change */
+  int _pt_last_swing[2] = {0x7fffffff, 0x7fffffff}; /* new target on change */
 };
 
 } /* namespace jaguar2 */

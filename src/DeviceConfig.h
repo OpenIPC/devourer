@@ -543,6 +543,12 @@ struct DeviceConfig {
      * floor clamps IGI down to the DIG window top. For IGI that stays exactly
      * where the host put it, also set DEVOURER_WIDE_TX_IGI_FLOOR=0. */
     bool skip_dig = false;
+    /* env: DEVOURER_PRIME_WRITES — RTL8822B over USB: once the chip is up, each
+     * register write's value goes to a scratch register first (default ON; "0"
+     * disables). With traffic this chip sometimes stores the data of the
+     * control transfer before a write in place of the write's own
+     * (WritePrime.h). Costs one more control transfer per write. */
+    bool prime_writes = true;
     /* env: DEVOURER_THERMAL_TRACK — Jaguar2 thermal TX-power tracking
      * (default ON; "0" disables). A ~2 s tick reads the RF 0x42 thermal
      * meter, computes the delta vs the efuse baseline, and writes the vendor

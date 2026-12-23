@@ -37,6 +37,13 @@ extern "C" {
 #include "ieee80211_radiotap.h" /* MRateToHwRate + radiotap iterator */
 }
 
+/* Where a register write's value goes first (WritePrime.h):
+ * REG_MSG2_8822B, which neither this driver nor the vendor's 8822B code uses
+ * and that the firmware holds no pointer to (it does to MSG3 and MSG5; MSG5 holds two
+ * of its counters). On two 8812BUs it read 0 after bring-up, held all 32 bits,
+ * and nothing changed it in 30 s of traffic. */
+static constexpr uint16_t kWritePrimeScratch = 0x11F0;
+
 RtlJaguar2Device::RtlJaguar2Device(RtlAdapter device, Logger_t logger,
                                    jaguar2::ChipVariant variant,
                                    devourer::DeviceConfig cfg)
@@ -85,6 +92,7 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
   const uint8_t bw_final = static_cast<uint8_t>(channel.ChannelWidth);
   const bool nb = (bw_final == 5 || bw_final == 6);
   _hal.coex_forget();
+  _device.set_write_prime(0); /* the power cycle below takes the scratch away */
   const uint8_t bw = nb ? 0 : bw_final;
   /* DLFW download BEFORE trx/queue config (HalMAC order): running init_trx first
    * over-allocates the FIFOPAGE queues and wedges the DLFW bcn-valid.
@@ -264,6 +272,10 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
     _hal.coex_wlan_only(channel.Channel > 14);
   else
     _logger->info("Jaguar2: coex WL grant SKIPPED (tuning.skip_coex)");
+  /* Before the first frame: only a busy chip stores wrong writes. */
+  if (_variant == jaguar2::ChipVariant::C8822B && _device.is_usb() &&
+      _cfg.tuning.prime_writes)
+    _device.set_write_prime(kWritePrimeScratch);
   _hal.enable_rx(); /* CR MACTX|MACRX + RCR + IGI — enables both TX and RX */
   if (nb) {
     /* The end-of-bring-up narrowband re-clock (see the top of this function).
@@ -866,6 +878,7 @@ void RtlJaguar2Device::pcie_quiesce() {
 void RtlJaguar2Device::power_down_locked() {
   _device.rtw_write32(0x0608, 0); /* RCR: accept nothing more */
   _device.rtw_write16(0x0100, 0); /* CR: MACRXEN/MACTXEN off */
+  _device.set_write_prime(0);     /* quiet from here, and the MAC goes away */
   _hal.power_off();               /* card-disable */
 }
 

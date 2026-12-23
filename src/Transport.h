@@ -93,6 +93,10 @@ public:
   virtual void write_batch_begin() {}
   virtual bool write_batch_end() { return true; }
   virtual void flush_writes() {}
+  /* Send each register write's value to `scratch` first; 0 = off. For the
+   * RTL8822B over USB (WritePrime.h). Not for use with a write batch: queued
+   * writes do not take part. No-op on PCIe. */
+  virtual void set_write_prime(uint16_t scratch) { (void)scratch; }
   /* Register transfers (reads + writes) this transport instance has issued
    * so far — the unit a USB bring-up is paid in. InitTimer differences it
    * per stage. Per instance, never process-wide. 0 where the notion does

@@ -18,6 +18,7 @@
 
 #include "DeviceConfig.h"
 #include "Transport.h"
+#include "WritePrime.h"
 #include "logger.h"
 
 namespace devourer {
@@ -61,13 +62,9 @@ public:
     if (_batch && async_write(static_cast<uint16_t>(addr & 0xFFFF),
                               static_cast<uint16_t>(addr >> 16), &v, sizeof(v)))
       return true;
-    _ctrl_xfers.fetch_add(1, std::memory_order_relaxed);
-    const bool ok =
-        libusb_control_transfer(
-               _dev_handle, REALTEK_USB_VENQT_WRITE, 5,
-               static_cast<uint16_t>(addr & 0xFFFF),
-               static_cast<uint16_t>(addr >> 16), (uint8_t *)&v, sizeof(v),
-               USB_TIMEOUT) == static_cast<int>(sizeof(v));
+    const bool ok = ctrl_out(static_cast<uint16_t>(addr & 0xFFFF),
+                             static_cast<uint16_t>(addr >> 16), &v,
+                             sizeof(v)) == static_cast<int>(sizeof(v));
     /* Only a fallback that ALSO failed is a batch write error; a refused
      * async submit that the synchronous path completed is not. */
     if (!ok && _batch_open)
@@ -94,12 +91,9 @@ public:
       _logger->error("USB: pipelined read32_wide(0x{:05x}) failed; reading "
                      "synchronously", addr);
     }
-    _ctrl_xfers.fetch_add(1, std::memory_order_relaxed);
-    if (libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_READ, 5,
-                                static_cast<uint16_t>(addr & 0xFFFF),
-                                static_cast<uint16_t>(addr >> 16),
-                                (uint8_t *)&data, sizeof(data),
-                                USB_TIMEOUT) != static_cast<int>(sizeof(data)))
+    if (ctrl_in(static_cast<uint16_t>(addr & 0xFFFF),
+                static_cast<uint16_t>(addr >> 16), &data,
+                sizeof(data)) != static_cast<int>(sizeof(data)))
       return false;
     out = data;
     return true;
@@ -108,6 +102,9 @@ public:
   void write_batch_begin() override;
   bool write_batch_end() override;
   void flush_writes() override;
+  void set_write_prime(uint16_t scratch) override {
+    _prime.set_scratch(scratch);
+  }
   uint64_t ctrl_xfers() const override {
     return _ctrl_xfers.load(std::memory_order_relaxed);
   }
@@ -132,6 +129,28 @@ public:
   TxStats tx_stats() const override;
 
 private:
+  /* Every synchronous register transfer goes through these two, so that
+   * WritePrime can keep a write next to its scratch write. */
+  int ctrl_xfer(uint8_t type, uint16_t value, uint16_t index, void *data,
+                size_t n) {
+    _ctrl_xfers.fetch_add(1, std::memory_order_relaxed);
+    return libusb_control_transfer(
+        _dev_handle, type, 5, value, index, static_cast<uint8_t *>(data),
+        static_cast<uint16_t>(n), USB_TIMEOUT);
+  }
+  int ctrl_out(uint16_t value, uint16_t index, void *data, size_t n) {
+    return _prime.write(value, index, data, n,
+                        [this](uint16_t v, uint16_t i, void *d, size_t len) {
+                          return ctrl_xfer(REALTEK_USB_VENQT_WRITE, v, i, d, len);
+                        });
+  }
+  int ctrl_in(uint16_t value, uint16_t index, void *data, size_t n) {
+    return _prime.read(value, index, data, n,
+                       [this](uint16_t v, uint16_t i, void *d, size_t len) {
+                         return ctrl_xfer(REALTEK_USB_VENQT_READ, v, i, d, len);
+                       });
+  }
+  WritePrime _prime;
   template <typename T> T ctrl_read(uint16_t reg);
   template <typename T> bool ctrl_write(uint16_t reg, T value);
   /* Pipelined-write machinery (see ITransport::write_batch_begin). */
@@ -318,10 +337,7 @@ template <typename T> T UsbTransport::ctrl_read(uint16_t reg_num) {
     _logger->error("rtw_read({:04x}) pipelined failed; reading synchronously",
                    reg_num);
   }
-  _ctrl_xfers.fetch_add(1, std::memory_order_relaxed);
-  const int rc = libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_READ,
-                                         5, reg_num, 0, (uint8_t *)&data,
-                                         sizeof(T), USB_TIMEOUT);
+  const int rc = ctrl_in(reg_num, 0, &data, sizeof(T));
   if (rc == static_cast<int>(sizeof(T)))
     return data;
   /* The rc is the diagnosis: LIBUSB_ERROR_PIPE is the device stalling the
@@ -337,11 +353,8 @@ template <typename T> bool UsbTransport::ctrl_write(uint16_t reg_num, T value) {
   /* Unsubmittable pipelined write -> synchronous, in order (see write32_wide). */
   if (_batch && async_write(reg_num, 0, &value, sizeof(T)))
     return true;
-  _ctrl_xfers.fetch_add(1, std::memory_order_relaxed);
   const bool ok =
-      libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_WRITE, 5, reg_num,
-                              0, (uint8_t *)&value, sizeof(T),
-                              USB_TIMEOUT) == sizeof(T);
+      ctrl_out(reg_num, 0, &value, sizeof(T)) == static_cast<int>(sizeof(T));
   if (!ok && _batch_open)
     _aw->write_errors++; /* the fallback failed too (see write32_wide) */
   return ok;

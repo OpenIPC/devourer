@@ -146,6 +146,8 @@ inline void rx_consume(AsyncRxShared *s, const uint8_t *buf, int len) {
 }
 
 extern "C" void LIBUSB_CALL devourer_rx_cb(libusb_transfer *t) {
+  /* The packet callback below may touch registers (cfo_track does). */
+  const WritePrime::InCallback in_callback;
   auto *s = static_cast<AsyncRxShared *>(t->user_data);
   if (t->status == LIBUSB_TRANSFER_NO_DEVICE)
     s->dead.store(true, std::memory_order_relaxed);
@@ -716,13 +718,12 @@ bool UsbTransport::async_submit(AsyncWrite *w) {
 }
 
 bool UsbTransport::write_bytes(uint16_t reg_num, const uint8_t *ptr, size_t n) {
-  /* A vendor control transfer like any other -- counted so an InitTimer stage
-   * that downloads firmware this way reports what it actually spent. */
-  _ctrl_xfers.fetch_add(1, std::memory_order_relaxed);
+  /* A vendor control transfer like any other -- counted (ctrl_xfer) so an
+   * InitTimer stage that downloads firmware this way reports what it actually
+   * spent. */
   flush_writes();
-  return libusb_control_transfer(_dev_handle, REALTEK_USB_VENQT_WRITE, 5,
-                                 reg_num, 0, const_cast<uint8_t *>(ptr), n,
-                                 USB_TIMEOUT) == static_cast<int>(n);
+  return ctrl_out(reg_num, 0, const_cast<uint8_t *>(ptr), n) ==
+         static_cast<int>(n);
 }
 
 void UsbTransport::rx_loop(

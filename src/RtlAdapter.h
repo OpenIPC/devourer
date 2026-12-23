@@ -95,6 +95,8 @@ public:
   void write_batch_begin() { _transport->write_batch_begin(); }
   bool write_batch_end() { return _transport->write_batch_end(); }
   void flush_writes() { _transport->flush_writes(); }
+  /* See ITransport::set_write_prime. */
+  void set_write_prime(uint16_t scratch) { _transport->set_write_prime(scratch); }
   uint64_t ctrl_xfers() const { return _transport->ctrl_xfers(); }
 
   /* Kernel-style async RX: keep n_urbs concurrent bulk-IN transfers in flight

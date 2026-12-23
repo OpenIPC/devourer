@@ -1433,6 +1433,16 @@ target_link_libraries(AckResponderSelftest PRIVATE devourer PkgConfig::libusb)
 
 add_test(NAME ack_responder_recipe COMMAND AckResponderSelftest)
 
+# Headless guard for WritePrime (RTL8822B over USB): against a chip where every
+# register write stores the data of the transfer before it, and with other
+# threads reading and writing, each register still gets its own value.
+find_package(Threads REQUIRED)
+add_executable(WritePrimeSelftest tests/write_prime_selftest.cpp)
+target_compile_features(WritePrimeSelftest PRIVATE cxx_std_20)
+target_include_directories(WritePrimeSelftest PRIVATE src)
+target_link_libraries(WritePrimeSelftest PRIVATE Threads::Threads)
+add_test(NAME write_prime COMMAND WritePrimeSelftest)
+
 # Headless guard for the Realtek station arm (src/StationArm.h over the
 # AckResponder.h station recipe) - the Jaguar1/2/3 half of
 # IRadio::SetStationIdentity: the exact registers armed and restored, every

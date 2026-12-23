@@ -189,6 +189,12 @@ Jaguar1 (shared `PhyTableLoader`).
   one control read a minute failed while the chip worked on, and an unguarded
   `GetTxDmaStatus` poll killed that AP at minute 9. The poller contract is at
   `IRtlRadio::GetTxDmaStatus`.
+- **A register write on a busy 8812BU can store the wrong data, with no error:**
+  what the control transfer before it carried. About 0.2 % of writes while
+  receiving, 0.005 % while sending, none idle. `src/WritePrime.h` sends each
+  value to `0x11F0` first (8822B over USB, on from `enable_rx()` to
+  power-down). Another program reading the adapter is outside its lock. The
+  8821C was not measured and stays off.
 - **Under co-channel saturation, a failed 8812BU register read is the device
   stalling the request.** One 8812BU at USB 3, ch 149 HT40+, an 8812EU 50 cm
   away injecting MCS1/40 at saturation (-10 dB offset, ~1.8k frames/s, CLM

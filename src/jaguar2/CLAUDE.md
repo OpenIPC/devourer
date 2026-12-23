@@ -189,8 +189,16 @@ Jaguar1 (shared `PhyTableLoader`).
   and again on its own (DIG, the 8822B thermal tracker) writes only the byte or
   half-word it means, with the BB table's bits around it, and puts it right on
   a later pass; keep new periodic writes to that
-  (`tests/jaguar2_periodic_writes_selftest.cpp`). Occasional writes (retune, TX
-  power, busy window, the opt-in CFO tracker) stay exposed. None seen on one
+  (`tests/jaguar2_periodic_writes_selftest.cpp`). A full channel change runs once
+  and nothing comes after it, so the 8822B's `set_channel_bw` reads each BB and RF
+  write back and repeats it (`put`, `bb_update`, `rf_put`): `0x838` or `0x808`
+  left wrong is a dead receiver, seen on the bench. A BB field that is right
+  already is not written there; pass `always` where the write itself matters.
+  Still exposed: `fast_retune` (two or three writes, and made to be cheap),
+  `fast_set_bandwidth`, the tone-mask writes, bring-up, TX power, the busy window,
+  the opt-in CFO tracker, and RF registers when a transfer from elsewhere (the
+  DIG step, another program reading the adapter) lands right before an RF write
+  of a change. None seen on one
   8812AU, 8812EU, 8812CU, MT7612U and 8733BU each; the 8821C is unmeasured and
   its thermal tracker is as it was.
 - **Runtime threads must survive a failed register read** (the guards: the

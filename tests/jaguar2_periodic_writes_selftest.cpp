@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <ios>
 #include <map>
 #include <memory>
 #include <vector>
@@ -55,7 +56,18 @@ public:
     for (int i = 0; i < n; i++)
       mem[static_cast<uint16_t>(a + i)] = static_cast<uint8_t>(v >> (8 * i));
   }
-  uint32_t read(uint16_t a, int n) { return get(a, n); }
+  bool chain = false; /* a wrong write stores what the transfer before carried */
+  int whole_reads_fail = 0; /* 1 = the next read of a register written whole throws */
+  uint32_t read(uint16_t a, int n) {
+    if ((a == 0xc90 || a == 0xe90 || a == 0x82c || a == 0x830 || a == 0x838 ||
+         a == 0x8cc) &&
+        whole_reads_fail && --whole_reads_fail == 0)
+      throw std::ios_base::failure("read");
+    const uint32_t v = get(a, n);
+    if (chain)
+      last = v;
+    return v;
+  }
   bool fixed_e50 = false;
   bool put(uint16_t a, uint32_t v, int n) {
     if (fixed_e50 && a == 0xe50) {
@@ -63,6 +75,14 @@ public:
       return true;
     }
     set(a, writes++ == wrong_at ? last : v, n);
+    if (chain)
+      last = v;
+    if (a == 0xc90 || a == 0xe90) { /* the RF write it is: address, data */
+      const uint32_t w = get(a, 4);
+      set(static_cast<uint16_t>((a == 0xc90 ? 0x2800 : 0x2c00) +
+                                ((w >> 20) & 0xff) * 4),
+          w & 0xfffff, 4);
+    }
     v9a4.push_back(get(0x9a4, 4));
     va2c.push_back(get(0xa2c, 4));
     vb58.push_back(get(0xb58, 4));
@@ -195,6 +215,44 @@ void thermal_values(const std::shared_ptr<Logger> &logger) {
   }
 }
 
+/* Channel changes with one write gone wrong, each in turn: every register, RF
+ * included, must end as without it. */
+void channel(const std::shared_ptr<Logger> &logger) {
+  for (int how = 0; how < 2; how++) { /* within the band, across */
+    std::map<uint16_t, uint8_t> right;
+    int writes = 1;
+    for (int wrong = -1; wrong < writes; wrong++) {
+      auto regs = std::make_shared<FaultyRegs>();
+      regs->set(0xf0, 1u << 27, 4);
+      regs->set(0xc50, 0x20, 4);
+      regs->set(0xe50, 0x20, 4);
+      for (uint16_t a = 0x880; a <= 0x89c; a += 4)
+        regs->set(a, 0, 4);
+      jaguar2::HalJaguar2 hal(RtlAdapter(regs, logger), logger);
+      hal.read_chip_version();
+      hal.set_channel_bw(36, 0, 0);
+      regs->chain = true;
+      regs->writes = 0;
+      regs->wrong_at = wrong;
+      hal.set_channel_bw(how == 0 ? 44 : 1, 0, 0);
+      if (wrong < 0) {
+        right = regs->mem;
+        writes = regs->writes;
+        CHECK(writes > 2);
+        continue;
+      }
+      for (const auto &[a, v] : regs->mem) {
+        const auto it = right.find(a);
+        if ((it == right.end() ? 0 : it->second) != v) {
+          std::fprintf(stderr, "how %d, write %d wrong: 0x%04x\n", how, wrong, a);
+          CHECK(false);
+          break;
+        }
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -205,6 +263,26 @@ int main() {
   table(array_mp_8821c_phy_reg, array_mp_8821c_phy_reg_len, false);
 #endif
   thermal_values(logger);
+  channel(logger);
+  std::map<uint16_t, uint8_t> right;
+  for (int k = 0; k < 90; k++) { /* a failed check breaks nothing off */
+    auto regs = std::make_shared<FaultyRegs>();
+    regs->chain = true;
+    regs->set(0xf0, 1u << 27, 4);
+    jaguar2::HalJaguar2 hal(RtlAdapter(regs, logger), logger);
+    hal.read_chip_version();
+    hal.set_channel_bw(36, 0, 0);
+    regs->whole_reads_fail = k;
+    try {
+      hal.set_channel_bw(1, 0, 0); /* other values in all of them */
+    } catch (const std::exception &) {
+      CHECK(false);
+    }
+    if (k == 0)
+      right = regs->mem; /* none failed */
+    for (const auto &[a, v] : right)
+      CHECK(regs->mem[a] == v);
+  }
   int writes = 0;
   /* 0x990's value while linked, all ones and zeros: what a read before may
    * have answered, this thread's or another's. */

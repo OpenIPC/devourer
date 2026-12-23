@@ -1,4 +1,5 @@
-/* HalJaguar2::dig_step's writes (counter reset and gain) against a chip whose register writes can
+/* What the driver writes to an 8822B again and again on its own - dig_step()'s
+ * counter reset and gain, and the thermal tracker's two fields - against a chip whose register writes can
  * go wrong: the register takes the answer of the control read before instead of
  * the value sent, and no error is reported. Seen on an RTL8812BU: 0x9a4 took
  * 0x990's 0x2710c350 and TX was silent until the next init (0x9a4[31] is the
@@ -18,6 +19,7 @@
 
 #include "RtlAdapter.h"
 #include "jaguar2/HalJaguar2.h"
+#include "jaguar2/Halrf8822b.h"
 
 static int failures = 0;
 
@@ -83,6 +85,61 @@ public:
 constexpr uint32_t k9a4 = 0x80000088, kA2c = 0x00928000, kB58 = 0xe0008208,
                    kGain = 0x5a5a5a00; /* the upper bits are made up */
 
+/* The thermal tracker, its meter going up and down: a wrong write must not get
+ * past the byte and the half-word written, and the next tick must put it right
+ * although nothing moved. */
+void thermal(const std::shared_ptr<Logger> &logger) {
+  constexpr uint16_t kReg[4] = {0xc94, 0xe94, 0xc1c, 0xe1c};
+  constexpr uint32_t kTable[4] = {0x01000100, 0x01000100, 0x40040053, 0x40040053};
+  constexpr uint32_t kField[4] = {0x3e000000, 0x3e000000, 0xffe00000, 0xffe00000};
+  constexpr uint32_t kReach[4] = {0xff000000, 0xff000000, 0xffff0000, 0xffff0000};
+  uint32_t right[4] = {};
+  int writes = 0;
+  for (int ofdm : {30, 60}) /* headroom for the TXAGC field, and little of it */
+    for (uint32_t before : {0x2710c350u, 0xffffffffu, 0u})
+      for (int wrong = -1; wrong < 40; wrong++) {
+        auto regs = std::make_shared<FaultyRegs>();
+        for (int i = 0; i < 4; i++)
+          regs->set(kReg[i], kTable[i], 4);
+        jaguar2::Halrf8822b rf(RtlAdapter(regs, logger), logger, 1, true);
+        const auto tick = [&](uint32_t meter) {
+          regs->set(0x2908, meter << 10, 4); /* RF 0x42[15:10], path A */
+          rf.pwr_track(ofdm);
+          for (int i = 0; i < 4; i++)
+            CHECK(((regs->get(kReg[i], 4) ^ kTable[i]) & ~kReach[i]) == 0);
+        };
+        rf.set_pwr_track_ctx(30, 36);
+        regs->last = before;
+        regs->wrong_at = wrong;
+        for (int i = 0; i < 12; i++)
+          tick(i / 4 % 2 ? 30 : 50);
+        writes = std::max(writes, regs->writes);
+        regs->wrong_at = -1;
+        for (int i = 0; i < 4; i++)
+          tick(50);
+        for (int i = 0; i < 4; i++) {
+          const uint32_t v = regs->get(kReg[i], 4);
+          if (wrong < 0)
+            right[i] = v;
+          CHECK(v == right[i] && ((v ^ kTable[i]) & ~kField[i]) == 0);
+        }
+        CHECK(right[0] != kTable[0] || right[2] != kTable[2]); /* it tracks */
+        const int steady = regs->writes;
+        tick(50);
+        CHECK(regs->writes == steady); /* nothing to do, nothing written */
+        regs->wrong_at = steady; /* the last write of a move goes wrong ... */
+        tick(30);
+        regs->wrong_at = -1;
+        tick(30);
+        tick(30);
+        tick(30);
+        regs->set(kReg[3], 0xffff0053, 4); /* ... or was: nothing moves now */
+        tick(30);
+        CHECK(((regs->get(kReg[3], 4) ^ kTable[3]) & ~kField[3]) == 0);
+      }
+  CHECK(writes > 0 && writes < 40);
+}
+
 } // namespace
 
 int main() {
@@ -147,6 +204,7 @@ int main() {
       }
     }
   CHECK(writes > 0 && writes < 40); /* so every write had its turn */
+  thermal(logger);
   std::printf("jaguar2_dig_reset: %s\n", failures ? "FAILED" : "ok");
   return failures ? 1 : 0;
 }

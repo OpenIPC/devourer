@@ -1976,6 +1976,16 @@ if(DEVOURER_JAGUAR3 OR DEVOURER_JAGUAR2_8822B OR DEVOURER_JAGUAR2_8821C)
     add_test(NAME rx_physt_bit COMMAND RxPhystSelftest)
 endif()
 
+# Headless guard for the Jaguar1 CCK receive power: the vendor AGC-report table
+# and the parser taking the CCK branch by RX rate (the per-path gain bytes the
+# OFDM path reads are not written for a CCK frame).
+if(DEVOURER_JAGUAR1)
+    add_executable(Jaguar1CckRssiSelftest tests/jaguar1_cck_rssi_selftest.cpp)
+    target_link_libraries(Jaguar1CckRssiSelftest PRIVATE devourer)
+    target_include_directories(Jaguar1CckRssiSelftest PRIVATE src)
+    add_test(NAME jaguar1_cck_rssi COMMAND Jaguar1CckRssiSelftest)
+endif()
+
 # Headless guard for the USB TX-aggregation URB packing (src/TxAggPlan.h) —
 # block alignment, the never-a-bulk-multiple boundary shim, the OQT
 # descs-per-bulk guard, the frame/byte caps — plus the HalMAC descriptor agg

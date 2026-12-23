@@ -118,7 +118,7 @@ void thermal(const std::shared_ptr<Logger> &logger) {
         regs->wrong_at = wrong;
         for (int i = 0; i < 12; i++)
           tick(i / 4 % 2 ? 30 : 50);
-        writes = std::max(writes, regs->writes);
+        writes = (std::max)(writes, regs->writes);
         regs->wrong_at = -1;
         for (int i = 0; i < 4; i++)
           tick(50);
@@ -227,7 +227,7 @@ int main() {
         regs->fixed_e50 = true;
       hal.dig_step();
       hal.dig_step();
-      writes = std::max(writes, regs->writes);
+      writes = (std::max)(writes, regs->writes);
       regs->wrong_at = -1;
       hal.dig_step(); /* one clean step */
       CHECK(regs->get(0x9a4, 4) == k9a4);

@@ -2009,6 +2009,15 @@ target_link_libraries(TxQueueSelftest PRIVATE devourer)
 target_include_directories(TxQueueSelftest PRIVATE src)
 add_test(NAME txqueue_map COMMAND TxQueueSelftest)
 
+# The same routing at its call sites: a headless Jaguar3 device on a fake
+# transport, over USB with too few endpoints and over PCIe.
+if(DEVOURER_JAGUAR3_8822C)
+    add_executable(Jaguar3TxQueueSelftest tests/jaguar3_tx_queue_selftest.cpp)
+    target_link_libraries(Jaguar3TxQueueSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(Jaguar3TxQueueSelftest PRIVATE src)
+    add_test(NAME jaguar3_tx_queue COMMAND Jaguar3TxQueueSelftest)
+endif()
+
 # Headless guard for the monitor RX filter knobs (src/RxFilter.h): the RCR
 # and RXFLTMAP1 values drop_ctrl / own_addr_only produce, and that the
 # defaults leave both as the monitor setups always wrote them.

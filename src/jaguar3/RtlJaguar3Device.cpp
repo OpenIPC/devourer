@@ -38,6 +38,11 @@ extern "C" {
 #include "ieee80211_radiotap.h" /* MRateToHwRate + radiotap iterator */
 }
 
+/* What the queue map counts for this device: see queue_eps (TxQueueMap.h). */
+static size_t tx_queue_eps(const RtlAdapter &dev) {
+  return jaguar3::queue_eps(dev.is_usb(), dev.bulk_out_ep_count());
+}
+
 /* 8822e TXAGC reference base (7-bit index, ~0.25 dB/step) programmed by default
  * when DEVOURER_TX_PWR is unset. Matches the efuse-calibrated HT/OFDM base the
  * kernel derives for this family (its tx_power_idx proc reports base 75 for 5G
@@ -853,14 +858,14 @@ void RtlJaguar3Device::apply_dpdt_route_8822e() {
   }
 }
 
-/* Three bulk-OUT endpoints: DATA rides BE (TxQueueMap.h), where the
+/* Three bulk-OUT endpoints, or PCIe: DATA rides BE (TxQueueMap.h), where the
  * lifetime reaches it. */
 bool RtlJaguar3Device::ac_queue_ok() const {
-  return jaguar3::per_queue_routing(_device.bulk_out_ep_count());
+  return jaguar3::per_queue_routing(tx_queue_eps(_device));
 }
 
 /* DEVOURER_TX_BE_FAST_RETRY / _AC_LIFETIME_US, from both bring-ups (Init
- * and InitWrite): with three bulk-OUT endpoints DATA rides BE after either
+ * and InitWrite): with three bulk-OUT endpoints or on PCIe DATA rides BE after either
  * (TxQueueMap.h), so the lifetime must be programmed after either. After
  * init_edca_cfg, before the debug replay (which keeps the last word) and
  * before the coex thread starts, so no _reg_mu. Both Jaguar3 parts, the
@@ -2530,7 +2535,7 @@ uint8_t RtlJaguar3Device::tx_ep_for_qsel(uint8_t qsel) const {
   if (_cfg.tx.ep)
     return *_cfg.tx.ep;
   const uint8_t ep = _device.nth_bulk_out_ep(
-      bulkout_id_for_qsel(qsel, _device.bulk_out_ep_count()));
+      bulkout_id_for_qsel(qsel, tx_queue_eps(_device)));
   return ep ? ep : _device.first_bulk_out_ep();
 }
 
@@ -2548,7 +2553,7 @@ uint8_t RtlJaguar3Device::peek_tx_qsel(const uint8_t *packet, size_t length,
     if (rl != 0 && static_cast<size_t>(rl) < length)
       is_data = jaguar3::dot11_is_data(packet[rl]);
   }
-  return jaguar3::tx_qsel(is_data, _device.bulk_out_ep_count(), am.enabled,
+  return jaguar3::tx_qsel(is_data, tx_queue_eps(_device), am.enabled,
                           am.tid,
                           _cfg.debug.tx_qsel ? int(*_cfg.debug.tx_qsel) : -1);
 }
@@ -3028,7 +3033,7 @@ size_t RtlJaguar3Device::build_tx_block(const uint8_t *packet, size_t length,
   const bool is_data = frame_len >= 1 && jaguar3::dot11_is_data(dot11[0]);
   const bool ampdu_data = am.enabled && is_data;
   SET_TX_DESC_QSEL_8822C(
-      out, jaguar3::tx_qsel(is_data, _device.bulk_out_ep_count(), am.enabled,
+      out, jaguar3::tx_qsel(is_data, tx_queue_eps(_device), am.enabled,
                             am.tid,
                             _cfg.debug.tx_qsel ? int(*_cfg.debug.tx_qsel)
                                                : -1));

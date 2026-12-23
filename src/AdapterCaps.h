@@ -382,15 +382,16 @@ struct AdapterCaps {
   /* DeviceConfig::Tx::ac_lifetime_us reaches DATA (with data_on_be where
    * DATA does not already ride BE): the MAC ages it out at the lifetime.
    * TRUE with three bulk-OUT endpoints on the RTL8812A (Jaguar1), RTL8822B
-   * (Jaguar2), RTL8822C and RTL8822E (Jaguar3), and on the RTL8733B (on air:
-   * one 8812AU, 8812BU, 8812CU, 8812EU, 8733BU). False elsewhere, including
-   * the 8814A, 8821A, 8821C and two- or four-endpoint parts: DATA keeps
-   * MGMT, which is never aged. */
+   * (Jaguar2), RTL8822C and RTL8822E (Jaguar3), on the RTL8822CE over PCIe,
+   * and on the RTL8733B (on air: one 8812AU, 8812BU, 8812CU, 8812EU, 8733BU,
+   * 8822CE). False elsewhere, including the 8814A, 8821A, 8821C, the other
+   * PCIe parts and two- or four-endpoint parts: DATA keeps MGMT, which is
+   * never aged. */
   bool tx_ac_lifetime_ok = false;
   /* DeviceConfig::Tx::be_fast_retry is applied. TRUE where
    * tx_ac_lifetime_ok is, except the RTL8812A, which ignores it (it cut
    * saturated throughput there) and logs that it does; also TRUE on Jaguar3
-   * below three endpoints, where it is written but DATA stays on MGMT.
+   * over USB below three endpoints, where it is written but DATA stays on MGMT.
    * DeviceConfig::Tx::be_fast_edca_th is applied on the same parts. */
   bool tx_be_fast_retry_ok = false;
   /* DeviceConfig::Tx::be_aifs_us and be_cw are applied. TRUE where

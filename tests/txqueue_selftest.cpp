@@ -53,6 +53,16 @@ static void test_queue_map() {
             eps, q, unsigned(got));
     }
   }
+  /* USB routes by its endpoints; PCIe, which has none, always per queue. */
+  for (unsigned eps = 0; eps <= 4; ++eps) {
+    CHECK(jaguar3::queue_eps(true, eps) == eps, "usb eps %u changed", eps);
+    CHECK(jaguar3::per_queue_routing(jaguar3::queue_eps(false, eps)),
+          "pcie not routed per queue (eps %u)", eps);
+  }
+  CHECK(jaguar3::tx_qsel(true, jaguar3::queue_eps(false, 0), false, 0, -1) == 0,
+        "pcie data is not on BE");
+  CHECK(jaguar3::tx_qsel(false, jaguar3::queue_eps(false, 0), false, 0, -1) == 0x12,
+        "pcie management left MGT");
   /* Unexpected QSELs (0x08..0x0f) are HIGH, never an out-of-range index. */
   for (unsigned q = 0x08; q < 0x10; ++q)
     CHECK(jaguar3::bulkout_id_for_qsel(uint8_t(q), 3) == 0,

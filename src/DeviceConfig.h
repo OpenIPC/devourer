@@ -321,7 +321,7 @@ struct DeviceConfig {
      * endpoints by Jaguar1 on the RTL8812A and Jaguar2 on the RTL8822B,
      * and by the RTL8733B backend (through its existing QSEL endpoint map);
      * Jaguar3 already puts DATA on BE whenever it has three endpoints
-     * (jaguar3/TxQueueMap.h). Unmeasured parts sharing that code (8814A,
+     * or is on PCIe (jaguar3/TxQueueMap.h). Unmeasured parts sharing that code (8814A,
      * 8821A, 8821C, two-endpoint adapters) log that it is not applied;
      * other backends ignore it. AdapterCaps::tx_ac_lifetime_ok says whether
      * the lifetime reaches DATA on this adapter. Default off: descriptors and endpoints
@@ -719,8 +719,8 @@ struct DeviceConfig {
      * against the vendor driver's end state. */
     std::string replay_wseq;
     /* env: DEVOURER_TX_QSEL — EXPERIMENTAL (A-MPDU spike, tests/ampdu_spike):
-     * override the data TX-descriptor QSEL (default 0x12 = MGMT queue, the
-     * monitor-inject convention). Data-queue values are the TID (0..7);
+     * override the data TX-descriptor QSEL (default: 0x12 = MGMT queue, the
+     * monitor-inject convention, or BE where DATA rides it, see data_on_be). Data-queue values are the TID (0..7);
      * hardware A-MPDU formation is expected only on data queues. */
     std::optional<uint8_t> tx_qsel;
     /* env: DEVOURER_TX_RATEID — EXPERIMENTAL (retry-ladder probe,

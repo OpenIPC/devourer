@@ -37,6 +37,13 @@ constexpr bool per_queue_routing(size_t n_eps) {
   return n_eps >= kPerQueueMinEps;
 }
 
+/* The endpoint count to route by. PCIe has no endpoints: the descriptor's QSEL
+ * picks the ring there (PcieDma88xx::tx_submit: MGMT, HIGH, H2C and beacon
+ * have their own, all data QSELs share BE's), so data can always ride BE. */
+constexpr size_t queue_eps(bool is_usb, size_t n_bulk_out) {
+  return is_usb ? n_bulk_out : kPerQueueMinEps;
+}
+
 /* Bulk-OUT endpoint INDEX (0-based, descriptor order) for a descriptor QSEL.
  * The map is the one init_trx_cfg writes: VO/VI -> NQ, BE/BK -> LQ,
  * MG/HI/BCN/CMD -> HQ. TID to access category is 802.11-2016 Table 9-1:

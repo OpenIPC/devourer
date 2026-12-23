@@ -2702,32 +2702,21 @@ void HalJaguar2::apply_tx_power(uint8_t channel, uint8_t bw, uint8_t rfe_type,
  * (11AC phydm_reset_bb_hw_cnt path): OFDM-FA 0x9a4[17] (1->0 = reset->enable),
  * CCK-FA 0xa2c[15] (0->1), CCA 0xb58[0] (1->0).
  *
- * Only the BYTE that holds each bit is written, never the dword, and its other
- * bits are the ones learned once. On an 8812BU with traffic, a register write
- * now and then stores the answer of the control read before it instead of the
- * value sent, with no error. This runs every ~100 ms, so it met that: 0x9a4
- * took 0x990's value, which clears 0x9a4[31] (DAC clock select), and the
- * read-modify-write kept it so: TX silent until the next init, RX going on. A
- * byte write cannot reach that bit, and the next step puts a wrong byte right. */
+ * Only the BYTE that holds each bit is written, never the dword, with its other
+ * bits as the BB table has them (the same on both chips). On an 8812BU with
+ * traffic, a register write now and then stores the answer of the control read
+ * before it instead of the value sent, with no error. This runs every ~100 ms,
+ * so it met that: 0x9a4 took 0x990's value, which clears 0x9a4[31] (DAC clock
+ * select), and the read-modify-write kept it so: TX silent until the next init,
+ * RX going on. A byte write cannot reach that bit, and the next step puts a
+ * wrong byte right. */
 void HalJaguar2::reset_fa_cca_counters() {
-  static constexpr uint16_t kReg[3] = {0x09a6, 0x0a2d, 0x0b58};
-  static constexpr uint8_t kBit[3] = {1u << 1, 1u << 7, 1u << 0};
-  if (!_cnt_rst_known) {
-    for (int i = 0; i < 3; i++)
-      _cnt_rst_idle[i] =
-          static_cast<uint8_t>(_device.rtw_read8(kReg[i]) & ~kBit[i]);
-    _cnt_rst_known = true;
-  }
-  const auto put = [&](int i, bool on) {
-    _device.rtw_write8(kReg[i],
-                       static_cast<uint8_t>(_cnt_rst_idle[i] | (on ? kBit[i] : 0)));
-  };
-  put(0, true);
-  put(0, false);
-  put(1, false);
-  put(1, true);
-  put(2, true);
-  put(2, false);
+  _device.rtw_write8(0x09a6, 0x02);
+  _device.rtw_write8(0x09a6, 0x00);
+  _device.rtw_write8(0x0a2d, 0x00);
+  _device.rtw_write8(0x0a2d, 0x80);
+  _device.rtw_write8(0x0b58, 0x09);
+  _device.rtw_write8(0x0b58, 0x08);
 }
 
 void HalJaguar2::dig_step() {
@@ -2750,7 +2739,8 @@ void HalJaguar2::dig_step() {
 
   reset_fa_cca_counters();
 
-  uint8_t igi = static_cast<uint8_t>(_device.rtw_read8(0x0c50) & 0x7f);
+  const uint8_t gain_a = _device.rtw_read8(0x0c50);
+  uint8_t igi = gain_a & 0x7f;
   _energy.igi = igi;
   _energy.valid_igi = true;
   uint8_t ni = igi;
@@ -2764,9 +2754,11 @@ void HalJaguar2::dig_step() {
     ni = 0x1c;
   if (ni > 0x3e)
     ni = 0x3e;
-  if (ni != igi) {
-    _device.phy_set_bb_reg(0x0c50, 0x7f, ni);
-    _device.phy_set_bb_reg(0x0e50, 0x7f, ni);
+  /* One byte each, as in reset_fa_cca_counters(), and whenever a path is not on
+   * this gain: a write that went wrong is put right. Bit 7 is 0 in the table. */
+  if (gain_a != ni || (_ver.rf_2t2r && _device.rtw_read8(0x0e50) != ni)) {
+    _device.rtw_write8(0x0c50, ni);
+    _device.rtw_write8(0x0e50, ni);
   }
 }
 

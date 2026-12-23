@@ -1,12 +1,14 @@
-/* HalJaguar2::dig_step's counter reset against a chip whose register writes can
+/* HalJaguar2::dig_step's writes (counter reset and gain) against a chip whose register writes can
  * go wrong: the register takes the answer of the control read before instead of
  * the value sent, and no error is reported. Seen on an RTL8812BU: 0x9a4 took
  * 0x990's 0x2710c350 and TX was silent until the next init (0x9a4[31] is the
  * DAC clock select).
  *
- * Every write of the steps goes wrong in turn. The bits outside the three bytes
- * written must never change, and the step after must put the bytes right.
+ * Every write of the steps goes wrong in turn. The bits outside the five bytes
+ * written must never change, the step after must put the three reset bytes right
+ * and both paths on one gain, and the gain must get back to where it belongs.
  * Silicon behaviour is not covered here. */
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -32,7 +34,7 @@ namespace {
 class FaultyRegs final : public devourer::ITransport {
 public:
   std::map<uint16_t, uint8_t> mem;
-  std::vector<uint32_t> v9a4, va2c, vb58; /* each after every write */
+  std::vector<uint32_t> v9a4, va2c, vb58, vc50, ve50; /* each after every write */
   int writes = 0, wrong_at = -1; /* the write that stores `last` */
   uint32_t last = 0; /* what it stores: the answer of a read before */
 
@@ -47,11 +49,18 @@ public:
       mem[static_cast<uint16_t>(a + i)] = static_cast<uint8_t>(v >> (8 * i));
   }
   uint32_t read(uint16_t a, int n) { return get(a, n); }
+  bool fixed_e50 = false;
   bool put(uint16_t a, uint32_t v, int n) {
+    if (fixed_e50 && a == 0xe50) {
+      writes++;
+      return true;
+    }
     set(a, writes++ == wrong_at ? last : v, n);
     v9a4.push_back(get(0x9a4, 4));
     va2c.push_back(get(0xa2c, 4));
     vb58.push_back(get(0xb58, 4));
+    vc50.push_back(get(0xc50, 4));
+    ve50.push_back(get(0xe50, 4));
     return true;
   }
   bool is_usb() const override { return true; }
@@ -71,7 +80,8 @@ public:
 };
 
 /* The values a healthy 8812BU has while linked. */
-constexpr uint32_t k9a4 = 0x80000088, kA2c = 0x00928000, kB58 = 0xe0008208;
+constexpr uint32_t k9a4 = 0x80000088, kA2c = 0x00928000, kB58 = 0xe0008208,
+                   kGain = 0x5a5a5a00; /* the upper bits are made up */
 
 } // namespace
 
@@ -80,25 +90,42 @@ int main() {
   int writes = 0;
   /* 0x990's value while linked, all ones and zeros: what a read before may
    * have answered, this thread's or another's. */
+  for (bool two : {true, false}) /* 2T2R or not */
+  for (uint32_t start : {0x1eu, 0x30u}) /* the gain: near the floor, or not */
   for (uint32_t before : {0x2710c350u, 0xffffffffu, 0u})
     for (int wrong = -1; wrong < 40; wrong++) {
       auto regs = std::make_shared<FaultyRegs>();
       regs->set(0x9a4, k9a4, 4);
       regs->set(0xa2c, kA2c, 4);
       regs->set(0xb58, kB58, 4);
-      regs->set(0xc50, 0x1c, 4);
-      regs->set(0xe50, 0x1c, 4);
+      regs->set(0xc50, kGain | start, 4);
+      regs->set(0xe50, kGain | start, 4);
       regs->last = before;
       regs->wrong_at = wrong;
       jaguar2::HalJaguar2 hal(RtlAdapter(regs, logger), logger);
+      regs->set(0xf0, two ? 1u << 27 : 0, 4);
+      hal.read_chip_version();
+      if (!two) /* its 0xe50 need not hold a gain: not to be chased */
+        regs->fixed_e50 = true;
       hal.dig_step();
       hal.dig_step();
-      writes = regs->writes;
+      writes = std::max(writes, regs->writes);
       regs->wrong_at = -1;
       hal.dig_step(); /* one clean step */
       CHECK(regs->get(0x9a4, 4) == k9a4);
       CHECK(regs->get(0xa2c, 4) == kA2c);
       CHECK(regs->get(0xb58, 4) == kB58);
+      CHECK(!two || regs->get(0xc50, 4) == regs->get(0xe50, 4));
+      for (int i = 0; i < 20; i++) /* no false alarms: down to the floor */
+        hal.dig_step();
+      CHECK(regs->get(0xc50, 4) == ((kGain & ~0xffu) | 0x1c));
+      CHECK(!two || regs->get(0xe50, 4) == ((kGain & ~0xffu) | 0x1c));
+      const int steady = regs->writes;
+      hal.dig_step(); /* on its gain: the reset's six writes and no more */
+      CHECK(regs->writes == steady + 6);
+      for (const auto *h : {&regs->vc50, &regs->ve50})
+        for (uint32_t v : *h)
+          CHECK(((v ^ kGain) & ~0xffu) == 0);
       for (uint32_t v : regs->v9a4)
         CHECK(((v ^ k9a4) & ~0x00ff0000u) == 0);
       for (uint32_t v : regs->va2c)
@@ -114,9 +141,9 @@ int main() {
           }
           return n;
         };
-        CHECK(flips(regs->v9a4, k9a4, 1u << 17) == 6);
-        CHECK(flips(regs->va2c, kA2c, 1u << 15) == 6);
-        CHECK(flips(regs->vb58, kB58, 1u) == 6);
+        CHECK(flips(regs->v9a4, k9a4, 1u << 17) == 48);
+        CHECK(flips(regs->va2c, kA2c, 1u << 15) == 48);
+        CHECK(flips(regs->vb58, kB58, 1u) == 48);
       }
     }
   CHECK(writes > 0 && writes < 40); /* so every write had its turn */

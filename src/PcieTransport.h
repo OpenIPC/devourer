@@ -46,7 +46,8 @@ public:
     /* 88xx plane only (the AX plane sizes its rings from the rtw89 contract:
      * 256-entry rings, 11494-byte RX buffers, 512 WD pages). */
     uint32_t rx_ring_len = 512;   /* RTK_MAX_RX_DESC_NUM */
-    uint32_t rx_buf_size = 11480; /* RTK_PCI_RX_BUF_SIZE (11478) 8-aligned */
+    uint32_t rx_buf_size = 11480; /* RTK_PCI_RX_BUF_SIZE (11478) 8-aligned; a
+                                   * multiple of 8 up to 16376 */
     uint64_t iova_base = 0x10000000; /* slab IOVA; must stay < 4 GiB */
     int rx_poll_us = 200;            /* RX hw-index poll interval */
     /* MSI-via-eventfd RX wakeups (VFIO_DEVICE_SET_IRQS) on a plane that

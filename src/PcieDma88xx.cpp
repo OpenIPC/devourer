@@ -144,6 +144,11 @@ size_t PcieDma88xx::slab_bytes() const {
 }
 
 bool PcieDma88xx::attach(uint8_t *slab, uint64_t slab_iova) {
+  if (_rx_buf_size == 0 || _rx_buf_size > kRxBufMax || _rx_buf_size % 8) {
+    _logger->error("PcieTransport: RX buffer size {} is not a multiple of 8 "
+                   "up to {}", _rx_buf_size, kRxBufMax);
+    return false;
+  }
   const uint32_t rxn = _rx_ring_len;
   size_t off_txbd = 0;
   size_t off_bounce = off_txbd + Q_MAX * PAGE_SZ;

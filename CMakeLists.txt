@@ -1433,6 +1433,16 @@ target_link_libraries(AckResponderSelftest PRIVATE devourer PkgConfig::libusb)
 
 add_test(NAME ack_responder_recipe COMMAND AckResponderSelftest)
 
+# Headless guard for the Jaguar2 DIG step's counter reset: a register write that
+# stores the answer of the read before it must not reach the bits outside the
+# reset bits' bytes (0x9a4[31], the DAC clock select: TX dies, RX goes on), and
+# the next step must put a wrong byte right.
+if(DEVOURER_JAGUAR2_8822B)
+    add_executable(Jaguar2DigResetSelftest tests/jaguar2_dig_reset_selftest.cpp)
+    target_link_libraries(Jaguar2DigResetSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME jaguar2_dig_reset COMMAND Jaguar2DigResetSelftest)
+endif()
+
 # Headless guard for the Realtek station arm (src/StationArm.h over the
 # AckResponder.h station recipe) - the Jaguar1/2/3 half of
 # IRadio::SetStationIdentity: the exact registers armed and restored, every

@@ -452,6 +452,9 @@ private:
   std::unique_ptr<Jaguar2PhyTables> _tables;
   ChipVersion _ver{};
   bool _aac_checked = false;
+  void reset_fa_cca_counters();
+  uint8_t _cnt_rst_idle[3] = {}; /* the reset bits' bytes without them */
+  bool _cnt_rst_known = false;
   uint32_t _last_fa = 0; /* last DIG-window false-alarm count (telemetry) */
   RxEnergy _energy{};    /* last DIG-window FA/CCA/IGI snapshot (telemetry) */
   /* Decoded logical EFUSE map, read once (a full physical walk is ~hundreds of

@@ -2698,6 +2698,38 @@ void HalJaguar2::apply_tx_power(uint8_t channel, uint8_t bw, uint8_t rfe_type,
   }
 }
 
+/* Reset the hold-type FA/CCA counters so the next window is a fresh delta
+ * (11AC phydm_reset_bb_hw_cnt path): OFDM-FA 0x9a4[17] (1->0 = reset->enable),
+ * CCK-FA 0xa2c[15] (0->1), CCA 0xb58[0] (1->0).
+ *
+ * Only the BYTE that holds each bit is written, never the dword, and its other
+ * bits are the ones learned once. On an 8812BU with traffic, a register write
+ * now and then stores the answer of the control read before it instead of the
+ * value sent, with no error. This runs every ~100 ms, so it met that: 0x9a4
+ * took 0x990's value, which clears 0x9a4[31] (DAC clock select), and the
+ * read-modify-write kept it so: TX silent until the next init, RX going on. A
+ * byte write cannot reach that bit, and the next step puts a wrong byte right. */
+void HalJaguar2::reset_fa_cca_counters() {
+  static constexpr uint16_t kReg[3] = {0x09a6, 0x0a2d, 0x0b58};
+  static constexpr uint8_t kBit[3] = {1u << 1, 1u << 7, 1u << 0};
+  if (!_cnt_rst_known) {
+    for (int i = 0; i < 3; i++)
+      _cnt_rst_idle[i] =
+          static_cast<uint8_t>(_device.rtw_read8(kReg[i]) & ~kBit[i]);
+    _cnt_rst_known = true;
+  }
+  const auto put = [&](int i, bool on) {
+    _device.rtw_write8(kReg[i],
+                       static_cast<uint8_t>(_cnt_rst_idle[i] | (on ? kBit[i] : 0)));
+  };
+  put(0, true);
+  put(0, false);
+  put(1, false);
+  put(1, true);
+  put(2, true);
+  put(2, false);
+}
+
 void HalJaguar2::dig_step() {
   /* Per-window false-alarm counts (accumulated since the last reset below). */
   uint32_t ofdm_fa = _device.rtw_read32(0x0f48) & 0xffff;
@@ -2716,15 +2748,7 @@ void HalJaguar2::dig_step() {
   _energy.cca_cck = cca & 0xffff;
   _energy.valid_fa = true;
 
-  /* Reset the hold-type FA/CCA counters so the next window is a fresh delta
-   * (11AC phydm_reset_bb_hw_cnt path): OFDM-FA 0x9a4[17] (1->0 = reset->enable),
-   * CCK-FA 0xa2c[15] (0->1), CCA 0xb58[0] (1->0). */
-  _device.phy_set_bb_reg(0x09a4, 1u << 17, 1);
-  _device.phy_set_bb_reg(0x09a4, 1u << 17, 0);
-  _device.phy_set_bb_reg(0x0a2c, 1u << 15, 0);
-  _device.phy_set_bb_reg(0x0a2c, 1u << 15, 1);
-  _device.phy_set_bb_reg(0x0b58, 1u << 0, 1);
-  _device.phy_set_bb_reg(0x0b58, 1u << 0, 0);
+  reset_fa_cca_counters();
 
   uint8_t igi = static_cast<uint8_t>(_device.rtw_read8(0x0c50) & 0x7f);
   _energy.igi = igi;

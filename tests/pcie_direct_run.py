@@ -7,20 +7,20 @@
 
 Nothing confines the chip's DMA in this mode (PcieTransport.h, Config::direct),
 so the order here matters: the memory page first, then the kernel driver off,
-bus mastering off, the card switched off and its ring addresses wiped, the
-program; afterwards the same again, each step read back, then the kernel driver
-bound, and only when it runs the page given back. A bus reset is the last
-resort: about one in a thousand leaves this card off the bus until the machine
+bus mastering off and the card switched off, the program; afterwards the card
+stopped and switched off again, the kernel driver bound, and only when that has
+set its own rings the page given back, if nothing wrote to it since. A bus reset
+is the last resort: it can leave this card off the bus until the machine
 restarts. `run` puts itself in a systemd unit with a time limit, whose
 ExecStopPost is `restore`: a crash, a kill, a hang or a lost ssh session ends
-the same way. If that fails too or bus mastering cannot be seen to be off, the
-page is kept and the driver left off: restart the machine. The machine cannot
-sleep during a run. A desktop that tries to may hang until the run ends (Steam's
-did): turn its automatic sleep off for long ones. Needs systemd and cgroup v2.
-PROGRAM runs in /, so give its files as full paths. DIR gets out.ndjson and
-err.txt, the program's output.
+the same way. If the reset fails too or bus mastering cannot be seen to be off,
+the page is kept and the driver left off: restart the machine. The machine
+cannot sleep during a run. A desktop that tries to may hang until the run ends
+(Steam's did): turn its automatic sleep off for long ones. Needs systemd and
+cgroup v2. PROGRAM runs in /, so give its files as full paths. DIR gets
+out.ndjson and err.txt, the program's output.
 """
-import argparse, ctypes, fcntl, json, mmap, os, signal, struct, subprocess, sys, time
+import argparse, ctypes, fcntl, hashlib, json, mmap, os, signal, struct, subprocess, sys, time
 
 PCI = "/sys/bus/pci/devices/"
 HUGE = 2 << 20
@@ -61,8 +61,8 @@ def save(st):
 
 def bus_reset(d):
     """A bus reset, not whichever method the kernel would try first. The last
-    resort: about one in a thousand leaves the RTL8822CE off the bus until the
-    machine restarts (seen after 674 and after 1009)."""
+    resort: on one Steam Deck it left the card off the bus until a restart twice
+    in 1685 resets, while 10000 of the same rounds without one passed."""
     wr(d + "/reset_method", "bus")
     wr(d + "/reset", "1")
 
@@ -77,11 +77,11 @@ RING_BASES = (0x308, 0x310, 0x318, 0x320, 0x328, 0x330, 0x338, 0x340, 0x1320)
 RING_LENGTHS = (0x380, 0x382, 0x384, 0x386, 0x388, 0x38A, 0x38C, 0x1328)
 
 
-def quiesce(d):
-    """Stop the card, switch it off and wipe its ring addresses, over its
-    registers and with bus mastering off. Switching it off does not clear them.
-    The kernel driver sets its own before it switches the card on. Returns what
-    is wrong, None if all of it reads back."""
+def quiesce(d, wipe=False):
+    """Stop the card and switch it off over its registers; bus mastering ends
+    up off. Its ring addresses survive that: wipe=True clears them, which is
+    wrong while the page is held, since zero is somebody's memory. Returns what
+    is wrong, or None once the MAC is seen to have no power."""
     def wait(ok, secs=0.1):
         end = time.monotonic() + secs
         while not ok():
@@ -90,12 +90,12 @@ def quiesce(d):
             time.sleep(0.0001)
         return True
 
-    if master(d, off=True):
-        return "bus mastering is not known to be off"
     fd = os.open(d + "/config", os.O_RDWR)
-    try:  # memory decoding on, INTx as the kernel left it
+    try:  # memory decoding on, INTx allowed again
         cmd = struct.unpack("<H", os.pread(fd, 2, 4))[0]
-        os.pwrite(fd, struct.pack("<H", cmd & ~0x404 | 2), 4)
+        if cmd == 0xFFFF:
+            return "the card does not answer"
+        os.pwrite(fd, struct.pack("<H", cmd & ~0x400 | 2), 4)
     finally:
         os.close(fd)
     fd = os.open(d + "/resource2", os.O_RDWR | os.O_SYNC)
@@ -111,8 +111,13 @@ def quiesce(d):
             return "the card does not answer"
         if r8[0x100] != 0xEA:  # its MAC has power
             r32[0x608 >> 2] = 0  # RCR: no more frames
-            r32[0x284 >> 2] |= 1 << 18  # pause the RX DMA; may not get idle without bus mastering
+            # pause the RX DMA while it can still finish: after a kill bus
+            # mastering is on, and CR=0 during a write took the link down
+            r32[0x284 >> 2] |= 1 << 18
             wait(lambda: r32[0x284 >> 2] & 1 << 17, 0.01)
+        if master(d, off=True):
+            return "bus mastering is not known to be off"
+        if r8[0x100] != 0xEA:
             r16[0x100 >> 1] = 0  # CR
         for reg, mask, val in POWER_OFF:
             if val is None:
@@ -121,6 +126,8 @@ def quiesce(d):
                 r8[reg] = r8[reg] & ~mask & 0xFF | val
         if not wait(lambda: r8[0x100] == 0xEA):
             return f"it is still on, CR 0x{r8[0x100]:02x}"
+        if not wipe:
+            return None
         for reg in RING_LENGTHS:
             r16[reg >> 1] = 0
         for reg in RING_BASES:
@@ -132,6 +139,11 @@ def quiesce(d):
     finally:
         del r8, r16, r32
         m.close()
+
+
+def page_sum():
+    with open(PAGE, "rb") as f, mmap.mmap(f.fileno(), HUGE, prot=mmap.PROT_READ) as m:
+        return hashlib.sha256(m).hexdigest()
 
 
 def driver(d):
@@ -319,6 +331,9 @@ def restore_locked(bdf):
     for n in os.listdir(PAGE_DIR):  # a search that was cut off
         if n.startswith("devourer-try."):
             os.unlink(PAGE_DIR + n)
+    if st.get("late"):
+        log("the card wrote to the page after it was stopped: page kept. Restart the machine.")
+        return 1
     if "aspm" not in st:  # the card was not touched yet
         if os.path.exists(PAGE):
             os.unlink(PAGE)
@@ -331,13 +346,15 @@ def restore_locked(bdf):
         log("the card has the driver", drv, "and not", st["driver"], "- page kept, nothing done. Restart the machine.")
         return 1
     if drv is None:
-        master(d, off=True)
-        time.sleep(0.01)
         try:
-            why = quiesce(d)
-        except (OSError, ValueError) as e:
+            why = quiesce(d, wipe=st["driver"] is None)
+        except (OSError, ValueError, struct.error) as e:
             why = e
-        if why:
+        master(d, off=True)
+        time.sleep(0.01)  # for what was on its way
+        if why and not st.get("started"):
+            log("the card was not used, no reset:", why)
+        elif why:
             log("switching the card off did not work:", why, "- trying a bus reset")
             try:
                 bus_reset(d)
@@ -350,7 +367,7 @@ def restore_locked(bdf):
         if on:
             log("BUS MASTERING NOT KNOWN TO BE OFF: page kept, driver not bound. Restart the machine.")
             return 1
-        log("bus mastering off, card", "reset" if why else "switched off")
+        log("bus mastering off, card", "switched off" if not why else "reset" if st.get("started") else "not used")
         if st["aspm"] is not None:
             aspm(d, st["aspm"])
         try:
@@ -360,6 +377,8 @@ def restore_locked(bdf):
         wr(d + "/power/control", st["power"])
         wr(d + "/d3cold_allowed", st["d3cold"])
         wr(d + "/reset_method", st["reset_method"])
+    before = page_sum() if drv is None and os.path.exists(PAGE) else None
+
     def free_page():
         if os.path.exists(PAGE):
             os.unlink(PAGE)
@@ -381,7 +400,12 @@ def restore_locked(bdf):
     if driver(d) is None or st["nets"] and not (os.path.isdir(d + "/net") and os.listdir(d + "/net")):
         log("the kernel driver or its network did not come back. Page kept. Try restore again, or restart the machine.")
         return 1
-    free_page()  # only now: the kernel driver has set its own rings
+    # the kernel driver has set its own rings by now
+    if before and page_sum() != before:
+        save(st | {"late": True})
+        log("THE CARD WROTE TO THE PAGE AFTER IT WAS STOPPED: page kept. Restart the machine.")
+        return 1
+    free_page()
     os.unlink(STATE)
     return 0
 
@@ -411,12 +435,14 @@ def inner(a):
     wr(d + "/power/control", "on")
     wr(d + "/d3cold_allowed", "0")
     wr(d + "/enable", "1")
-    why = quiesce(d)
+    why = quiesce(d, wipe=True)
     if why:
         log("not starting:", why)
         return 1
     log("kernel driver off, card switched off, starting", " ".join(a.cmd))
     env = dict(os.environ, DEVOURER_PCIE_DIRECT="1", DEVOURER_PCIE_BDF=a.bdf)
+    st["started"] = True
+    save(st)
     with open(a.out + "/out.ndjson", "a") as o, open(a.out + "/err.txt", "ab") as e:
         p = subprocess.run(["timeout", "-k", "3", str(a.secs)] + a.cmd, env=env, stdout=o,
                            stderr=e, stdin=subprocess.DEVNULL)

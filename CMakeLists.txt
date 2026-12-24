@@ -1433,6 +1433,17 @@ target_link_libraries(AckResponderSelftest PRIVATE devourer PkgConfig::libusb)
 
 add_test(NAME ack_responder_recipe COMMAND AckResponderSelftest)
 
+# Headless guard for what Jaguar2 writes again and again on its own (DIG's
+# counter reset and gain, the 8822B thermal tracker): a register write that
+# stores something else must not reach the bits outside the bytes meant
+# (0x9a4[31], the DAC clock select: TX dies, RX goes on), and later passes must
+# put those right.
+if(DEVOURER_JAGUAR2_8822B)
+    add_executable(Jaguar2PeriodicWritesSelftest tests/jaguar2_periodic_writes_selftest.cpp)
+    target_link_libraries(Jaguar2PeriodicWritesSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME jaguar2_periodic_writes COMMAND Jaguar2PeriodicWritesSelftest)
+endif()
+
 # Headless guard for the Realtek station arm (src/StationArm.h over the
 # AckResponder.h station recipe) - the Jaguar1/2/3 half of
 # IRadio::SetStationIdentity: the exact registers armed and restored, every

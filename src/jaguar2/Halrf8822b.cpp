@@ -744,7 +744,7 @@ void Halrf8822b::set_pwr_track_ctx(uint8_t baseline, uint8_t channel) {
                 baseline, channel, _pt_default_ofdm);
 }
 
-void Halrf8822b::pwr_track_write(uint8_t path, int swing, int cur_ofdm_idx) {
+void Halrf8822b::pwr_track_target(uint8_t path, int swing, int cur_ofdm_idx) {
   /* MIX_MODE split: coarse steps to TXAGC (0xc94), remnant to BB swing (0xc1c),
    * bounded by the headroom above the current OFDM index and the BB table. */
   const int tx_pwr_idx = cur_ofdm_idx < 0 ? 63 : (cur_ofdm_idx > 63 ? 63 : cur_ofdm_idx);
@@ -770,10 +770,23 @@ void Halrf8822b::pwr_track_write(uint8_t path, int swing, int cur_ofdm_idx) {
     bb_swing_index = 0;
   if (bb_swing_index > 36)
     bb_swing_index = 36;
-  const uint16_t c94 = (path == 0) ? 0xc94 : 0xe94;
-  const uint16_t c1c = (path == 0) ? 0xc1c : 0xe1c;
-  bb_set(c94, 0x3E000000, static_cast<uint32_t>(tx_agc_index) & 0x1f); /* [29:25] */
-  bb_set(c1c, 0xFFE00000, tx_scaling_table_jaguar[bb_swing_index]);
+  /* 0xc94[29:25] and 0xc1c[31:21] with the BB table's bits around them. */
+  _pt_agc[path] = static_cast<uint8_t>(0x01 | (tx_agc_index << 1));
+  _pt_bb[path] =
+      static_cast<uint16_t>(0x04 | (tx_scaling_table_jaguar[bb_swing_index] << 5));
+}
+
+/* Only the byte and the half-word that hold the two fields, never the dword,
+ * and on every tick that does not find them as they should be: on an 8812BU a
+ * register write now and then stores something else (see
+ * HalJaguar2::reset_fa_cca_counters), and this is what puts it right. */
+void Halrf8822b::pwr_track_write(uint8_t path) {
+  const uint16_t agc = (path == 0) ? 0xc97 : 0xe97;
+  const uint16_t bb = (path == 0) ? 0xc1e : 0xe1e;
+  if (_device.rtw_read8(agc) != _pt_agc[path])
+    _device.rtw_write8(agc, _pt_agc[path]);
+  if (_device.rtw_read16(bb) != _pt_bb[path])
+    _device.rtw_write16(bb, _pt_bb[path]);
 }
 
 void Halrf8822b::pwr_track(int current_ofdm_index) {
@@ -805,15 +818,18 @@ void Halrf8822b::pwr_track(int current_ofdm_index) {
     const uint8_t *up = g2 ? (p == 0 ? k2ga_p : k2gb_p) : (p == 0 ? k5ga_p[sub] : k5gb_p[sub]);
     const uint8_t *dn = g2 ? (p == 0 ? k2ga_n : k2gb_n) : (p == 0 ? k5ga_n[sub] : k5gb_n[sub]);
     const int swing = avg > _pt_baseline ? up[delta] : -static_cast<int>(dn[delta]);
-    if (swing == _pt_last_swing[p])
-      continue; /* no change — skip the USB write */
-    /* Recorded only once written: a write that throws (the thermal thread
-     * catches and skips the tick) must be retried next tick, not read as
-     * "no change". */
-    pwr_track_write(static_cast<uint8_t>(p), swing, current_ofdm_index);
-    _pt_last_swing[p] = swing;
-    _logger->info("Jaguar2 8822B thermal-track: path{} avg={} d={} swing={}",
-                  p, avg, delta, swing);
+    const bool moved = swing != _pt_last_swing[p];
+    if (moved) {
+      pwr_track_target(static_cast<uint8_t>(p), swing, current_ofdm_index);
+      _pt_last_swing[p] = swing;
+    }
+    /* Also when nothing moved: it writes only what is not as it should be, so a
+     * tick cut short by a failed read (the thermal thread skips it) or a write
+     * that did not land is made up for. */
+    pwr_track_write(static_cast<uint8_t>(p));
+    if (moved)
+      _logger->info("Jaguar2 8822B thermal-track: path{} avg={} d={} swing={}",
+                    p, avg, delta, swing);
   }
 }
 

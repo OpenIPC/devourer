@@ -321,6 +321,11 @@ private:
   uint32_t rf_read(uint8_t path, uint32_t addr);
   /* Masked RF write: full-mask -> direct LSSI write; else read-modify-write. */
   void rf_set(uint8_t path, uint32_t addr, uint32_t mask, uint32_t value);
+  /* the same, read back and written again if needed: a channel change's */
+  template <typename T> void put(uint16_t reg, T value);
+  void bb_update(uint16_t reg, uint32_t mask, uint32_t value,
+                 bool always = false);
+  void rf_put(uint8_t path, uint32_t addr, uint32_t value);
   /* phydm_rfe_ifem 2.4G/5G antenna-switch pins (rfe_type 0 path). */
   void rfe_ifem(uint8_t channel);
   /* phydm_igi_toggle_8822b: toggle 0xc50/0xe50 IGI to enter RX mode. */
@@ -452,6 +457,7 @@ private:
   std::unique_ptr<Jaguar2PhyTables> _tables;
   ChipVersion _ver{};
   bool _aac_checked = false;
+  void reset_fa_cca_counters();
   uint32_t _last_fa = 0; /* last DIG-window false-alarm count (telemetry) */
   RxEnergy _energy{};    /* last DIG-window FA/CCA/IGI snapshot (telemetry) */
   /* Decoded logical EFUSE map, read once (a full physical walk is ~hundreds of

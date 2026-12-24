@@ -14,8 +14,8 @@ is the last resort: it can leave this card off the bus until the machine
 restarts. `run` puts itself in a systemd unit with a time limit, whose
 ExecStopPost is `restore`: a crash, a kill, a hang or a lost ssh session ends
 the same way. If the reset fails too or bus mastering cannot be seen to be off,
-the page is kept and the driver left off: restart the machine. The machine
-cannot sleep during a run. A desktop that tries to may hang until the run ends
+the page is kept and the driver left off: restart the machine. systemd does not
+let the machine sleep during a run. A desktop that tries to may hang until the run ends
 (Steam's did): turn its automatic sleep off for long ones. Needs systemd and
 cgroup v2. PROGRAM runs in /, so give its files as full paths. DIR gets
 out.ndjson and err.txt, the program's output.
@@ -78,10 +78,11 @@ RING_LENGTHS = (0x380, 0x382, 0x384, 0x386, 0x388, 0x38A, 0x38C, 0x1328)
 
 
 def quiesce(d, wipe=False):
-    """Stop the card and switch it off over its registers; bus mastering ends
-    up off. Its ring addresses survive that: wipe=True clears them, which is
-    wrong while the page is held, since zero is somebody's memory. Returns what
-    is wrong, or None once the MAC is seen to have no power."""
+    """Stop the card and switch it off over its registers, bus mastering first.
+    Its ring addresses survive that. wipe=True clears them, for a card that no
+    kernel driver gets next; before one they stay in the page, since zero is
+    somebody's memory. Returns what is wrong, or None once the MAC is seen to
+    have no power."""
     def wait(ok, secs=0.1):
         end = time.monotonic() + secs
         while not ok():
@@ -152,15 +153,18 @@ def driver(d):
 
 def master(d, off=False):
     """The bus master bit; off=True clears it first."""
-    fd = os.open(d + "/config", os.O_RDWR if off else os.O_RDONLY)
     try:
-        cmd = struct.unpack("<H", os.pread(fd, 2, 4))[0]
-        if off and cmd != 0xFFFF:
-            os.pwrite(fd, struct.pack("<H", cmd & ~4), 4)
+        fd = os.open(d + "/config", os.O_RDWR if off else os.O_RDONLY)
+        try:
             cmd = struct.unpack("<H", os.pread(fd, 2, 4))[0]
-        return cmd == 0xFFFF or bool(cmd & 4)  # gone = not known to be off
-    finally:
-        os.close(fd)
+            if off and cmd != 0xFFFF:
+                os.pwrite(fd, struct.pack("<H", cmd & ~4), 4)
+                cmd = struct.unpack("<H", os.pread(fd, 2, 4))[0]
+            return cmd == 0xFFFF or bool(cmd & 4)
+        finally:
+            os.close(fd)
+    except (OSError, struct.error):
+        return True  # gone = not known to be off
 
 
 def aspm(d, put=None):
@@ -346,16 +350,23 @@ def restore_locked(bdf):
         log("the card has the driver", drv, "and not", st["driver"], "- page kept, nothing done. Restart the machine.")
         return 1
     if drv is None:
-        try:
+        try:  # an earlier restore may have let the port sleep again
+            wr(d + "/power/control", "on")
+            wr(d + "/d3cold_allowed", "0")
             why = quiesce(d, wipe=st["driver"] is None)
         except (OSError, ValueError, struct.error) as e:
             why = e
         master(d, off=True)
         time.sleep(0.01)  # for what was on its way
         if why and not st.get("started"):
-            log("the card was not used, no reset:", why)
+            log("the card was not used, no reset, though:", why)
+        elif why and st.get("reset"):
+            log("the card does not switch off:", why, "- and a bus reset was tried already. Page kept, driver not bound. Restart the machine.")
+            return 1
         elif why:
-            log("switching the card off did not work:", why, "- trying a bus reset")
+            log("switching the card off did not work:", why, "- trying a bus reset, once")
+            st["reset"] = True
+            save(st)
             try:
                 bus_reset(d)
             except OSError as e:
@@ -365,7 +376,7 @@ def restore_locked(bdf):
                 return 1
         on = master(d, off=True)
         if on:
-            log("BUS MASTERING NOT KNOWN TO BE OFF: page kept, driver not bound. Restart the machine.")
+            log("THE CARD IS GONE, OR ITS BUS MASTERING STAYS ON: page kept, driver not bound. Restart the machine.")
             return 1
         log("bus mastering off, card", "switched off" if not why else "reset" if st.get("started") else "not used")
         if st["aspm"] is not None:
@@ -377,7 +388,16 @@ def restore_locked(bdf):
         wr(d + "/power/control", st["power"])
         wr(d + "/d3cold_allowed", st["d3cold"])
         wr(d + "/reset_method", st["reset_method"])
-    before = page_sum() if drv is None and os.path.exists(PAGE) else None
+        if "sum" not in st and os.path.exists(PAGE):  # a second restore compares with the first one's
+            st["sum"] = page_sum()
+            save(st)
+
+    def written():
+        if "sum" not in st or not os.path.exists(PAGE) or page_sum() == st["sum"]:
+            return False
+        save(st | {"late": True})
+        log("THE CARD WROTE TO THE PAGE AFTER IT WAS STOPPED: page kept. Restart the machine.")
+        return True
 
     def free_page():
         if os.path.exists(PAGE):
@@ -398,12 +418,10 @@ def restore_locked(bdf):
         time.sleep(0.1)
     log("driver", driver(d), "net", os.listdir(d + "/net") if os.path.isdir(d + "/net") else None)
     if driver(d) is None or st["nets"] and not (os.path.isdir(d + "/net") and os.listdir(d + "/net")):
-        log("the kernel driver or its network did not come back. Page kept. Try restore again, or restart the machine.")
+        if not written():
+            log("the kernel driver or its network did not come back. Page kept.", "Restart the machine." if st.get("reset") else "Try restore again, or restart the machine.")
         return 1
-    # the kernel driver has set its own rings by now
-    if before and page_sum() != before:
-        save(st | {"late": True})
-        log("THE CARD WROTE TO THE PAGE AFTER IT WAS STOPPED: page kept. Restart the machine.")
+    if written():  # the kernel driver has set its own rings by now
         return 1
     free_page()
     os.unlink(STATE)

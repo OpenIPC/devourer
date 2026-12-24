@@ -33,6 +33,12 @@ public:
     Q_MAX
   };
 
+  /* The largest RX buffer the BD can name. Measured on one RTL8822CE: 16256
+   * works; with 16384 the chip runs through the ring and fills nothing. That
+   * fits the 14-bit length of the vendor's 8814A BD (rtl8814a_recv.h, bit 14
+   * is LS). Not measured on the 8821CE or 8822BE. */
+  static constexpr uint32_t kRxBufMax = 0x3FF8;
+
   PcieDma88xx(PcieTransport &t, Logger_t logger, uint32_t rx_ring_len,
               uint32_t rx_buf_size, int rx_poll_us);
 

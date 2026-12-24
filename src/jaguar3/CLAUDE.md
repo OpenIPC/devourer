@@ -27,6 +27,10 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   BD ring is the one RX path and only `StartRxLoop` drains it — so a
   TX-only PCIe session sees no `tx.report` (run `DEVOURER_TX_WITH_RX=thread`
   for those, as on J1/J2).
+- **PCIe TX queues**: DATA rides the BE ring there, as on USB with three
+  bulk-OUT endpoints (`queue_eps`, `TxQueueMap.h`), so `tx.ac_lifetime_us` and
+  `tx.be_fast_retry` reach it. `tests/pcie_8822ce_onair.sh` sends a probe
+  request, which is management: for the BE ring set `DEVOURER_TX_QOS_DATA=1`.
 - **PCIe (RTL8822CE)**: the 8822C's PCIe ring register map and BD geometry
   are the 8821C's, so `PcieDma88xx` carries it unchanged and the port is
   HAL gates keyed on `is_usb()` (rtw88 v6.12 `rtw8822c.c`/`pci.c` are the
@@ -41,8 +45,8 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   `pcie_link_cfg` = DBI `CLKDLY_CTRL(0x725)=0` before the first power-on
   (rtw88's probe-time link cfg; the 8822C has no MDIO PHY table) and
   `pcie_intf_cfg` = cut≥D `HCI_MIX_CFG[26]` once the chip version is read; EFUSE MAC at logical `0x120`
-  (`rtw8822ce_efuse`) vs `0x157` on USB. The data send path is unchanged:
-  QSEL 0x12 routes to the MGMT ring. Completion timeout stays enabled (rtw88
+  (`rtw8822ce_efuse`) vs `0x157` on USB. Management goes
+  to the MGMT ring (QSEL 0x12), data to BE's (above). Completion timeout stays enabled (rtw88
   disables it on the 8821C only). Measured on one z890p unit (cut D, RFE 1)
   vs a USB RTL8812AU witness, 6M, 10,000 frames/cell
   (`tests/pcie_8822ce_onair.sh`): ch36 usb→pcie 99.1%, pcie→usb 99.8%; ch6

@@ -144,6 +144,11 @@ size_t PcieDma88xx::slab_bytes() const {
 }
 
 bool PcieDma88xx::attach(uint8_t *slab, uint64_t slab_iova) {
+  if (_rx_buf_size == 0 || _rx_buf_size > kRxBufMax || _rx_buf_size % 8) {
+    _logger->error("PcieTransport: RX buffer size {} is not a multiple of 8 "
+                   "up to {}", _rx_buf_size, kRxBufMax);
+    return false;
+  }
   const uint32_t rxn = _rx_ring_len;
   size_t off_txbd = 0;
   size_t off_bounce = off_txbd + Q_MAX * PAGE_SZ;
@@ -277,6 +282,28 @@ int PcieDma88xx::tx_submit_sync(int queue, const uint8_t *buf, size_t len,
     return -1;
   }
 
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 20);
+  /* Wait for the hardware read pointer to consume every slot. */
+  const auto drained = [&](const char *what) {
+    for (;;) {
+      const uint32_t idx = _t.mmio_read<uint32_t>(r.reg_idx);
+      const uint32_t hw_rp = (idx >> 16) & TRX_BD_IDX_MASK;
+      if (hw_rp == r.wp)
+        return true;
+      if (std::chrono::steady_clock::now() > deadline) {
+        _logger->error("PcieTransport: TX q{} {} timeout (wp={} hw_rp={})",
+                       queue, what, r.wp, hw_rp);
+        return false;
+      }
+      sleep_us(20);
+    }
+  };
+  /* A frame that timed out is still queued, and its bytes are in the one
+   * bounce buffer: leave them until the chip has fetched them. */
+  if (queue != Q_BCN && !drained("still busy,"))
+    return -1;
+
   memcpy(r.bounce, buf, len);
 
   /* BD slot = a pair of 8-byte entries: entry0 -> the 48-byte tx desc (with
@@ -308,21 +335,7 @@ int PcieDma88xx::tx_submit_sync(int queue, const uint8_t *buf, size_t len,
   _t.mmio_write<uint16_t>(r.reg_idx,
                           static_cast<uint16_t>(r.wp & TRX_BD_IDX_MASK));
 
-  /* Sync semantics: wait for the hardware read pointer to consume the slot. */
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 20);
-  for (;;) {
-    uint32_t idx = _t.mmio_read<uint32_t>(r.reg_idx);
-    uint32_t hw_rp = (idx >> 16) & TRX_BD_IDX_MASK;
-    if (hw_rp == r.wp)
-      return static_cast<int>(len);
-    if (std::chrono::steady_clock::now() > deadline) {
-      _logger->error("PcieTransport: TX q{} completion timeout (wp={} hw_rp={})",
-                     queue, r.wp, hw_rp);
-      return -1;
-    }
-    sleep_us(20);
-  }
+  return drained("completion") ? static_cast<int>(len) : -1;
 }
 
 void PcieDma88xx::rx_loop(

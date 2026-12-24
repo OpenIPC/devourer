@@ -49,10 +49,14 @@ static size_t tx_queue_eps(const RtlAdapter &dev) {
  * HT); verified on-air that programming it lifts the MCS7 signal from ~7 dB to
  * the kernel's ~10 dB above the SDR noise floor. See InitWrite for context. */
 static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE = 0x4b;
-/* 8822c (CU) flat reference: the value the demo previously imposed (40 = 0x28),
- * kept so the SDR-validated CU behaviour is unchanged after the demo stopped
- * setting a default. */
+/* 8822c reference where the efuse gives none: 2.4 GHz, and a module without a
+ * programmed 5 GHz table. The value the demo previously imposed (40 = 0x28). */
 static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE_8822C = 0x28;
+/* 8822c: how far under the efuse's index the reference stays, 6 dB. Of one
+ * RTL8822CE's MCS5 frames on ch165 two receivers got none at the full index, 7
+ * to 26 % 3 dB under it, and 98 and 51 % 6 dB under it. Probably distortion:
+ * the kernel's PA linearisation (DPK) is not ported. */
+static constexpr int JAGUAR3_TXPWR_MARGIN_8822C = 24;
 
 RtlJaguar3Device::RtlJaguar3Device(RtlAdapter device, Logger_t logger,
                                    jaguar3::ChipVariant variant,
@@ -97,6 +101,7 @@ void RtlJaguar3Device::Init(Action_ParsedRadioPacket packetProcessor,
     nhm_busy_forget();
   }
   _rx_stop = false;
+  forget_tx_power();
 
   /* A new session has sent no wide frame: a re-bring-up must not inherit the
    * previous session's wide-TX IGI floor (_wide_tx_seen). */
@@ -1029,6 +1034,7 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
     }
   } brought_up_guard{_brought_up};
   _brought_up = false;
+  forget_tx_power();
   /* The transfer counter is a USB notion (xfers is emitted only when a
    * counter is attached); a PCIe transport gets none, and its timer omits
    * the field instead of reporting 0. */
@@ -1382,6 +1388,8 @@ void RtlJaguar3Device::StopCwTone() {
   }
 
   _cw_active = false;
+  if (refold_8822c()) /* a channel set during the tone left it out */
+    apply_tx_power_current(/*full=*/false);
   _logger->info("CW single-tone stopped — chip restored");
 }
 
@@ -1651,11 +1659,15 @@ void RtlJaguar3Device::SetMonitorChannel(SelectedChannel channel) {
                     std::memory_order_relaxed);
   /* Runtime TX-power knobs in use: re-fold them against the NEW channel
    * group's efuse refs (8822E bases are per-group). Gated on a knob being
-   * active so the legacy no-knob path stays byte-identical. */
+   * active so the legacy no-knob path stays byte-identical; the 8822C always
+   * follows the channel (refold_8822c). Only the 8822E's per-rate diffs depend
+   * on the channel. */
   if (ch_changed)
     _pwr_ref_valid = false;
-  if (_brought_up && (_tx_pwr_offset_steps != 0 || _tx_pwr_override >= 0))
-    apply_tx_power_current(/*full=*/true);
+  if (refold_8822c() ||
+      (_brought_up && (_tx_pwr_offset_steps != 0 || _tx_pwr_override >= 0)))
+    apply_tx_power_current(
+        /*full=*/_variant == jaguar3::ChipVariant::C8822E);
   /* dis_cca is sticky — the channel set rewrote the BB CCA registers, so
    * re-assert the disable if it was armed. */
   if (_brought_up && (_cca_primary_disabled || _cca_edcca_disabled))
@@ -1752,9 +1764,11 @@ void RtlJaguar3Device::FastRetune(uint8_t channel, bool cache_rf) {
      * change; the firmware retunes the chip but power folding is host-side —
      * re-fold active knobs against the new band's tables (the same gating
      * SetMonitorChannel applies). */
-    if (band_change && _brought_up &&
-        (_tx_pwr_offset_steps != 0 || _tx_pwr_override >= 0))
-      apply_tx_power_current(/*full=*/true);
+    if (band_change &&
+        (refold_8822c() ||
+         (_brought_up && (_tx_pwr_offset_steps != 0 || _tx_pwr_override >= 0))))
+      apply_tx_power_current(
+          /*full=*/_variant == jaguar3::ChipVariant::C8822E);
     /* No apply_igi_floor_locked here, deliberately: the lean hop keeps the
      * width and leaves IGI (0x1d70) where it found it, and the floor's value
      * does not depend on the channel's DFS-ness — whatever floor the previous
@@ -1768,6 +1782,8 @@ void RtlJaguar3Device::FastRetune(uint8_t channel, bool cache_rf) {
   _radioManagement.set_channel_bwmode(channel, _channel.ChannelOffset,
                                       _channel.ChannelWidth);
   apply_igi_floor_locked(channel, _channel.ChannelWidth);
+  if (refold_8822c())
+    apply_tx_power_current(/*full=*/false);
 }
 
 void RtlJaguar3Device::FastSetBandwidth(ChannelWidth_t bw) {
@@ -1839,8 +1855,8 @@ void RtlJaguar3Device::apply_tx_power_current(bool full) {
   if (flat >= 0) {
     /* Flat semantics: reference = flat + offset, per-rate diffs zeroed (once —
      * offset-only steps skip the 32-dword re-zero). */
-    _radioManagement.set_tx_power_ref(clamp127(flat + off),
-                                      /*zero_diffs=*/!_diffs_zeroed);
+    const uint8_t f = clamp127(flat + off);
+    _radioManagement.set_tx_power_ref(f, f, /*zero_diffs=*/!_diffs_zeroed);
     _diffs_zeroed = true;
     return;
   }
@@ -1881,23 +1897,38 @@ void RtlJaguar3Device::apply_tx_power_current(bool full) {
     return;
   }
 
-  /* 8822c (CU): preserve the flat reference the demo used to impose (40) so
-   * the SDR-validated CU TX power is unchanged. The CU's efuse-calibrated
-   * per-rate default is a follow-up; the offset shifts this reference. */
-  const uint8_t rc = clamp127(static_cast<int>(JAGUAR3_TXPWR_REF_BASE_8822C) + off);
+  /* 8822c: on 5 GHz the efuse-calibrated MCS7 index of each path less the
+   * margin above, for every rate alike (the kernel's by-rate table and
+   * regulatory limits are not ported); the offset shifts it. */
+  if (_pwr_ref_channel < 0) /* the first apply: the diffs are the BB table's */
+    full = true;
+  if (full || _pwr_ref_channel != _channel.Channel) {
+    _hal.read_efuse_txpwr_ref_8822c(_channel.Channel, _pwr_ref_a, _pwr_ref_b);
+    if (_pwr_ref_a > 127 || _pwr_ref_b > 127) { /* one path alone says nothing */
+      _pwr_ref_a = _pwr_ref_b = JAGUAR3_TXPWR_REF_BASE_8822C;
+    } else {
+      _pwr_ref_a = static_cast<uint8_t>(
+          std::max(0, _pwr_ref_a - JAGUAR3_TXPWR_MARGIN_8822C));
+      _pwr_ref_b = static_cast<uint8_t>(
+          std::max(0, _pwr_ref_b - JAGUAR3_TXPWR_MARGIN_8822C));
+    }
+    _pwr_ref_channel = _channel.Channel;
+  }
+  const uint8_t ra = clamp127(static_cast<int>(_pwr_ref_a) + off);
+  const uint8_t rb = clamp127(static_cast<int>(_pwr_ref_b) + off);
   if (_rate_diffs) {
     /* A caller table shapes the CU through the same TXAGC block the EU uses
-     * (set_tx_power_ref is the rtw8822c routine): the flat reference becomes
+     * (set_tx_power_ref is the rtw8822c routine): the reference is
      * the MCS7 anchor and the caller's qdB land in the 0x3a00 diff table. */
     if (full || _diffs_zeroed) {
-      _radioManagement.apply_rate_diffs(rc, rc, *_rate_diffs);
+      _radioManagement.apply_rate_diffs(ra, rb, *_rate_diffs);
       _diffs_zeroed = false;
     } else {
-      _radioManagement.apply_tx_power_refs(rc, rc);
+      _radioManagement.apply_tx_power_refs(ra, rb);
     }
     return;
   }
-  _radioManagement.set_tx_power_ref(rc, /*zero_diffs=*/!_diffs_zeroed);
+  _radioManagement.set_tx_power_ref(ra, rb, /*zero_diffs=*/!_diffs_zeroed);
   _diffs_zeroed = true;
 }
 

@@ -160,9 +160,9 @@ public:
    * step and clamped to the caps range; returns the APPLIED qdB (0 when
    * unsupported), so a closed-loop controller knows exactly what moved.
    * Sticky: survives SetMonitorChannel (re-folded against the new channel's
-   * table) and FastRetune (hop paths never rewrite TXAGC). Refused (returns
-   * 0, logs) while a CW tone holds the chip — TXAGC does not modulate a bare
-   * LO carrier. */
+   * table) and FastRetune (a hop within the band never rewrites TXAGC).
+   * Refused (returns 0, logs) while a CW tone holds the chip — TXAGC does not
+   * modulate a bare LO carrier. */
   virtual int SetTxPowerOffsetQdb(int qdb) {
     (void)qdb;
     return 0;

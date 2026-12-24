@@ -117,8 +117,8 @@ TX-only session doesn't have. Instead the next hop corroborates the
 previous switch with one RF18 read (which doubles as the compose-cache
 re-prime); a miss resyncs through the full path. `DEVOURER_FASTRETUNE_FW=1`
 enables it for intra-band 20/40 MHz hops, `=2` also hands **cross-band**
-hops to the firmware (band block reprogrammed by fw; active TX-power knobs
-re-fold host-side).
+hops to the firmware (band block reprogrammed by fw; active TX-power knobs,
+and on the 8822C the per-band reference, re-fold host-side).
 
 Same rig, same oracles, same segmentation as the arms above (n≥399 each):
 

@@ -877,34 +877,19 @@ void RadioManagementJaguar3::set_mac_bw_txsc(ChannelWidth_t bw, uint8_t pri) {
   _device.rtw_write8(0x483, sc);
 }
 
-void RadioManagementJaguar3::set_tx_power_ref(uint8_t idx, bool zero_diffs) {
-  /* Writes the 0x1c90 TXAGC gate below — the fast path's composed 0x1c90
-   * cache would go stale. */
-  invalidate_fast_caches();
-  /* Override the 8822C TX-power reference on both RF paths (port of
-   * rtw8822c_set_write_tx_power_ref + zeroing the per-rate diffs). idx is a
-   * 7-bit power index (0..0x7f); higher = more power. Each txagc write must be
-   * preceded by clearing 0x1c90[15] (the txagc-write enable gate).
-   *   OFDM ref: 0x18e8 (A) / 0x41e8 (B), field [16:10] (mask 0x1fc00)
-   *   CCK  ref: 0x18a0 (A) / 0x41a0 (B), field [22:16] (mask 0x7f0000)
-   * Then zero the per-rate diff table at 0x3a00.. so every rate emits at the
-   * reference level (uniform max for a strong, simple test/link signal). */
-  if (idx > 0x7f)
-    idx = 0x7f;
-  auto wr = [this](uint16_t off, uint32_t mask, uint32_t v) {
-    _device.phy_set_bb_reg(0x1c90, 1u << 15, 0); /* txagc write enable */
-    _device.phy_set_bb_reg(off, mask, v);
-  };
-  wr(0x18e8, 0x1fc00, idx);
-  wr(0x41e8, 0x1fc00, idx);
-  wr(0x18a0, 0x7f0000, idx);
-  wr(0x41a0, 0x7f0000, idx);
+void RadioManagementJaguar3::set_tx_power_ref(uint8_t ref_a, uint8_t ref_b,
+                                              bool zero_diffs) {
+  apply_tx_power_refs(ref_a, ref_b);
+  /* Zero the per-rate diff table at 0x3a00.. so every rate emits at the
+   * reference level. Each write needs the txagc-write gate 0x1c90[15] clear. */
   if (zero_diffs)
-    for (uint16_t off = 0x3a00; off <= 0x3a7c; off += 4)
-      wr(off, 0xffffffff, 0x0);
-  _logger->info("Jaguar3: TX power reference set to 0x{:02x} ({}) "
+    for (uint16_t off = 0x3a00; off <= 0x3a7c; off += 4) {
+      _device.phy_set_bb_reg(0x1c90, 1u << 15, 0);
+      _device.phy_set_bb_reg(off, 0xffffffff, 0x0);
+    }
+  _logger->info("Jaguar3: TX power reference set to A 0x{:02x} B 0x{:02x} "
                 "(per-rate diffs {})",
-                idx, "both paths", zero_diffs ? "zeroed" : "kept");
+                ref_a, ref_b, zero_diffs ? "zeroed" : "kept");
 }
 
 /* Map a phy_reg_pg pseudo-address to the four MGN_* rates it encodes (byte i of

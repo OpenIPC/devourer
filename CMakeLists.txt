@@ -494,6 +494,7 @@ if(DEVOURER_JAGUAR3)
         src/jaguar3/ChipVariant.h
         src/jaguar3/RtlJaguar3Device.cpp src/jaguar3/RtlJaguar3Device.h
         src/jaguar3/HalJaguar3.cpp src/jaguar3/HalJaguar3.h
+        src/jaguar3/TxPwrPg8822c.h
         src/jaguar3/HalmacJaguar3Fw.cpp src/jaguar3/HalmacJaguar3Fw.h
         src/jaguar3/HalmacJaguar3MacInit.cpp src/jaguar3/HalmacJaguar3MacInit.h
         src/jaguar3/HalmacJaguar3Regs.h
@@ -1739,6 +1740,12 @@ target_link_libraries(TxPowerQuantSelftest PRIVATE devourer)
 
 add_test(NAME txpower_quant_math COMMAND TxPowerQuantSelftest)
 
+# RTL8822C: the arithmetic of the 5 GHz TXAGC reference from the efuse's power
+# table.
+add_executable(TxPwrPg8822cSelftest tests/txpwr_pg_8822c_selftest.cpp)
+target_include_directories(TxPwrPg8822cSelftest PRIVATE src)
+add_test(NAME txpwr_pg_8822c COMMAND TxPwrPg8822cSelftest)
+
 # Headless guard for the per-rate TX-power diff packing (src/TxPower.h) — the
 # pack_rate_diff_word helper used to format 0x3a00-table entries, so a packing
 # regression fails `ctest` instead of only surfacing as wrong per-rate TXAGC.
@@ -2029,6 +2036,13 @@ if(DEVOURER_JAGUAR3_8822C)
     target_link_libraries(Jaguar3TxQueueSelftest PRIVATE devourer PkgConfig::libusb)
     target_include_directories(Jaguar3TxQueueSelftest PRIVATE src)
     add_test(NAME jaguar3_tx_queue COMMAND Jaguar3TxQueueSelftest)
+
+    # RTL8822C: that device's TX-power references, from an efuse on the fake
+    # transport to the registers, across channel changes and the power knobs.
+    add_executable(Jaguar3TxPower8822cSelftest tests/jaguar3_txpower_8822c_selftest.cpp)
+    target_link_libraries(Jaguar3TxPower8822cSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(Jaguar3TxPower8822cSelftest PRIVATE src)
+    add_test(NAME jaguar3_txpower_8822c COMMAND Jaguar3TxPower8822cSelftest)
 endif()
 
 # The 88xx PCIe rings on a register file in memory whose chip index the test

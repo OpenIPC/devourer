@@ -1,4 +1,5 @@
 #include "HalJaguar3.h"
+#include "TxPwrPg8822c.h"
 #include "RxFilter.h"
 #include "InitTimer.h"
 #include <cstdlib>
@@ -115,7 +116,7 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
   timer.stage("power_on");
   read_chip_version();        /* needs MAC alive; supplies cut for system_cfg */
   timer.stage("chip_version");
-  cache_efuse_8822e();        /* one-shot OTP decode while access is reliable */
+  cache_efuse();              /* one-shot OTP decode while access is reliable */
   timer.stage("efuse_cache");
   if (_variant == ChipVariant::C8822E && _efuse_cache_valid)
     /* Efuse thermal baseline (0xd0/0xd1) + channel for pwr_track thermal tracking. */
@@ -691,7 +692,7 @@ void HalJaguar3::config_pa_bias_8822e() {
 
 bool HalJaguar3::probe_efuse_map(uint8_t *map, size_t len) {
   /* 8822E OTP reads are not reliable after TX/coex bring-up (by design — see
-   * cache_efuse_8822e); probing there would flag healthy units. 8822C only. */
+   * cache_efuse); probing there would flag healthy units. 8822C only. */
   if (_variant != ChipVariant::C8822C)
     return false;
   if (map == nullptr || len != sizeof(_efuse_cache))
@@ -830,9 +831,7 @@ bool HalJaguar3::mac_programmed(const uint8_t m[6]) {
   return !all_ff && !all_zero;
 }
 
-void HalJaguar3::cache_efuse_8822e() {
-  if (_variant != ChipVariant::C8822E)
-    return;
+void HalJaguar3::cache_efuse() {
   /* One walk, decoded far enough to reach the MAC, then split: the low 0x100
    * is the existing cache, and the 6 bytes at 0x157 are the per-unit identity.
    * Done here rather than on demand because the 8822E OTP is not reliably
@@ -844,10 +843,10 @@ void HalJaguar3::cache_efuse_8822e() {
   _efuse_cache_valid = true;
   std::memcpy(_perm_mac, map + mac_logical_off(), sizeof(_perm_mac));
   _perm_mac_valid = mac_programmed(_perm_mac);
-  _logger->info("Jaguar3(8822e): efuse decoded (0x22={:x} 0x4c={:x} 0xca={:x})",
+  _logger->info("Jaguar3: efuse decoded (0x22={:x} 0x4c={:x} 0xca={:x})",
                 _efuse_cache[0x22], _efuse_cache[0x4c], _efuse_cache[0xca]);
   if (_perm_mac_valid)
-    _logger->info("Jaguar3(8822e): efuse MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+    _logger->info("Jaguar3: efuse MAC {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                   _perm_mac[0], _perm_mac[1], _perm_mac[2], _perm_mac[3],
                   _perm_mac[4], _perm_mac[5]);
 }
@@ -885,17 +884,6 @@ uint8_t HalJaguar3::read_efuse_rfe_type() {
   return (rfe == 0xFF) ? 0 : rfe;
 }
 
-/* 5G channel -> efuse channel-group index (0..13), port of rtw_get_ch_group's 5G
- * branch (hal_com_phycfg.c). The efuse stores one BW40 base index per group. */
-static int chnl_group_5g(uint8_t ch) {
-  static const uint8_t hi[14] = {42, 48, 58, 64, 106, 114, 122, 130,
-                                 138, 144, 155, 161, 171, 177};
-  for (int g = 0; g < 14; ++g)
-    if (ch <= hi[g])
-      return g;
-  return 13;
-}
-
 /* Read the efuse-calibrated 5 GHz BW40 base TXAGC index for `channel` on the two
  * RF paths (logical map: path A 5G section @0x22, path B @0x4C, indexed by
  * channel group). Returns the per-path base bytes; 0xFF means unprogrammed. This
@@ -930,6 +918,17 @@ void HalJaguar3::read_efuse_txpwr_base_8822e(uint8_t channel, uint8_t &base_a,
   if (base_b != 0xFF) base_b = static_cast<uint8_t>(base_b + s4(map[k5gB + 14]));
   _logger->info("Jaguar3(8822e): efuse 5G ch{} grp{} ref A=0x{:x} B=0x{:x}",
                 channel, g, base_a, base_b);
+}
+
+void HalJaguar3::read_efuse_txpwr_ref_8822c(uint8_t channel, uint8_t &ref_a,
+                                            uint8_t &ref_b) const {
+  ref_a = ref_b = kTxPwrUnprogrammed;
+  if (_variant != ChipVariant::C8822C || !_efuse_cache_valid)
+    return;
+  ref_a = pg_ref_5g_8822c(_efuse_cache, kPg5gA, channel);
+  ref_b = pg_ref_5g_8822c(_efuse_cache, kPg5gB, channel);
+  _logger->info("Jaguar3(8822c): efuse ch{} ref A=0x{:x} B=0x{:x}", channel,
+                ref_a, ref_b);
 }
 
 namespace {

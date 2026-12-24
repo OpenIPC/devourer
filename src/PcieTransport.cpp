@@ -207,14 +207,17 @@ void PcieTransport::setup_trx_rings() {
   _start_dma = false;
   if (!disable_bus_master()) {
     /* for good, also for a caller that goes on after the throw */
-    fault_locked("bus mastering is stuck on");
+    fault_locked("bus mastering did not go off");
     throw std::runtime_error("PCIe direct: bus mastering is stuck on");
   }
   if (_fault.load())
     throw std::runtime_error("PCIe direct: stopped by an earlier DMA fault");
   _dma->setup_rings();
-  if (const char *what = check_direct(false))
+  if (const char *what = check_direct(false)) {
+    if (!disable_bus_master())
+      fault_locked(what);
     throw std::runtime_error(std::string("PCIe direct: ") + what);
+  }
   _start_dma = true;
 }
 

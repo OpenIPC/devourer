@@ -200,7 +200,7 @@ Jaguar1 (shared `PhyTableLoader`).
   DIG step, another program reading the adapter) lands right before an RF write
   of a change. None seen on one
   8812AU, 8812EU, 8812CU, MT7612U and 8733BU each; the 8821C is unmeasured and
-  its thermal tracker is as it was.
+  its thermal tracker does not have these guards.
 - **Runtime threads must survive a failed register read** (the guards: the
   DIG / thermal-track loops in `RtlJaguar2Device.cpp`). Before them, an
   uncaught `rtw_read: iostream error` in the DIG thread terminated an 8812BU AP

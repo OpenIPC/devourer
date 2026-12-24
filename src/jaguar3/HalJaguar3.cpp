@@ -489,9 +489,10 @@ void HalJaguar3::txbf_rfmode_sounder() {
 
 /* PCIe: let the RX DMA finish what it is writing and hold it there. Clearing CR
  * with a write under way made an RTL8822CE send a malformed TLP, and the port
- * above it, an AMD one with DPC, took the link down. RW_RELEASE and RXDMA_IDLE
- * as in rtw88's rtw_wow_rx_dma_stop. The next bring-up's power cycle clears it
- * (read back). */
+ * above it, an AMD one with DPC, took the link down. The two steps, with up to
+ * 100 polls, are the vendor's rtw_hal_pause_rx_dma (reference/rtl88x2cu,
+ * hal/hal_com.c: RW_RELEASE_EN, RXDMA_IDLE) and rtw88's rtw_wow_rx_dma_stop.
+ * The next bring-up's power cycle clears it (read back). */
 void HalJaguar3::pause_rx_dma() {
   constexpr uint16_t kRxPktNum = 0x0284;
   constexpr uint32_t kRwRelease = 1u << 18, kRxDmaIdle = 1u << 17;

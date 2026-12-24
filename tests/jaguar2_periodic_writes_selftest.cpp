@@ -187,8 +187,8 @@ void table(const uint32_t *t, Len len, bool thermal_too) {
   }
 }
 
-/* What the tracker decides, as it was before it wrote by the byte; and wrong
- * bits next to a field, with the field itself right. */
+/* What the tracker decides, against fixed values; and wrong bits next to a
+ * field, with the field itself right. */
 void thermal_values(const std::shared_ptr<Logger> &logger) {
   struct { int ofdm; uint32_t meter, c94, e94, c1c; } const want[] = {
       {30, 38, 0x0d000100, 0x0f000100, 0x40040053},

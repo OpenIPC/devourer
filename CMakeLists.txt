@@ -2063,6 +2063,14 @@ if(DEVOURER_PCIE AND DEVOURER_JAGUAR3_8822C)
     target_include_directories(PcieDirectSelftest PRIVATE src)
     add_test(NAME pcie_direct COMMAND PcieDirectSelftest)
 endif()
+# The registers tests/pcie_direct_run.py switches the card off with are copies
+# of the C++ ones: fails when one side changes alone.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME pcie_direct_tables
+        COMMAND ${Python3_EXECUTABLE} -B
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/pcie_direct_tables.py)
+endif()
 
 # Headless guard for the beamforming-report decoder (src/BfReportDecode.h) — the
 # LSB-first Givens-angle unpacking + per-tone variance behind sense. It

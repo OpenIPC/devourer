@@ -161,9 +161,10 @@ public:
   bool cfg_write(uint32_t off, const void *buf, size_t len);
 
   /* Direct mode: a check failed, bus mastering was turned off and stays
-   * off, nothing is sent or received any more. The program should end. Stop the
-   * RX loop before Stop(): the registers of a chip that is powered down are not
-   * what was set up. */
+   * off, nothing is sent or received any more. The program should end. End the
+   * RX loop before Stop(): the chip's RX index goes back to 0 there, and the
+   * loop takes the old buffers for new ones. That raises no fault, the ring
+   * registers keep their values without power (one RTL8822CE, 23 stops). */
   bool dma_fault() const { return _fault.load(std::memory_order_acquire); }
   uint64_t dma_checks() const { return _checks.load(std::memory_order_relaxed); }
   /* Direct mode, called by the plane as it works: check_direct() when due. */

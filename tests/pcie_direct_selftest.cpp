@@ -10,6 +10,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -18,6 +20,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "PcieDma88xx.h"
 #include "PcieTransport.h"
 
 namespace fs = std::filesystem;
@@ -44,6 +47,70 @@ static uint8_t *map(const fs::path &p, size_t n) {
   void *m = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   close(fd);
   return m == MAP_FAILED ? nullptr : static_cast<uint8_t *>(m);
+}
+
+namespace devourer {
+/* A direct-mode transport without a huge page: ordinary memory, whose physical
+ * address is taken for 0. Its config space is the file `config`. */
+struct PcieDma88xxTest {
+  std::shared_ptr<PcieTransport> t;
+  bool ok = false;
+
+  PcieDma88xxTest(const Logger_t &logger, const fs::path &config) {
+    const auto mem = [](size_t n) {
+      void *m = mmap(nullptr, n, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      return m == MAP_FAILED ? nullptr : static_cast<uint8_t *>(m);
+    };
+    PcieTransport::Config cfg;
+    cfg.direct = true, cfg.iova_base = 0;
+    t.reset(new PcieTransport(logger, cfg));
+    t->_device = ::open(config.c_str(), O_RDWR);
+    t->_mmio = mem(65536), t->_mmio_len = 65536;
+    auto dma = std::make_unique<PcieDma88xx>(*t, logger, 4, 2048, 200);
+    t->_slab_len = t->_slab_used = dma->slab_bytes();
+    t->_slab = mem(t->_slab_len);
+    ok = t->_device >= 0 && t->_mmio && t->_slab && dma->attach(t->_slab, 0);
+    t->_dma = std::move(dma);
+  }
+  /* From here on config space can be read but not written. */
+  void stuck(const fs::path &config) {
+    close(t->_device);
+    t->_device = ::open(config.c_str(), O_RDONLY);
+  }
+  void break_ring() { t->_mmio[0x338] = 0x08; }
+  bool send() {
+    uint8_t frame[64] = {};
+    frame[5] = 0x12; /* QSEL_MGMT; nobody takes it off the ring */
+    return t->tx_sync(0, frame, sizeof frame, 1) > 0;
+  }
+};
+} // namespace devourer
+
+/* Bus mastering that cannot be turned off during a bring-up: the throw alone
+ * would leave a caller that goes on with DMA running and nothing checked. */
+static void stuck_on(const Logger_t &logger, const fs::path &config,
+                     const std::function<void()> &fresh) {
+  for (const bool second : {true, false}) {
+    fresh();
+    devourer::PcieDma88xxTest x(logger, config);
+    if (!x.ok)
+      return check(false, "no memory to test with");
+    x.t->hci_setup();
+    if (second)
+      check(x.send() && !x.t->dma_fault(), "a fault where there is none");
+    else
+      x.break_ring();
+    x.stuck(config);
+    bool threw = false;
+    try {
+      second ? x.t->hci_setup() : static_cast<void>(x.send());
+    } catch (const std::runtime_error &) {
+      threw = true;
+    }
+    check(threw && x.t->dma_fault() && !x.send(),
+          second ? "stuck on at a second bring-up" : "stuck on at the first send");
+  }
 }
 
 /* `open` opens the made-up card, whose registers are the file resource2. */
@@ -192,6 +259,8 @@ int main(int argc, char **argv) {
   check(!open(), "a card it was never tried on was taken");
   check(command(dev / "config") == 0x06, "a card it was never tried on was changed");
   check(!PcieTransport::Config{}.direct, "direct is not off by default");
+
+  stuck_on(logger, dev / "config", fresh);
 
   if (argc > 1) {
     cfgs[3] = '\xc8';

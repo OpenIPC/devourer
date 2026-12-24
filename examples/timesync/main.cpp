@@ -65,6 +65,7 @@
 #include "timesync.h"
 #if defined(DEVOURER_HAVE_PCIE)
 #include "PcieTransport.h"
+#include "pcie_env.h"
 #endif
 
 #define USB_VENDOR_ID 0x0bda
@@ -514,7 +515,8 @@ int main() {
   const char* pcie_bdf = std::getenv("DEVOURER_PCIE_BDF");
 #if defined(DEVOURER_HAVE_PCIE)
   if (pcie_bdf) {
-    auto transport = devourer::PcieTransport::Open(pcie_bdf, logger);
+    auto transport = devourer::PcieTransport::Open(
+        pcie_bdf, logger, pcie_config_from_env());
     if (!transport) return 1;
     owned_device =
         wifi.CreateRadioPcie(std::move(transport), devourer_config_from_env());

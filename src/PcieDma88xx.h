@@ -44,6 +44,12 @@ public:
 
   const char *name() const override { return "88xx-bd"; }
   size_t slab_bytes() const override;
+  bool rings_within(uint64_t lo, size_t len) override;
+  /* The ring bases and lengths, 0x308..0x38F and the H2C ring's. */
+  bool aims_dma(uint32_t reg, size_t n) const override {
+    const auto in = [&](uint32_t lo, uint32_t hi) { return reg < hi && reg + n > lo; };
+    return in(0x308, 0x390) || in(0x1320, 0x132C);
+  }
   bool attach(uint8_t *slab_va, uint64_t slab_iova) override;
   void setup_rings() override;
   int tx_submit(uint8_t hint, uint8_t *buf, size_t len,
@@ -85,6 +91,10 @@ private:
   };
 
   void arm_rx_bd(uint32_t idx);
+  /* RX descriptors in the slab. In direct mode as many as the length register
+   * can say, those past the ring at the same buffers again: a wrong length then
+   * still names no other memory. */
+  uint32_t rx_bds() const;
 
   PcieTransport &_t;
   Logger_t _logger;

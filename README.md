@@ -243,7 +243,9 @@ tables — an 8812AU-only
 `rxdemo` is ~1.6 MB against ~6.3 MB with everything on, and dropping just the
 two Wi-Fi 6 dies takes it to ~4.2 MB (their verbatim-vendored halbb/halrf plane
 is the single largest contributor). `DEVOURER_PCIE` (default OFF, Linux-only)
-adds the vfio-pci transport for the RTL8821CE, RTL8822BE, RTL8822CE, RTL8852BE and RTL8852CE.
+adds the vfio-pci transport for the RTL8821CE, RTL8822BE, RTL8822CE, RTL8852BE and RTL8852CE. It also has an opt-in mode without an IOMMU for the
+RTL8822CE, in which nothing keeps the card from writing to any memory of the
+machine (`CLAUDE.md`, **PCIe without an IOMMU**).
 
 ## Using the library
 

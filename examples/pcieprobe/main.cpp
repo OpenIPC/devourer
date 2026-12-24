@@ -27,6 +27,7 @@
 
 #include "Event.h"
 #include "PcieTransport.h"
+#include "pcie_env.h"
 #include "RtlAdapter.h"
 #include "logger.h"
 
@@ -291,7 +292,8 @@ int main(int argc, char **argv) {
 
   auto logger = std::make_shared<Logger>();
 
-  auto transport = devourer::PcieTransport::Open(bdf, logger);
+  auto transport = devourer::PcieTransport::Open(
+      bdf, logger, pcie_config_from_env());
   if (!transport) {
     devourer::Ev(logger->events(), "pcie.id").f("ok", false).f("why", "open");
     return 1;

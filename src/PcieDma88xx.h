@@ -56,6 +56,21 @@ public:
                 int timeout_ms) override;
   void rx_loop(const std::function<void(const uint8_t *, int)> &on_data,
                const std::function<bool()> &should_stop) override;
+  /* The RX ring at the caller's own pace, instead of rx_loop: it asks for
+   * the next buffer when it wants one and says when the chip may have it back,
+   * and it sees every buffer, also those rx_loop drops (length 0 or too long).
+   * rx_peek returns the oldest filled one, the transport's config().rx_buf_size
+   * bytes with the RX descriptor first (its length: see rx_loop; bound it), or
+   * null: nothing there, or the chip does not answer, or a DMA fault
+   * (dma_fault() says). It is the caller's until rx_release.
+   *
+   * From one thread, never beside rx_loop. Release only what a peek returned.
+   * Not after Stop() until the next bring-up, and no buffer from before one:
+   * the chip's index starts at 0 again, and old buffers would pass for new.
+   * Polled: no interrupt is unmasked. For the 88xx plane only: a caller that
+   * comes from dma_plane() has to know its card is no RTL8852BE/CE. */
+  const uint8_t *rx_peek();
+  void rx_release();
   bool uses_msi() const override { return true; }
   void irq_mask() override;
   /* 0xFE00..0xFEFF is USB-only register space — undefined over MMIO. The
@@ -93,6 +108,7 @@ private:
     uint64_t bufs_iova = 0;
     uint32_t len = 0;
     uint32_t rp = 0;
+    uint32_t hw = 0; /* rx_peek: the chip's index as last read */
   };
 
   void arm_rx_bd(uint32_t idx);

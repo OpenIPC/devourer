@@ -2031,8 +2031,9 @@ if(DEVOURER_JAGUAR3_8822C)
     add_test(NAME jaguar3_tx_queue COMMAND Jaguar3TxQueueSelftest)
 endif()
 
-# The 88xx PCIe TX ring on a register file in memory whose read pointer the test
-# moves: what a send reports, and that a queued frame is not written over.
+# The 88xx PCIe rings on a register file in memory whose chip index the test
+# moves: what a send reports, that a queued frame is not written over, and what
+# rx_peek, rx_release and rx_loop hand out and give back.
 if(DEVOURER_PCIE AND (DEVOURER_JAGUAR2_8821C OR DEVOURER_JAGUAR2_8822B OR
                       DEVOURER_JAGUAR3_8822C))
     add_executable(PcieDma88xxSelftest tests/pcie_dma88xx_selftest.cpp)

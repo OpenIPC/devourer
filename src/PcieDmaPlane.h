@@ -37,6 +37,24 @@ public:
    * plane, after dmac_func_pre_en and before FWDL on the AX plane. */
   virtual void setup_rings() = 0;
 
+  /* Do all ring registers (base and length) and RX descriptors still say what
+   * was set up, inside [lo, lo + len)? Asked in direct mode, also while running,
+   * where a wrong one is a write into someone else's memory. A plane that cannot
+   * tell says no, and is refused there. */
+  virtual bool rings_within(uint64_t lo, size_t len) {
+    (void)lo;
+    (void)len;
+    return false;
+  }
+
+  /* Registers that aim the DMA engine. In direct mode the transport drops writes
+   * to them that are not the plane's own. */
+  virtual bool aims_dma(uint32_t reg, size_t n) const {
+    (void)reg;
+    (void)n;
+    return false;
+  }
+
   /* Synchronous TX. `hint` is the HAL's queue handle: ignored by the 88xx
    * plane (it routes on the descriptor QSEL byte) and the AX DMA channel on
    * the AX plane. Returns bytes submitted or a negative error. */

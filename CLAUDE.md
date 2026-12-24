@@ -141,6 +141,28 @@ tests/pcie_rx_smoke.py` (ambient beacons, either part) and
 `tests/pcie_8852ce_onair.sh` (the 8852CE cell matrix against a USB 8852C
 witness: usb→pcie, pcie→usb, pcie→pcie, exact per-direction hit counts).
 
+**PCIe without an IOMMU** (`PcieTransport::Config::direct`, default off; the
+demos read `DEVOURER_PCIE_DIRECT`, the bench tools in `tests/` do not). For a
+machine with no IOMMU whose kernel is also built without
+`CONFIG_VFIO_NOIOMMU`, such as the Steam Deck LCD under SteamOS; with that
+option vfio's own unsafe mode exists, untried here. Direct mode maps BAR2 and
+config space through sysfs and puts the rings in one 2 MiB huge page below
+4 GiB. **Nothing confines the chip's DMA then: a wrong address is a write to any
+memory of the machine**, so it is for a machine you can afford to crash. The
+guards: the page is pinned (an io_uring registered buffer, there is no vfio to
+ask); bus mastering stays off until the first send, once the register of every
+ring reads back as pointing into the page (`rings_within`); the ring registers
+take no write but the plane's own (`aims_dma`); the RX ring is filled to 4096
+descriptors, all in the page; and `check_direct` looks at all of it every 50 ms
+while the program sends or polls, and at a pattern after the last buffer, and
+turns bus mastering off for good on a difference (`dma_fault()`). It goes off
+before the page is let go. Sleep and wake during a run ends in such a fault:
+start the program again. Run it only through `sudo tests/pcie_direct_run.py run
+<bdf> --out DIR -- PROGRAM ARGS`, which finds the page, takes the kernel driver
+off, and gives the card back however the program ends. `sudo PcieDirectSelftest
+FILE`, with FILE a huge page below 4 GiB, breaks each thing the checks look for
+on a made-up card. RTL8822CE and x86-64 only.
+
 ## Build
 
 ```sh

@@ -68,6 +68,7 @@
 #endif
 #if defined(DEVOURER_HAVE_PCIE)
 #include "PcieTransport.h"
+#include "pcie_env.h"
 #endif
 #include "WiFiDriver.h"
 #include "IRtlRadio.h"
@@ -830,7 +831,8 @@ int main(int argc, char **argv) {
   std::unique_ptr<IRadio> owned_device;
 #if defined(DEVOURER_HAVE_PCIE)
   if (pcie_bdf) {
-    auto transport = devourer::PcieTransport::Open(pcie_bdf, logger);
+    auto transport = devourer::PcieTransport::Open(
+        pcie_bdf, logger, pcie_config_from_env());
     if (!transport)
       return 1;
     devourer::Ev(*g_ev, "init.timing")

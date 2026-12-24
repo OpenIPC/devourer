@@ -133,13 +133,13 @@ size_t PcieDma88xx::slab_bytes() const {
   /* Slab layout (page-aligned sections):
    *   [0]  8 × TX BD rings   (4 KiB each — BE at 256×16 = 4 KiB is the max)
    *   [1]  8 × TX bounce      (32 KiB each; sync TX = one in flight per queue)
-   *   [2]  RX BD ring         (rx_ring_len × 8)
+   *   [2]  RX BD ring         (rx_bds() × 8)
    *   [3]  RX buffers         (rx_ring_len × rx_buf_size) */
   const uint32_t rxn = _rx_ring_len;
   size_t off_txbd = 0;
   size_t off_bounce = off_txbd + Q_MAX * PAGE_SZ;
   size_t off_rxbd = off_bounce + Q_MAX * TX_BOUNCE_SZ;
-  size_t off_rxbuf = off_rxbd + page_align(rxn * RX_BD_SZ);
+  size_t off_rxbuf = off_rxbd + page_align(rx_bds() * RX_BD_SZ);
   return page_align(off_rxbuf + static_cast<size_t>(rxn) * _rx_buf_size);
 }
 
@@ -150,10 +150,12 @@ bool PcieDma88xx::attach(uint8_t *slab, uint64_t slab_iova) {
     return false;
   }
   const uint32_t rxn = _rx_ring_len;
+  if (rxn == 0)
+    return false;
   size_t off_txbd = 0;
   size_t off_bounce = off_txbd + Q_MAX * PAGE_SZ;
   size_t off_rxbd = off_bounce + Q_MAX * TX_BOUNCE_SZ;
-  size_t off_rxbuf = off_rxbd + page_align(rxn * RX_BD_SZ);
+  size_t off_rxbuf = off_rxbd + page_align(rx_bds() * RX_BD_SZ);
 
   auto va = [&](size_t off) { return slab + off; };
   auto iova = [&](size_t off) { return slab_iova + off; };
@@ -179,7 +181,7 @@ bool PcieDma88xx::attach(uint8_t *slab, uint64_t slab_iova) {
   _rx.bufs_iova = iova(off_rxbuf);
   _rx.len = rxn;
   _rx.rp = 0;
-  for (uint32_t i = 0; i < rxn; i++)
+  for (uint32_t i = 0; i < rx_bds(); i++)
     arm_rx_bd(i);
   return true;
 }
@@ -190,7 +192,12 @@ void PcieDma88xx::arm_rx_bd(uint32_t idx) {
   bd_write(_rx.bd + static_cast<size_t>(idx) * RX_BD_SZ,
            static_cast<uint16_t>(_rx_buf_size), 0,
            static_cast<uint32_t>(_rx.bufs_iova +
-                                 static_cast<uint64_t>(idx) * _rx_buf_size));
+                                 static_cast<uint64_t>(idx % _rx.len) *
+                                     _rx_buf_size));
+}
+
+uint32_t PcieDma88xx::rx_bds() const {
+  return _t.config().direct ? TRX_BD_IDX_MASK + 1 : _rx_ring_len;
 }
 
 void PcieDma88xx::setup_rings() {
@@ -202,32 +209,31 @@ void PcieDma88xx::setup_rings() {
       static_cast<uint8_t>(_t.mmio_read<uint8_t>(RTK_PCI_CTRL + 3) | 0xf7));
 
   /* BCN has no NUM register ("specialized for rsvd page"). */
-  _t.mmio_write<uint32_t>(RTK_PCI_TXBD_DESA_BCNQ,
-                          static_cast<uint32_t>(_tx[Q_BCN].bd_iova));
+  _t.mmio_write_unlocked<uint32_t>(
+        RTK_PCI_TXBD_DESA_BCNQ, static_cast<uint32_t>(_tx[Q_BCN].bd_iova));
 
   /* H2C (wcpu-11ac chips). */
   _tx[Q_H2C].wp = 0;
-  _t.mmio_write<uint16_t>(
-      RTK_PCI_TXBD_NUM_H2CQ,
-      static_cast<uint16_t>(_tx[Q_H2C].len & TRX_BD_IDX_MASK));
-  _t.mmio_write<uint32_t>(RTK_PCI_TXBD_DESA_H2CQ,
-                          static_cast<uint32_t>(_tx[Q_H2C].bd_iova));
+  _t.mmio_write_unlocked<uint16_t>(
+        RTK_PCI_TXBD_NUM_H2CQ, static_cast<uint16_t>(_tx[Q_H2C].len & TRX_BD_IDX_MASK));
+  _t.mmio_write_unlocked<uint32_t>(
+        RTK_PCI_TXBD_DESA_H2CQ, static_cast<uint32_t>(_tx[Q_H2C].bd_iova));
 
   for (int q : {Q_BK, Q_BE, Q_VO, Q_VI, Q_MGMT, Q_HI0}) {
     _tx[q].wp = 0;
-    _t.mmio_write<uint16_t>(
+    _t.mmio_write_unlocked<uint16_t>(
         _tx[q].reg_num, static_cast<uint16_t>(_tx[q].len & TRX_BD_IDX_MASK));
-    _t.mmio_write<uint32_t>(_tx[q].reg_desa,
-                            static_cast<uint32_t>(_tx[q].bd_iova));
+    _t.mmio_write_unlocked<uint32_t>(
+        _tx[q].reg_desa, static_cast<uint32_t>(_tx[q].bd_iova));
   }
 
   _rx.rp = 0;
-  for (uint32_t i = 0; i < _rx.len; i++)
+  for (uint32_t i = 0; i < rx_bds(); i++)
     arm_rx_bd(i);
-  _t.mmio_write<uint16_t>(RTK_PCI_RXBD_NUM_MPDUQ,
-                          static_cast<uint16_t>(_rx.len & TRX_BD_IDX_MASK));
-  _t.mmio_write<uint32_t>(RTK_PCI_RXBD_DESA_MPDUQ,
-                          static_cast<uint32_t>(_rx.bd_iova));
+  _t.mmio_write_unlocked<uint16_t>(
+        RTK_PCI_RXBD_NUM_MPDUQ, static_cast<uint16_t>(_rx.len & TRX_BD_IDX_MASK));
+  _t.mmio_write_unlocked<uint32_t>(
+        RTK_PCI_RXBD_DESA_MPDUQ, static_cast<uint32_t>(_rx.bd_iova));
 
   /* reset read/write pointers */
   _t.mmio_write<uint32_t>(RTK_PCI_TXBD_RWPTR_CLR, 0xffffffff);
@@ -243,6 +249,44 @@ void PcieDma88xx::setup_rings() {
   _logger->info("PcieTransport: TRX rings programmed (RXBD {} slots @ IOVA "
                 "0x{:x})",
                 _rx.len, _rx.bd_iova);
+}
+
+bool PcieDma88xx::rings_within(uint64_t lo, size_t len) {
+  bool ok = true;
+  auto check = [&](uint16_t reg, uint64_t want) {
+    const uint32_t v = _t.mmio_read<uint32_t>(reg);
+    const uint32_t high = _t.mmio_read<uint32_t>(static_cast<uint16_t>(reg + 4));
+    if (v != want || high != 0 || v < lo || v >= lo + len) {
+      _logger->error("PcieTransport: ring base 0x{:04x} reads 0x{:08x}{:08x}, "
+                     "not 0x{:08x}", reg, high, v, want);
+      ok = false;
+    }
+  };
+  const auto check_len = [&](uint16_t reg, uint32_t want, uint32_t mask) {
+    const uint32_t v = _t.mmio_read<uint16_t>(reg) & mask;
+    if (v != want) {
+      _logger->error("PcieTransport: ring length 0x{:04x} reads {}, not {}", reg,
+                     v, want);
+      ok = false;
+    }
+  };
+  for (int q = 0; q < Q_MAX; q++) {
+    check(_tx[q].reg_desa, _tx[q].bd_iova);
+    if (_tx[q].reg_num)
+      check_len(_tx[q].reg_num, _tx[q].len, TRX_BD_IDX_MASK);
+  }
+  check(RTK_PCI_RXBD_DESA_MPDUQ, _rx.bd_iova);
+  /* all of it but the beacon doorbell: the top bit makes descriptors 64-bit */
+  check_len(RTK_PCI_RXBD_NUM_MPDUQ, _rx.len, 0xFFFF & ~(BIT_PCI_BCNQ_FLAG << 8));
+  for (uint32_t i = 0; i < rx_bds(); i++) {
+    const uint32_t dma = *reinterpret_cast<volatile uint32_t *>(
+        _rx.bd + static_cast<size_t>(i) * RX_BD_SZ + 4);
+    if (dma != _rx.bufs_iova + static_cast<uint64_t>(i % _rx.len) * _rx_buf_size) {
+      _logger->error("PcieTransport: RX descriptor {} names 0x{:08x}", i, dma);
+      return false;
+    }
+  }
+  return ok;
 }
 
 int PcieDma88xx::tx_submit(uint8_t hint, uint8_t *buf, size_t len,
@@ -324,10 +368,9 @@ int PcieDma88xx::tx_submit_sync(int queue, const uint8_t *buf, size_t len,
   if (queue == Q_BCN) {
     /* Kick the beacon queue; completion is the caller-polled bcn-valid latch
      * (REG_FIFOPAGE_CTRL_2+1 bit7), same as the USB rsvd-page contract. */
-    _t.mmio_write<uint8_t>(
-        RTK_PCI_TXBD_BCN_WORK,
-        static_cast<uint8_t>(_t.mmio_read<uint8_t>(RTK_PCI_TXBD_BCN_WORK) |
-                             BIT_PCI_BCNQ_FLAG));
+    const uint8_t work = _t.mmio_read<uint8_t>(RTK_PCI_TXBD_BCN_WORK);
+    _t.mmio_write_unlocked<uint8_t>(
+        RTK_PCI_TXBD_BCN_WORK, static_cast<uint8_t>(work | BIT_PCI_BCNQ_FLAG));
     return static_cast<int>(len);
   }
 
@@ -351,9 +394,16 @@ void PcieDma88xx::rx_loop(
     _t.mmio_write<uint32_t>(RTK_PCI_HIMR0, IMR_ROK | IMR_RDU);
   }
   uint64_t reaped = 0;
-  while (!should_stop()) {
+  while (!should_stop() && !_t.dma_fault()) {
+    _t.direct_tick();
     uint32_t v = _t.mmio_read<uint32_t>(RTK_PCI_RXBD_IDX_MPDUQ);
     uint32_t hw_wp = (v >> 16) & TRX_BD_IDX_MASK;
+    if (hw_wp >= _rx.len) { /* the card is gone, or not itself */
+      if (_t.config().direct)
+        _t.direct_fault("the RX index is outside the ring");
+      sleep_us(1000);
+      continue;
+    }
     if (hw_wp == _rx.rp) {
       if (msi) {
         /* Wait for the MSI edge. 100 ms timeout = safety net against a lost

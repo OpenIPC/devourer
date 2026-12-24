@@ -63,6 +63,7 @@
 #include "usb_select.h"
 #if defined(DEVOURER_HAVE_PCIE)
 #include "PcieTransport.h"
+#include "pcie_env.h"
 #endif
 
 #define USB_VENDOR_ID 0x0bda
@@ -1503,7 +1504,7 @@ int main(int argc, char **argv) {
    * (tests/pcie_vfio_bind.sh). Minimal RX flow: transport -> factory -> Init;
    * the USB-side pollers/sweep extras are not wired on this branch (yet). */
   if (const char *bdf = std::getenv("DEVOURER_PCIE_BDF")) {
-    devourer::PcieTransport::Config pcfg;
+    devourer::PcieTransport::Config pcfg = pcie_config_from_env();
     if (const char *pp = std::getenv("DEVOURER_PCIE_RX_POLL_US"))
       pcfg.rx_poll_us = std::atoi(pp);
     /* DEVOURER_PCIE_NO_MSI=1 — force the fixed-interval polled RX loop

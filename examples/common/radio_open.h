@@ -24,6 +24,7 @@
 #include "logger.h"
 #if defined(DEVOURER_HAVE_PCIE)
 #include "PcieTransport.h"
+#include "pcie_env.h"
 #endif
 
 struct OpenedRadio {
@@ -37,7 +38,7 @@ inline OpenedRadio open_radio_from_env(const std::shared_ptr<Logger> &logger,
   if (const char *bdf = std::getenv("DEVOURER_PCIE_BDF")) {
 #if defined(DEVOURER_HAVE_PCIE)
     r.label = std::string("pcie ") + bdf;
-    auto t = devourer::PcieTransport::Open(bdf, logger);
+    auto t = devourer::PcieTransport::Open(bdf, logger, pcie_config_from_env());
     if (!t) {
       fprintf(stderr, "pcie open failed for %s (vfio-bound?)\n", bdf);
       return r;

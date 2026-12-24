@@ -1,7 +1,8 @@
-/* The 88xx PCIe TX ring on a register file in memory. The test plays the chip's
- * read pointer (the upper half of the queue's index register), so it can hold a
- * frame in the ring. Pins what a send reports: false only for a frame that was
- * not queued, and that a queued frame's bytes and descriptor stay as they are.
+/* The 88xx PCIe rings on a register file in memory. The test plays the chip's
+ * index (the upper half of the queue's index register), so it can hold a frame
+ * in the TX ring and fill the RX one. Pins what a send reports: false only for
+ * a frame that was not queued, and that a queued frame's bytes and descriptor
+ * stay as they are; and what rx_peek and rx_release hand out and give back.
  * Prints the failing case and exits nonzero. */
 #include <sys/mman.h>
 
@@ -18,7 +19,7 @@ namespace devourer {
 
 struct PcieDma88xxTest {
   static constexpr size_t kBar = 65536;
-  static constexpr uint32_t kIdxBe = 0x3A8, kIdxH2c = 0x132C;
+  static constexpr uint32_t kIdxBe = 0x3A8, kIdxH2c = 0x132C, kIdxRx = 0x3B4;
   std::shared_ptr<PcieTransport> t;
   std::vector<uint8_t> slab;
 
@@ -39,6 +40,13 @@ struct PcieDma88xxTest {
 
   /* the chip has fetched everything up to `rp` */
   void fetched(uint32_t idx, uint16_t rp) { t->mmio_write<uint16_t>(idx + 2, rp); }
+  /* direct mode, running, a check due or not */
+  void direct(bool due) {
+    t->_cfg.direct = true;
+    t->_fault.store(false);
+    t->_dma_on.store(due);
+    t->_next_check_ns.store(0);
+  }
   uint16_t wp(uint32_t idx) { return t->mmio_read<uint16_t>(idx); }
 };
 
@@ -106,6 +114,69 @@ int main() {
   auto h = frame(0x13, 0x11, 32);
   check(!send(h), "an H2C command that is not fetched");
   check(x.wp(x.kIdxH2c) == 1, "its doorbell");
+
+  /* RX: four buffers of 2048 bytes, the last thing in the slab */
+  auto &rx = static_cast<PcieDma88xx &>(x.t->dma_plane());
+  const uint8_t *bufs = x.slab.data() + x.slab.size() - 2 * kPage;
+  x.t->hci_setup();
+  check(rx.rx_peek() == nullptr, "an empty ring");
+  x.fetched(x.kIdxRx, 3);
+  for (int i = 0; i < 3; i++) {
+    check(rx.rx_peek() == bufs + i * 2048, "the oldest filled buffer");
+    check(rx.rx_peek() == bufs + i * 2048, "a second look without a release");
+    check(x.wp(x.kIdxRx) == i, "nothing given back by a look");
+    rx.rx_release();
+    check(x.wp(x.kIdxRx) == i + 1, "one buffer given back");
+  }
+  check(rx.rx_peek() == nullptr, "three filled, three read");
+  x.fetched(x.kIdxRx, 1); /* round the end: buffers 3 and 0 */
+  check(rx.rx_peek() == bufs + 3 * 2048, "the last buffer");
+  rx.rx_release();
+  check(x.wp(x.kIdxRx) == 0, "the index goes round");
+  check(rx.rx_peek() == bufs, "the first buffer again");
+  rx.rx_release();
+  check(rx.rx_peek() == nullptr, "empty again");
+  for (const uint16_t out : {4, 0xFFF}) { /* a card that is gone reads all ones */
+    x.fetched(x.kIdxRx, out);
+    check(rx.rx_peek() == nullptr, "an index outside the ring");
+  }
+  x.fetched(x.kIdxRx, 2);
+  check(rx.rx_peek() == bufs + 2048, "and it goes on where it was");
+  x.t->hci_setup(); /* a new bring-up starts at the first buffer */
+  x.fetched(x.kIdxRx, 0);
+  check(rx.rx_peek() == nullptr, "nothing old after a second set-up");
+  x.fetched(x.kIdxRx, 1);
+  check(rx.rx_peek() == bufs, "after a second set-up");
+
+  /* a buffer is given back with its descriptor filled in again */
+  uint8_t *rx_bd = x.slab.data() + x.slab.size() - 2 * kPage - kPage;
+  const std::vector<uint8_t> armed(rx_bd, rx_bd + 8);
+  std::memset(rx_bd, 0, 8);
+  rx.rx_release();
+  check(armed[1] != 0 && std::memcmp(rx_bd, armed.data(), 8) == 0,
+        "the descriptor armed again");
+
+  /* rx_loop hands on what is filled, and leaves nothing old for a peek */
+  uint8_t *b1 = x.slab.data() + x.slab.size() - 2 * kPage + 2048;
+  b1[0] = 100; /* packet length; no driver info, no shift */
+  x.fetched(x.kIdxRx, 3);
+  int n = 0, got = 0;
+  const uint8_t *at = nullptr;
+  x.t->rx_loop(0, 0, [&](const uint8_t *p, int len) { at = p, got += len; },
+               [&] { return ++n > 9; });
+  check(at == b1 && got == 124, "rx_loop hands on the one packet");
+  check(x.wp(x.kIdxRx) == 3, "rx_loop gives them all back");
+  check(rx.rx_peek() == nullptr, "nothing left after rx_loop");
+
+  /* without an IOMMU: a peek runs the DMA check when it is due (here it fails,
+   * the test has no pinned page), and so is an index outside the ring a fault */
+  for (const bool due : {true, false}) {
+    x.direct(due);
+    x.fetched(x.kIdxRx, due ? 3 : 0xFFF);
+    check(rx.rx_peek() == nullptr && x.t->dma_fault(), "direct: a DMA fault");
+    x.fetched(x.kIdxRx, 2);
+    check(rx.rx_peek() == nullptr, "direct: nothing after a fault");
+  }
 
   if (!g_fail)
     std::printf("PASS\n");

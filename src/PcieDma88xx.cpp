@@ -180,7 +180,7 @@ bool PcieDma88xx::attach(uint8_t *slab, uint64_t slab_iova) {
   _rx.bufs = va(off_rxbuf);
   _rx.bufs_iova = iova(off_rxbuf);
   _rx.len = rxn;
-  _rx.rp = 0;
+  _rx.rp = _rx.hw = 0;
   for (uint32_t i = 0; i < rx_bds(); i++)
     arm_rx_bd(i);
   return true;
@@ -227,7 +227,7 @@ void PcieDma88xx::setup_rings() {
         _tx[q].reg_desa, static_cast<uint32_t>(_tx[q].bd_iova));
   }
 
-  _rx.rp = 0;
+  _rx.rp = _rx.hw = 0;
   for (uint32_t i = 0; i < rx_bds(); i++)
     arm_rx_bd(i);
   _t.mmio_write_unlocked<uint16_t>(
@@ -436,6 +436,7 @@ void PcieDma88xx::rx_loop(
       sleep_us(static_cast<unsigned>(_rx_poll_us));
       continue;
     }
+    _rx.hw = hw_wp; /* for a later rx_peek */
     std::atomic_thread_fence(std::memory_order_acquire);
     while (_rx.rp != hw_wp && !should_stop()) {
       const uint8_t *buf = _rx.bufs + static_cast<size_t>(_rx.rp) * _rx_buf_size;
@@ -452,17 +453,41 @@ void PcieDma88xx::rx_loop(
       if (pkt_len != 0 && used <= _rx_buf_size)
         on_data(buf, static_cast<int>(used));
 
-      arm_rx_bd(_rx.rp); /* return the slot to hardware */
-      _rx.rp = (_rx.rp + 1) % _rx.len;
+      rx_release(); /* return the slot to hardware */
       ++reaped;
-      std::atomic_thread_fence(std::memory_order_release);
-      _t.mmio_write<uint16_t>(RTK_PCI_RXBD_IDX_MPDUQ,
-                              static_cast<uint16_t>(_rx.rp & TRX_BD_IDX_MASK));
     }
   }
   if (msi)
     _t.mmio_write<uint32_t>(RTK_PCI_HIMR0, 0); /* re-mask on exit */
   _logger->info("PcieTransport: RX loop exited ({} BDs reaped)", reaped);
+}
+
+const uint8_t *PcieDma88xx::rx_peek() {
+  _t.direct_tick();
+  if (_t.dma_fault())
+    return nullptr;
+  if (_rx.hw == _rx.rp) {
+    const uint32_t v = _t.mmio_read<uint32_t>(RTK_PCI_RXBD_IDX_MPDUQ);
+    const uint32_t hw = (v >> 16) & TRX_BD_IDX_MASK;
+    if (hw >= _rx.len) { /* the card is gone, or not itself */
+      if (_t.config().direct)
+        _t.direct_fault("the RX index is outside the ring");
+      return nullptr;
+    }
+    if (hw == _rx.rp)
+      return nullptr;
+    _rx.hw = hw;
+    std::atomic_thread_fence(std::memory_order_acquire);
+  }
+  return _rx.bufs + static_cast<size_t>(_rx.rp) * _rx_buf_size;
+}
+
+void PcieDma88xx::rx_release() {
+  arm_rx_bd(_rx.rp);
+  _rx.rp = (_rx.rp + 1) % _rx.len;
+  std::atomic_thread_fence(std::memory_order_release);
+  _t.mmio_write<uint16_t>(RTK_PCI_RXBD_IDX_MPDUQ,
+                          static_cast<uint16_t>(_rx.rp & TRX_BD_IDX_MASK));
 }
 
 void PcieDma88xx::irq_mask() { _t.mmio_write<uint32_t>(RTK_PCI_HIMR0, 0); }

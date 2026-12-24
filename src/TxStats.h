@@ -22,9 +22,10 @@ namespace devourer {
  * full-write contract counts that as a failure, and libusb has no code for
  * it.
  *
- * On the 88xx PCIe plane `failed` counts frames that were never queued: the
- * ring was still busy with the one before for the whole timeout. A frame that
- * is queued but not fetched in time is not a failure (PcieDma88xx.h). */
+ * On the 88xx PCIe plane a data or management frame counts as `failed` only if
+ * it was never queued: the ring was still busy with the one before for the
+ * whole timeout. Queued but not fetched in time is not a failure there. An H2C
+ * command counts in both cases (PcieDma88xx.h). */
 
 /* Sentinel for a short bulk write (libusb success, fewer bytes than asked).
  * Chosen outside every libusb error code (-1..-99) and negated-transfer-status

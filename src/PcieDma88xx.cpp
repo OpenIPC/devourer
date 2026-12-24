@@ -329,24 +329,25 @@ int PcieDma88xx::tx_submit_sync(int queue, const uint8_t *buf, size_t len,
   const auto deadline = std::chrono::steady_clock::now() +
                         std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 20);
   /* Wait for the hardware read pointer to consume every slot. */
-  const auto drained = [&](const char *what) {
+  uint32_t hw_rp = 0;
+  const auto drained = [&] {
     for (;;) {
       const uint32_t idx = _t.mmio_read<uint32_t>(r.reg_idx);
-      const uint32_t hw_rp = (idx >> 16) & TRX_BD_IDX_MASK;
+      hw_rp = (idx >> 16) & TRX_BD_IDX_MASK;
       if (hw_rp == r.wp)
         return true;
-      if (std::chrono::steady_clock::now() > deadline) {
-        _logger->error("PcieTransport: TX q{} {} timeout (wp={} hw_rp={})",
-                       queue, what, r.wp, hw_rp);
+      if (std::chrono::steady_clock::now() > deadline)
         return false;
-      }
       sleep_us(20);
     }
   };
-  /* A frame that timed out is still queued, and its bytes are in the one
-   * bounce buffer: leave them until the chip has fetched them. */
-  if (queue != Q_BCN && !drained("still busy,"))
+  /* The frame before may still be queued, and its bytes are in the one bounce
+   * buffer: leave them until the chip has fetched them. */
+  if (queue != Q_BCN && !drained()) {
+    _logger->error("PcieTransport: TX q{} still busy, frame not queued (wp={} "
+                   "hw_rp={})", queue, r.wp, hw_rp);
     return -1;
+  }
 
   memcpy(r.bounce, buf, len);
 
@@ -378,7 +379,20 @@ int PcieDma88xx::tx_submit_sync(int queue, const uint8_t *buf, size_t len,
   _t.mmio_write<uint16_t>(r.reg_idx,
                           static_cast<uint16_t>(r.wp & TRX_BD_IDX_MASK));
 
-  return drained("completion") ? static_cast<int>(len) : -1;
+  if (!drained()) {
+    if (queue == Q_H2C) {
+      /* a command: its caller has to know that the chip did not take it */
+      _logger->error("PcieTransport: H2C not fetched (wp={} hw_rp={})", r.wp,
+                     hw_rp);
+      return -1;
+    }
+    /* The frame stays queued and cannot be taken back; the chip normally still
+     * sends it. So it is not a failure: a caller that sends it again would
+     * send it twice. If the chip never fetches it, the next send fails. */
+    DVR_DEBUG(_logger, "PcieTransport: TX q{} queued, not fetched yet (wp={} "
+              "hw_rp={})", queue, r.wp, hw_rp);
+  }
+  return static_cast<int>(len);
 }
 
 void PcieDma88xx::rx_loop(

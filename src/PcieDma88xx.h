@@ -64,10 +64,15 @@ public:
   bool reg_allowed(uint32_t reg) const override { return reg < 0xFE00; }
 
   /* Synchronous TX submit on `queue`: copy into the queue's bounce buffer,
-   * fill the BD slot, kick the doorbell. Non-BCN queues wait for the hardware
-   * read pointer to consume the slot (timeout_ms); the BCN queue returns after
-   * the kick — its completion signal is the caller-polled bcn-valid latch
-   * (same contract as the USB DLFW path). Returns bytes submitted or <0. */
+   * fill the BD slot, kick the doorbell. Non-BCN queues first wait for the
+   * hardware read pointer to pass the frame before (<0 if it does not: this
+   * frame was not queued) and then for it to consume the slot, both within
+   * timeout_ms. A frame not consumed by then stays queued and normally still
+   * airs, so it counts as submitted; only an H2C command returns <0 there. One
+   * sender per queue: there is no lock. The BCN queue
+   * returns after the kick — its completion signal is the caller-polled
+   * bcn-valid latch (same contract as the USB DLFW path). Returns bytes
+   * submitted or <0. */
   int tx_submit_sync(int queue, const uint8_t *buf, size_t len, int timeout_ms);
 
 private:

@@ -2031,6 +2031,16 @@ if(DEVOURER_JAGUAR3_8822C)
     add_test(NAME jaguar3_tx_queue COMMAND Jaguar3TxQueueSelftest)
 endif()
 
+# The 88xx PCIe TX ring on a register file in memory whose read pointer the test
+# moves: what a send reports, and that a queued frame is not written over.
+if(DEVOURER_PCIE AND (DEVOURER_JAGUAR2_8821C OR DEVOURER_JAGUAR2_8822B OR
+                      DEVOURER_JAGUAR3_8822C))
+    add_executable(PcieDma88xxSelftest tests/pcie_dma88xx_selftest.cpp)
+    target_link_libraries(PcieDma88xxSelftest PRIVATE devourer)
+    target_include_directories(PcieDma88xxSelftest PRIVATE src)
+    add_test(NAME pcie_dma88xx COMMAND PcieDma88xxSelftest)
+endif()
+
 # Headless guard for the monitor RX filter knobs (src/RxFilter.h): the RCR
 # and RXFLTMAP1 values drop_ctrl / own_addr_only produce, and that the
 # defaults leave both as the monitor setups always wrote them.

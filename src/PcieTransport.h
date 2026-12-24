@@ -220,6 +220,7 @@ public:
   IPcieDmaPlane &dma_plane() { return *_dma; }
 
 private:
+  friend struct PcieDma88xxTest; /* tests/pcie_dma88xx_selftest.cpp */
   PcieTransport(Logger_t logger, Config cfg) : _logger(std::move(logger)), _cfg(cfg) {}
 
   bool open_vfio(const std::string &bdf);

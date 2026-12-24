@@ -50,7 +50,9 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   before it clears CR (`pause_rx_dma`): without it, stops right after a heavy
   C2H stream gave malformed TLPs (65 of 280 on one Steam Deck, 0 of 300 with
   it; stopped while still streaming, 0 of 65, where one try without it hung the
-  chip; an out-of-tree streamer, no-IOMMU mode, not tried through vfio). Completion timeout stays enabled (rtw88
+  chip; an out-of-tree streamer, no-IOMMU mode, not tried through vfio).
+  Ordinary monitor RX at about 5 Mbit/s gave none in 100 stops without it: the
+  RX DMA is rarely busy then. Completion timeout stays enabled (rtw88
   disables it on the 8821C only). Measured on one z890p unit (cut D, RFE 1)
   vs a USB RTL8812AU witness, 6M, 10,000 frames/cell
   (`tests/pcie_8822ce_onair.sh`): ch36 usb→pcie 99.1%, pcie→usb 99.8%; ch6

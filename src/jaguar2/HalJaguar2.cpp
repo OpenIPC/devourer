@@ -2772,7 +2772,8 @@ void HalJaguar2::apply_tx_power(uint8_t channel, uint8_t bw, uint8_t rfe_type,
  * so it met that: 0x9a4 took 0x990's value, which clears 0x9a4[31] (DAC clock
  * select), and the read-modify-write kept it so: TX silent until the next init,
  * RX going on. A byte write cannot reach that bit, and the next step puts a
- * wrong byte right. */
+ * wrong byte right. It also puts back 0xb58[7:2], which the vendor's TXBF NDP
+ * path sets: a sounder port here has to change this write too. */
 void HalJaguar2::reset_fa_cca_counters() {
   _device.rtw_write8(0x09a6, 0x02);
   _device.rtw_write8(0x09a6, 0x00);

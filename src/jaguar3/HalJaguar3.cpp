@@ -487,6 +487,25 @@ void HalJaguar3::txbf_rfmode_sounder() {
   _logger->info("Jaguar3: txbf rf-mode (beamformer sounding RF/BB) applied");
 }
 
+/* PCIe: let the RX DMA finish what it is writing and hold it there. Clearing CR
+ * with a write under way made an RTL8822CE send a malformed TLP, and the port
+ * above it, an AMD one with DPC, took the link down. RW_RELEASE and RXDMA_IDLE
+ * as in rtw88's rtw_wow_rx_dma_stop. The next bring-up's power cycle clears it
+ * (read back). */
+void HalJaguar3::pause_rx_dma() {
+  constexpr uint16_t kRxPktNum = 0x0284;
+  constexpr uint32_t kRwRelease = 1u << 18, kRxDmaIdle = 1u << 17;
+  _device.rtw_write32(0x0608, 0x00000000); /* RCR: no more frames */
+  _device.rtw_write32(kRxPktNum,
+                      _device.rtw_read32(kRxPktNum) | kRwRelease);
+  for (int i = 0; i < 100; i++) {
+    if (_device.rtw_read32(kRxPktNum) & kRxDmaIdle)
+      return;
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+  _logger->warn("Jaguar3: RX DMA not idle after 100 polls, stopping it anyway");
+}
+
 /* Clean de-init — the counterpart to rtw_hal_init, run on shutdown. The kernel
  * rtw88 driver does this on unbind and the adapter always re-enumerates cleanly
  * afterwards; devourer skipping it is what left the chip hung (RX DMA running,
@@ -495,6 +514,8 @@ void HalJaguar3::txbf_rfmode_sounder() {
  * power sequence. Best-effort: any write may fail if the chip is already gone. */
 void HalJaguar3::rtw_hal_deinit() {
   _logger->info("Jaguar3: clean de-init (stop TRX + card-disable)");
+  if (!_device.is_usb())
+    pause_rx_dma();
   _device.rtw_write16(0x0100, 0x0000);   /* CR: clear MACRXEN/MACTXEN — halt TRX */
   _device.rtw_write32(0x0608, 0x00000000); /* RCR: drop all RX (stop FIFO fill) */
   power_off();                            /* card-disable PWR_SEQ → re-enumerable */

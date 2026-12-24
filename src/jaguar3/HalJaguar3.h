@@ -107,6 +107,7 @@ public:
   }
 
 private:
+  void pause_rx_dma(); /* PCIe, before the DMA enables are cleared */
   void power_off();           /* card-disable PWR_SEQ — reset from active state */
   void power_on();            /* card-enable PWR_SEQ */
   void init_rfk();            /* RF-calibration init (0x1B00 cal_init block) */

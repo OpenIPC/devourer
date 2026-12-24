@@ -2021,7 +2021,8 @@ target_include_directories(TxQueueSelftest PRIVATE src)
 add_test(NAME txqueue_map COMMAND TxQueueSelftest)
 
 # The same routing at its call sites: a headless Jaguar3 device on a fake
-# transport, over USB with too few endpoints and over PCIe.
+# transport, over USB with too few endpoints and over PCIe. Also the order of
+# Stop() on PCIe.
 if(DEVOURER_JAGUAR3_8822C)
     add_executable(Jaguar3TxQueueSelftest tests/jaguar3_tx_queue_selftest.cpp)
     target_link_libraries(Jaguar3TxQueueSelftest PRIVATE devourer PkgConfig::libusb)

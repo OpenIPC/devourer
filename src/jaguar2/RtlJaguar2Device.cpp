@@ -2538,10 +2538,10 @@ void RtlJaguar2Device::Stop() {
    * exists. Measured on an RTL8822BU with this reset removed: an
    * arm/Stop/retune/read sequence reports spoil=retuned; with it, none.
    *
-   * Note this Stop does NOT tear the chip down — it only joins the runtime
+   * Note this Stop does NOT tear the chip down — it only ends the runtime
    * threads below — so after the reset the sampled path still answers, with
    * a live 2 ms window. That is why the on-air `revive` arm asserts the spoil
-   * REASON rather than the reading's validity. Scoped; neither joined thread
+   * REASON rather than the reading's validity. Scoped; neither thread
    * takes the CCX lock.
    *
    * What this does NOT close: no lock spans this Stop(), so a concurrent

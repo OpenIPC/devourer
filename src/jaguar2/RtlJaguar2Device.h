@@ -430,9 +430,11 @@ private:
   /* StartRxLoop stop request (StopRxLoop). volatile (not atomic) to match the
    * signal-flag pattern used across the library (g_devourer_should_stop). */
   volatile bool _rx_stop = false;
-  /* True while the RX reap loop runs; pcie_quiesce waits for it to return
-   * before the card-disable sequence stops the DMA under it. */
+  /* True from the entry of start_rx_loop until its DIG thread is joined. A
+   * bring-up or a second loop is refused meanwhile; pcie_quiesce waits for it
+   * before the card-disable sequence stops the DMA under the loop. */
   std::atomic<bool> _rx_running{false};
+  void refuse_if_rx_running(const char *what) const;
   /* PCIe only: stop the chip's DMA before the transport unmaps the slab
    * (Stop() and the destructor; idempotent). */
   void pcie_quiesce();

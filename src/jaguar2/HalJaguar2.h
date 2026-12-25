@@ -206,8 +206,15 @@ public:
 
   /* Classic 8-byte H2C over the HMEBOX mailboxes (msg at 0x1d0+box*4, ext at
    * 0x1f0+box*4, REG_HMETFR 0x1cc busy bits) — the rtw_halmac_send_h2c wire,
-   * distinct from the 32-byte h2c-pkt queue MacInit uses. */
-  void send_h2c_raw(uint32_t msg, uint32_t msg_ext);
+   * distinct from the 32-byte h2c-pkt queue MacInit uses. False = not sent: the
+   * box was still unread, or the write failed. */
+  bool send_h2c_raw(uint32_t msg, uint32_t msg_ext);
+  /* After a firmware download: the firmware starts again at box 0, and no switch
+   * of the session before it is still to come. */
+  void h2c_box_reset() {
+    _h2c_box = 0;
+    _fw_sw_pending = 0;
+  }
 
   /* Firmware-offloaded channel switch — H2C 0x1D SINGLE_CHANNELSWITCH_V2
    * (central ch, primary-ch idx, bw, IQK_UPDATE_EN), the switch the vendor
@@ -216,15 +223,17 @@ public:
    * bench: docs/experiments/kernel-channel-switch-offload.md) and reports C2H
    * CUR_CHANNEL; devourer corroborates by polling the RF18 channel field
    * instead, so TX-only sessions need no C2H drain — and the confirm read
-   * doubles as the compose-cache re-prime. Returns false when the readback
-   * never lands (caller falls back to the software path). 8822B only. */
+   * doubles as the compose-cache re-prime. Returns false when the command could
+   * not be sent (caller falls back to the full path). 8822B only. */
   bool fw_channel_switch(uint8_t central, uint8_t pri_ch_idx, uint8_t bw);
 
-  /* Corroborate the last fw_channel_switch on hardware (one RF18 read; a
-   * dwell has passed by the time this is called from the next hop). False =
+  /* Corroborate the last fw_channel_switch on hardware (one RF18 read when a
+   * dwell has passed; a late switch is waited for, at most 350 ms). False =
    * the firmware never landed the switch — caller resyncs via the full
    * path. */
   bool fw_switch_confirm();
+  /* Wait until the firmware has read every H2C box, at most 250 ms. */
+  void wait_h2c_read();
 
   /* Channel/BW register-canary dump for tests/hop_parity_check.sh — the same
    * grep format as the Jaguar1/Jaguar3 DumpCanary. Emitted by both the full

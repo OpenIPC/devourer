@@ -54,6 +54,19 @@ Jaguar1 (shared `PhyTableLoader`).
   or module figure as much as a chip one, unmeasured beyond this pair — and
   the 8821CE was not re-run after the teardown change (its host was off the
   network).
+- **The LCK takes 199 ms** (RF18 bit 15 reads 1 until then; one 8812BU, 14 of 14,
+  ch 1 to 161), and the vendor waits 150 at most. `do_lck` waits for its end: the
+  IQK used to start during it, and brought up on 2.4G the TX IQK of path A then
+  failed (`TXK retry A/B=3/0` in the IQK's log line, `0xc94[0]` 0) in 19 of 19
+  bring-ups, with the wait in 0 of 35. On 5G it passed either way (18 and 25).
+  EVM of path A, raw (half dB a step), medians of 3 runs, before / with the wait:
+  TX of MCS7 heard by an 8812CU, brought up and sent on ch 1 -53..-54 / -68..-69;
+  sent on 161 after a ch-1 bring-up -54..-57 / -63..-64; brought up on 161
+  -65..-66 / -60..-66 (no gain; three runs do not exclude a small loss). RX of an
+  AP's beacons on 36: after a ch-1 bring-up -51..-55 (6) / -57..-60 (15), brought
+  up on 36 (9 each) -58..-63 / -60..-63, median -61 both.
+  The EVM figures after a ch-1 bring-up in the band-change bullet below are from
+  before this, so most of their loss is this failed IQK, not the other band's. `tests/jaguar2_lck_wait_selftest.cpp`.
 - **5/10 MHz narrowband on both variants**: a baseband ADC/DAC re-clock
   packed into BB `0x8ac`; the RF stays in 20 MHz mode; applied as an
   end-of-bring-up retune. The 8822B RF synth only reliably re-latches on a
@@ -63,7 +76,7 @@ Jaguar1 (shared `PhyTableLoader`).
   applied, even with new BW bits; see the RF18 edge in `set_channel_bw`,
   `docs/narrowband.md` and `tests/width_relatch_rxcheck.cpp`.
   `set_channel_bw` also clears RF18 bit 15 (the LCK trigger) from its read:
-  after `do_lck` the read can still show it, and writing it back kicks a
+  during an LCK (a `do_lck` that timed out) the read shows it, and writing it back kicks a
   stray LC calibration; `fast_retune` clears it from its compose cache for
   the same reason. `fast_set_bandwidth` edges RF18 in both directions, and
   its cached RF18 / centre channel follow a software `fast_retune` hop (a
@@ -155,11 +168,12 @@ Jaguar1 (shared `PhyTableLoader`).
   invalidates these write-on-change caches, same-band hops included. The
   firmware also writes its own `0x838` CCA word during the switch (on ch52
   at 20 MHz `0x86666341`, where the vendor driver and the full path land
-  `0x86666351`), so the fw hop re-applies the DFS nibble 1 ms after the
-  H2C: written straight after it the host's word loses to the firmware's,
-  at 1 ms it holds (8822BU, 36 -> 52, 3/3 at 1, 2 and 3 ms; `0x82c` /
-  `0x830` the firmware leaves alone). Host-side cost only, dead air is
-  the firmware's. The 8821C is untested.
+  `0x86666351`), so the fw hop re-applies the DFS nibble, on a DFS channel
+  1 ms after the firmware has read the H2C: its own word follows the read by
+  about 0.2 ms, and the read the submit by 1 to 11 ms (8822BU, 36 <-> 52; a
+  fixed 1 ms after the submit lost 12 of 12). `0x82c` / `0x830` the firmware
+  leaves alone. Host-side cost only, dead air is the firmware's. The 8821C is
+  untested.
 - **Firmware channel switch** (H2C 0x1D `SINGLE_CHANNELSWITCH_V2`,
   `fw_channel_switch` + the `fastretune_fw` knob; both Jaguar2 dies — the
   path is variant-generic, 8822B on-air-validated, 8821C code-covered
@@ -167,7 +181,9 @@ Jaguar1 (shared `PhyTableLoader`).
   retune in ~1–2 ms and reports C2H `CUR_CHANNEL`. Never poll RF18 *during*
   the switch — the PI reads contend with the firmware's RF-bus writes and
   triple the on-air dark time; confirm the previous switch at the next hop
-  instead (`fw_switch_confirm`). Classic 8-byte H2Cs ride the HMEBOX
+  instead (`fw_switch_confirm`), and do not retune over one that is only late
+  (109 ms for the second of a session on an 8812BU): it lands on top. Classic
+  8-byte H2Cs ride the HMEBOX
   mailboxes (0x1d0/0x1f0 + 0x1cc busy bits), distinct from MacInit's 32-byte
   h2c-pkt queue.
 - **The whole MAC must be enabled before the LLT init** (`MAC_TRX_ENABLE =
@@ -292,11 +308,12 @@ where they can be kept true. What is specific to this die:
 
 Measured on an RTL8822BU with the reset removed: arm, `Stop()`, retune, read
 reports `spoil=retuned`; with it, `spoil=none`. Note this `Stop()` does NOT
-tear the chip down — it only joins `stop_pwrtrack()`/`stop_dig()` — so after
+tear the chip down — it only joins the thermal thread and stops the DIG one
+(which its RX loop joins) — so after
 the reset the sampled path still answers, with a live 2 ms window. That is
 why the on-air `revive` arm asserts the spoil REASON rather than the reading's
 validity: asserting "invalid" would encode another family's teardown depth as
-a contract and fail this one. Neither joined thread takes the CCX lock.
+a contract and fail this one. Neither thread takes the CCX lock.
 
 `GetRxEnergy(with_nhm=true)` runs the shared CCX window (`src/NhmReader.h`) on
 the 11AC register map; on-air validated on an RTL8822BU.

@@ -58,6 +58,9 @@ public:
    * use). 0xFF where unprogrammed / out of range. Used for the crystal-cap
    * default (logical 0xB9). */
   uint8_t efuse_logical_byte(uint16_t off);
+  /* Whether every byte of the last walk was answered. A byte that is not reads
+   * 0xFF, the same as an EFUSE that is blank there. */
+  bool efuse_complete() const { return _efuse_complete; }
 
   /* Per-unit MAC at logical EFUSE offset 0x107 — the same offset on both dies
    * (hal_pg.h: EEPROM_MAC_ADDR_8822BU == EEPROM_MAC_ADDR_8821CU; why the MAC
@@ -472,6 +475,7 @@ private:
   std::atomic<int> _txagc_shadow_ofdm{-1};
   std::atomic<int> _txagc_shadow_mcs7{-1};
   bool _efuse_valid = false;
+  bool _efuse_complete = false;
 
   /* 8821C CCK TX-filter defaults (0xa24/0xa28/0xaac) snapshotted from the BB
    * table at parameter-init POST; config_phydm_switch_channel_8821c restores

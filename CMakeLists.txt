@@ -369,7 +369,8 @@ endif()
 if(DEVOURER_JAGUAR2_8822B)
     target_sources(devourer PRIVATE
         hal/hal8822b_fw.c hal/hal8822b_fw.h
-        hal/phydm/rtl8822b/Hal8822b_PhyTables.c hal/phydm/rtl8822b/Hal8822b_PhyTables.h)
+        hal/phydm/rtl8822b/Hal8822b_PhyTables.c hal/phydm/rtl8822b/Hal8822b_PhyTables.h
+        src/jaguar2/Jaguar2Usb3Switch.cpp src/jaguar2/Jaguar2Usb3Switch.h)
     target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_JAGUAR2_8822B=1)
 endif()
 
@@ -537,6 +538,11 @@ if(DEVOURER_8733B)
         hal/hal8733b_fw.c hal/hal8733b_fw.h
         hal/hal8733b_tables.c hal/hal8733b_tables.h)
     target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_8733B=1)
+endif()
+
+# What the USB 2 -> USB 3 switches of the 8822B and the 8852C share.
+if(DEVOURER_JAGUAR2_8822B OR DEVOURER_KESTREL)
+    target_sources(devourer PRIVATE src/Usb3Switch.cpp src/Usb3Switch.h)
 endif()
 
 # --- Kestrel (Wi-Fi 6 / 802.11ax: RTL8852BU / RTL8852CU) ---
@@ -1072,8 +1078,8 @@ target_link_libraries(KestrelIndirectReadSelftest PRIVATE devourer)
 add_test(NAME kestrel_indirect_read COMMAND KestrelIndirectReadSelftest)
 
 # Headless guard for the rule that finds a USB device again after it
-# re-enumerated at another port (src/UsbReenum.h, used by the Kestrel USB 3
-# switch): a second identical adapter, missing port paths, the old path.
+# re-enumerated at another port (src/UsbReenum.h, used by the USB 3 switches,
+# src/Usb3Switch.h): a second identical adapter, missing port paths, the old path.
 add_executable(UsbReenumSelftest
     tests/usb_reenum_selftest.cpp
 )

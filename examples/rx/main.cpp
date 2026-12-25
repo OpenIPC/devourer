@@ -57,6 +57,9 @@
 #if defined(DEVOURER_HAVE_KESTREL)
 #include "kestrel/KestrelUsb3Switch.h"
 #endif
+#if defined(DEVOURER_HAVE_JAGUAR2_8822B)
+#include "jaguar2/Jaguar2Usb3Switch.h"
+#endif
 #include "WiFiDriver.h"
 #include "IRtlRadio.h"
 #include "env_config.h"
@@ -1699,6 +1702,23 @@ int main(int argc, char **argv) {
   if (const char *usb3 = std::getenv("DEVOURER_KESTREL_USB3");
       !termux_mode && usb3 != nullptr && std::string(usb3) == "1") {
     rc = devourer::kestrel_usb3_switch_reopen(ctx, dev_handle, logger,
+                                              usb_lock);
+    devourer::Ev(*g_ev, "init.timing")
+        .f("stage", "demo.usb3_switch")
+        .f("ms", ms_since_start());
+    if (rc != 0) {
+      if (dev_handle != nullptr)
+        session.adopt_handle(dev_handle);
+      return 1;
+    }
+  }
+#endif
+  /* DEVOURER_JAGUAR2_USB3=1: the same for an RTL8812BU / 8822BU
+   * (jaguar2/Jaguar2Usb3Switch.h). */
+#if defined(DEVOURER_HAVE_JAGUAR2_8822B)
+  if (const char *usb3 = std::getenv("DEVOURER_JAGUAR2_USB3");
+      !termux_mode && usb3 != nullptr && std::string(usb3) == "1") {
+    rc = devourer::jaguar2_usb3_switch_reopen(ctx, dev_handle, logger,
                                               usb_lock);
     devourer::Ev(*g_ev, "init.timing")
         .f("stage", "demo.usb3_switch")

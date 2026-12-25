@@ -243,6 +243,22 @@ Jaguar1 (shared `PhyTableLoader`).
   (all three knobs on). Saturated MCS2 steady state 14.1-14.2 Mbit/s stock
   and knobs off, 13.0 with the knobs on: the price of the bound.
 
+- **An RTL8812BU comes up at USB 2 after a plug-in, in a USB 3 port too**
+  (on the few adapters seen).
+  `jaguar2_usb3_switch_reopen` (`Jaguar2Usb3Switch.h`; opt-in, rx/txdemo
+  `DEVOURER_JAGUAR2_USB3=1`) switches it as rtw88 does and finds it again; the
+  steps after the chip's own writes are shared with the 8852C
+  (`src/Usb3Switch.h`). One 8812BU on one Linux host. Straight after a
+  plug-in: USB 2, PAD_CTRL2 00100000; back at SuperSpeed 700 ms after the write,
+  then bring-up and RX on ch 36 as usual. Put back to USB 2 by register
+  (USB23_SW_MODE 1): the same, 702 ms. At USB 3 already, nothing done; with
+  USB23_SW_MODE set to 2 by hand at USB 2 (a switch that did not take), refused
+  with a warning and RX at USB 2. PAD_CTRL2's delay byte is 0 after a plug-in and
+  the 4 written survives the switch, which is how the adapter is recognized;
+  rtw88 writes the same 4. The EFUSE bit that allows the switch (logical `0x06`
+  bit 7, as rtw88) is set on that one. Not tested: a port or cable without USB 3
+  lines, two adapters, Windows and macOS.
+
 ## TX power
 
 Per-rate indices are computed in software and written 4 rates per dword into

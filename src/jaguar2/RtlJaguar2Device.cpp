@@ -130,6 +130,7 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
   }
   if (!fw_ok)
     throw std::runtime_error("RtlJaguar2Device: firmware DLFW failed");
+  _hal.h2c_box_reset();
   _logger->info("RtlJaguar2Device: firmware booted (bw={})", (int)bw);
 
   if (!_macinit.init_mac_cfg(channel.ChannelWidth))

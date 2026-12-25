@@ -57,10 +57,14 @@ public:
    * by the device layer so the H2C rides HalJaguar3's HMEBOX box counter —
    * shared with the coex runtime thread's H2Cs and serialized by the same
    * _reg_mu that serializes FastRetune against the coex tick. Unset =
-   * fastretune_fw is inert on this radio. */
-  void set_h2c_sender(std::function<void(uint32_t, uint32_t)> fn) {
+   * fastretune_fw is inert on this radio. False = not sent: the hop takes the
+   * full path. */
+  void set_h2c_sender(std::function<bool(uint32_t, uint32_t)> fn) {
     _send_h2c = std::move(fn);
   }
+  /* A bring-up restarts the firmware: no switch of the session before it is
+   * still to come. */
+  void forget_fw_switch() { _fw_sw_pending = 0; }
 
   /* Channel/BW register-canary dump for tests/hop_parity_check.sh — the same
    * grep format as the Jaguar1 DumpCanary (BB/MAC/RF[A|B] ADDR = VALUE inside
@@ -78,11 +82,12 @@ public:
    * On Jaguar3 the narrowband re-clock is already a self-contained delta
    * (set_bandwidth_dividers, incl. the 20 MHz-restore default), so the fast
    * path is just that delta + a BB reset — no RF channel tune, no calibration.
-   * Returns false if the radio was never tuned; the caller (which has already
+   * Returns false if the radio was never tuned, or a firmware channel switch
+   * before it never landed; the caller (which has already
    * checked that both endpoints are in {20, 5, 10}) falls back to the full
    * set_channel_bwmode for a 40/80 MHz endpoint. */
   bool fast_set_bandwidth(ChannelWidth_t new_bw) {
-    if (_last_channel == 0)
+    if (_last_channel == 0 || !fw_switch_confirm())
       return false;
     set_bandwidth_dividers(new_bw);
     bb_reset_toggle(); /* restart the RX engine at the new sample clock */
@@ -221,7 +226,7 @@ private:
    * fire-and-confirm-later H2C 0x1D switch, corroborated at the next hop by
    * one RF-window read (fw_switch_confirm). Not one of the caches above: a
    * TXAGC write spoils those, but the switch still has to be confirmed. */
-  std::function<void(uint32_t, uint32_t)> _send_h2c;
+  std::function<bool(uint32_t, uint32_t)> _send_h2c;
   uint8_t _fw_sw_pending = 0;
   bool fw_switch_confirm();
   /* BW-keyed RXBB state, re-asserted on the first fast hop of each epoch:

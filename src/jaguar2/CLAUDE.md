@@ -155,11 +155,12 @@ Jaguar1 (shared `PhyTableLoader`).
   invalidates these write-on-change caches, same-band hops included. The
   firmware also writes its own `0x838` CCA word during the switch (on ch52
   at 20 MHz `0x86666341`, where the vendor driver and the full path land
-  `0x86666351`), so the fw hop re-applies the DFS nibble 1 ms after the
-  H2C: written straight after it the host's word loses to the firmware's,
-  at 1 ms it holds (8822BU, 36 -> 52, 3/3 at 1, 2 and 3 ms; `0x82c` /
-  `0x830` the firmware leaves alone). Host-side cost only, dead air is
-  the firmware's. The 8821C is untested.
+  `0x86666351`), so the fw hop re-applies the DFS nibble, on a DFS channel
+  1 ms after the firmware has read the H2C: its own word follows the read by
+  about 0.2 ms, and the read the submit by 1 to 11 ms (8822BU, 36 <-> 52; a
+  fixed 1 ms after the submit lost 12 of 12). `0x82c` / `0x830` the firmware
+  leaves alone. Host-side cost only, dead air is the firmware's. The 8821C is
+  untested.
 - **Firmware channel switch** (H2C 0x1D `SINGLE_CHANNELSWITCH_V2`,
   `fw_channel_switch` + the `fastretune_fw` knob; both Jaguar2 dies — the
   path is variant-generic, 8822B on-air-validated, 8821C code-covered
@@ -167,7 +168,9 @@ Jaguar1 (shared `PhyTableLoader`).
   retune in ~1–2 ms and reports C2H `CUR_CHANNEL`. Never poll RF18 *during*
   the switch — the PI reads contend with the firmware's RF-bus writes and
   triple the on-air dark time; confirm the previous switch at the next hop
-  instead (`fw_switch_confirm`). Classic 8-byte H2Cs ride the HMEBOX
+  instead (`fw_switch_confirm`), and do not retune over one that is only late
+  (109 ms for the second of a session on an 8812BU): it lands on top. Classic
+  8-byte H2Cs ride the HMEBOX
   mailboxes (0x1d0/0x1f0 + 0x1cc busy bits), distinct from MacInit's 32-byte
   h2c-pkt queue.
 - **The whole MAC must be enabled before the LLT init** (`MAC_TRX_ENABLE =

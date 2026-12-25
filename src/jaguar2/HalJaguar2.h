@@ -229,6 +229,8 @@ public:
    * the firmware never landed the switch — caller resyncs via the full
    * path. */
   bool fw_switch_confirm();
+  /* Wait until the firmware has read every H2C box, at most 250 ms. */
+  void wait_h2c_read();
 
   /* Channel/BW register-canary dump for tests/hop_parity_check.sh — the same
    * grep format as the Jaguar1/Jaguar3 DumpCanary. Emitted by both the full

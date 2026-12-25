@@ -1422,6 +1422,10 @@ uint32_t HalJaguar2::cfo_fc_5g(uint8_t cch) {
 /* phydm_ccapar_by_rfe_8822b threshold word: row 0/1/2 = 0x82c/0x830/0x838,
  * column 2G/5G x 1R/2R, table by RFE type (_cca_rfe_tab, set by the full
  * path). */
+static bool is_dfs(uint8_t cch) {
+  return (cch >= 52 && cch <= 64) || (cch >= 100 && cch <= 144);
+}
+
 uint32_t HalJaguar2::cca_word(int row, bool g2) const {
   static const uint32_t cca_ifem[3][4] = {
       {0x75C97010, 0x75C97010, 0x75C97010, 0x75C97010}, /* 0x82c */
@@ -1441,7 +1445,7 @@ uint32_t HalJaguar2::cca_word(int row, bool g2) const {
 /* 0x838[7:4]: the table value, or 0x5 at 20 MHz on a DFS channel (the
  * vendor's phydm_ccapar_by_rfe_8822b tail). */
 uint32_t HalJaguar2::cca_838_nib(uint8_t cch, uint8_t bw) const {
-  if (bw == 0 && ((cch >= 52 && cch <= 64) || (cch >= 100 && cch <= 144)))
+  if (bw == 0 && is_dfs(cch))
     return 0x5;
   return (cca_word(2, cch <= 14) >> 4) & 0xf;
 }
@@ -1590,6 +1594,13 @@ bool HalJaguar2::fw_channel_switch(uint8_t central, uint8_t pri_ch_idx,
   return true;
 }
 
+void HalJaguar2::wait_h2c_read() {
+  using clock = std::chrono::steady_clock;
+  const auto by = clock::now() + std::chrono::milliseconds(250);
+  while ((_device.rtw_read8(0x1cc) & 0x0f) && clock::now() < by)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
 bool HalJaguar2::fw_switch_confirm() {
   if (!_fw_sw_pending)
     return true;
@@ -1609,10 +1620,8 @@ bool HalJaguar2::fw_switch_confirm() {
    * switch of a session (later ones: about 9 ms). Retuning over a switch still to
    * come leaves the radio on its channel. So let the firmware read its boxes
    * (0x1cc; no RF read meanwhile, see fw_channel_switch), then look again. */
+  wait_h2c_read();
   using clock = std::chrono::steady_clock;
-  const auto read_by = clock::now() + std::chrono::milliseconds(250);
-  while ((_device.rtw_read8(0x1cc) & 0x0f) && clock::now() < read_by)
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   const auto land_by = clock::now() + std::chrono::milliseconds(100);
   do {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1676,13 +1685,17 @@ bool HalJaguar2::fast_retune(uint8_t channel, uint8_t bw,
     /* The firmware writes its own 0x838 CCA word during the switch — on a
      * DFS channel at 20 MHz that is 0x86666341 where the vendor driver
      * (and the full path) land 0x86666351 — so the DFS nibble is re-applied
-     * after it. Written straight after the H2C the host's word loses to
-     * the firmware's; 1 ms later it holds (8822BU, 36 -> 52, 3/3 at 1, 2
-     * and 3 ms). Host-side cost only: the switch itself is the firmware's,
-     * dead air is unchanged. 0x82c / 0x830 the firmware leaves alone.
+     * after it. The firmware writes its word about 0.2 ms after it has read the
+     * H2C, and that is 1 to 11 ms after the submit, the second switch of a
+     * session 109 ms (8822BU, 36 <-> 52, 100 <-> 149): so on a DFS channel wait
+     * for the read first. Elsewhere both write the same word. Host-side cost
+     * only: the switch itself is the firmware's, dead air is unchanged. 0x82c /
+     * 0x830 the firmware leaves alone.
      * 8822B only: the CCA table is that die's, the 8821C's 0x838 is its
      * PHY-table value and its fw hop is unmeasured. */
     if (_variant == ChipVariant::C8822B) {
+      if (is_dfs(cch))
+        wait_h2c_read();
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
       const int nib = static_cast<int>(cca_838_nib(cch, bw));
       const uint32_t w838 = (cca_word(2, cch <= 14) & ~0xf0u) |

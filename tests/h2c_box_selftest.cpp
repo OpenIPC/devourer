@@ -51,6 +51,7 @@ struct FakeTransport final : ITransport {
     for (; reg[0x1cc] >> next & 1; next = (next + 1) & 3) {
       read.push_back(reg[0x1d0 + 4 * next]);
       if (read.back() == 0x1d) {
+        reg[0x838] = 0x41; /* the 8822B firmware's word on a DFS channel */
         landing = reg[0x1d1 + 4 * next];
         land_at = std::chrono::steady_clock::now() + lag;
         land();
@@ -197,6 +198,14 @@ void jaguar2_hop(const Logger_t &log, const DeviceConfig &cfg) {
   t->firmware_runs();
   check(t->read == Cmds({0x1d, 1, 2, 3, 4, 0x1d}), "Jaguar2",
         "the firmware did not read each hop's command once");
+  /* On a DFS channel the driver's 0x838 stands, not the firmware's. */
+  t->slow = 20;
+  hal.fast_retune(52, 0, 0, true);
+  t->slow = 0;
+  t->firmware_runs();
+  check((t->reg[0x838] & 0xf0) == 0x50, "Jaguar2",
+        "the firmware's 0x838 stands after a hop to a DFS channel");
+  hal.set_channel_bw(36, 0, 0, 0);
   /* A switch the firmware has not read yet is late, not lost: neither the next
    * hop nor a full set may be undone by it, one repeated after a failed read
    * included. */

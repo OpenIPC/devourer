@@ -221,9 +221,12 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
   _cal = jaguar2::make_jaguar2_calibration(
       _variant, _device, _logger, _hal.chip_version().cut,
       _hal.chip_version().rf_2t2r != 0);
+  _iqk_due = false;
   if (!_cfg.tuning.skip_iqk) {
     _cal->iqk_trigger(channel.Channel <= 14);
+    _iqk_band2g = channel.Channel <= 14 ? 1 : 0;
   } else {
+    _iqk_band2g = -1;
     _logger->info("Jaguar2: IQK SKIPPED (tuning.skip_iqk)");
   }
   /* Re-assert the TX/RX antenna-path routing AFTER IQK. In the vendor flow
@@ -1139,6 +1142,55 @@ void RtlJaguar2Device::StopContinuousTx() {
   _logger->info("Modulated continuous TX stopped — chip restored");
 }
 
+/* The tune of SetMonitorChannel; caller holds _reg_mu and the busy-window lock.
+ *
+ * set_channel_bw is a pure tune (RF18 + bandwidth registers) - no per-channel
+ * LCK/IQK/TX-power - so it is cheap enough to drive a live spectrum sweep
+ * within a band.
+ *
+ * 8822B: with the other band's IQK, 5G reads 1-4 dB worse EVM (8812BU), so a
+ * band change runs it again. By itself that left RX deaf in every change into 2.4G
+ * after a 5G bring-up, with RF_A 0xb2 near its 5G value: the synthesizer looks to
+ * be off the channel. Tuning again puts RF18 through its re-latch edge and
+ * brings it back; so would an LCK, for over 100 ms more. The bring-up's own
+ * order (tune, LCK, IQK) has not shown it.
+ *
+ * Not while a tone, continuous TX or a hardware beacon is on: the IQK pauses TX
+ * and toggles EN_BCN_FUNCTION, which stops an 8812BU's beacon until its page is
+ * downloaded again. It then waits for the next SetMonitorChannel without. */
+void RtlJaguar2Device::tune_locked(const SelectedChannel &channel) {
+  const int band2g = channel.Channel <= 14 ? 1 : 0;
+  const uint8_t bw = static_cast<uint8_t>(channel.ChannelWidth);
+  const bool due = _brought_up && _variant == jaguar2::ChipVariant::C8822B &&
+                   _iqk_band2g >= 0 && (_iqk_due || _iqk_band2g != band2g);
+  const bool calibrate = due && !_cw_active && !_cont_active &&
+                         _bcn_mpdu.empty() && !_bcn_hw_touched;
+  if (due && !calibrate)
+    _logger->info("Jaguar2: the IQK stays the other band's while a tone, "
+                  "continuous TX or a beacon is on");
+  /* 5/10 MHz only at the end, as in bring_up: not on the divided BB clock. */
+  const bool nb = bw == 5 || bw == 6;
+  _hal.set_channel_bw(static_cast<uint8_t>(channel.Channel),
+                      calibrate && nb ? 0 : bw, _rfe, channel.ChannelOffset);
+  if (!calibrate)
+    return;
+  _iqk_due = true; /* until all of it is through */
+  std::exception_ptr failed;
+  try {
+    _cal->iqk_trigger(band2g != 0);
+    if (!_cfg.tuning.skip_trx_reassert)
+      _hal.config_trx_mode(); /* as after the bring-up's IQK */
+  } catch (const std::exception &) {
+    failed = std::current_exception(); /* tuned all the same, then reported */
+  }
+  _hal.set_channel_bw(static_cast<uint8_t>(channel.Channel), bw, _rfe,
+                      channel.ChannelOffset);
+  if (failed)
+    std::rethrow_exception(failed);
+  _iqk_band2g = band2g;
+  _iqk_due = false;
+}
+
 void RtlJaguar2Device::SetMonitorChannel(SelectedChannel channel) {
   /* A window armed before this retune would integrate across the channel
    * change and report the blend as one channel's occupancy. */
@@ -1150,15 +1202,13 @@ void RtlJaguar2Device::SetMonitorChannel(SelectedChannel channel) {
    * Ordering is always the family's register lock first, then this one. */
   std::lock_guard<std::mutex> ccx(busy_window_mutex());
   busy_window_note_retune();
+  set_channel_locked(channel);
+}
+
+/* SetMonitorChannel; caller holds _reg_mu and the busy-window lock. */
+void RtlJaguar2Device::set_channel_locked(const SelectedChannel &channel) {
   _channel = channel;
-  /* Retune the RF/BB to the new channel. set_channel_bw is a pure tune (RF18 +
-   * bandwidth registers) — no per-channel LCK/IQK/TX-power — so it is cheap
-   * enough to drive a live spectrum sweep. The stale IQK from bring-up slightly
-   * degrades RX quality on the new channel but does not affect the frame-free
-   * CCA/FA energy counters the sweep reads. */
-  _hal.set_channel_bw(static_cast<uint8_t>(channel.Channel),
-                      static_cast<uint8_t>(channel.ChannelWidth), _rfe,
-                      channel.ChannelOffset);
+  tune_locked(channel);
   /* Stored after the retune. rxsc 0 is resolved against the width configured
    * when the frame is PARSED, as the vendor does (phydm_rxsc_2_bw reads the
    * current dm->band_width): a frame delivered while the retune runs uses the
@@ -1182,16 +1232,22 @@ void RtlJaguar2Device::SetMonitorChannel(SelectedChannel channel) {
 }
 
 void RtlJaguar2Device::FastRetune(uint8_t channel, bool cache_rf) {
-  if (channel == _channel.Channel)
-    return; /* no tune, so nothing to spoil */
   /* Serialize against the thermal-track tick's RF-window read. */
   std::lock_guard<std::mutex> lk(_reg_mu);
+  if (channel == _channel.Channel && !_iqk_due)
+    return; /* no tune, so nothing to spoil */
   /* The note must not be able to land before a concurrent arm that then
    * commits while this tune runs. _reg_mu above is what spans the tune, and
    * with_ccx takes _reg_mu BEFORE this lock, so an arm cannot interleave.
    * Ordering is always the family's register lock first, then this one. */
   std::lock_guard<std::mutex> ccx(busy_window_mutex());
   busy_window_note_retune();
+  if (_iqk_due) { /* the last change broke off: this one in full */
+    SelectedChannel full = _channel;
+    full.Channel = channel;
+    set_channel_locked(full);
+    return;
+  }
   const bool band_change = (_channel.Channel <= 14) != (channel <= 14);
   if (_hal.fast_retune(channel, static_cast<uint8_t>(_channel.ChannelWidth),
                        _channel.ChannelOffset, cache_rf)) {
@@ -1223,14 +1279,15 @@ void RtlJaguar2Device::FastSetBandwidth(ChannelWidth_t bw) {
      * locks itself. */
     std::lock_guard<std::mutex> ccx(busy_window_mutex());
     busy_window_note_retune();
-    if (_hal.fast_set_bandwidth(static_cast<uint8_t>(bw))) {
+    if (!_iqk_due && _hal.fast_set_bandwidth(static_cast<uint8_t>(bw))) {
       _channel.ChannelWidth = bw;
       _rx_bw_code.store(channel_width_to_bw_code(bw),
                         std::memory_order_relaxed);
       return;
     }
   }
-  /* Fast path declined (40/80 endpoint, 8821C, or cold cache) — full set. */
+  /* Fast path declined (40/80 endpoint, 8821C, or cold cache), or the last band
+   * change broke off — full set. */
   SetMonitorChannel(SelectedChannel{.Channel = _channel.Channel,
                                     .ChannelOffset = _channel.ChannelOffset,
                                     .ChannelWidth = bw});

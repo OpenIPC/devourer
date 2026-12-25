@@ -343,6 +343,10 @@ private:
   devourer::AmpduMode _ampdu;
   /* Bring-up completion: gates the live apply in the TX-power setters. */
   bool _brought_up = false;
+  int _iqk_band2g = -1; /* the band of the last IQK: 1 = 2.4G, 0 = 5G, -1 = none run */
+  bool _iqk_due = false; /* a band change's IQK was broken off; under _reg_mu */
+  void set_channel_locked(const SelectedChannel &channel);
+  void tune_locked(const SelectedChannel &channel); /* see the definition */
   /* Set just before bring-up's first power_on(), and never cleared: the chip
    * may be powered even when that bring-up then throws. Gates
    * usb_power_down. */

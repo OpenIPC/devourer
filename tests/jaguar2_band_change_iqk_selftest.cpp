@@ -164,11 +164,12 @@ struct Rig {
   std::shared_ptr<Logger> log = std::make_shared<Logger>();
   std::shared_ptr<Chip> chip = std::make_shared<Chip>();
   std::unique_ptr<RtlJaguar2Device> dev;
-  explicit Rig(int first, bool skip_iqk = false) {
+  explicit Rig(int first, bool skip_iqk = false, bool skip_band_iqk = false) {
     log->set_level(Logger::Level::Silent);
     devourer::DeviceConfig cfg;
     cfg.tuning.thermal_track = false;
     cfg.tuning.skip_iqk = skip_iqk;
+    cfg.tuning.skip_band_iqk = skip_band_iqk;
     chip->set(0x00f0, 1u << 27, 4); /* 2T2R */
     chip->set(0x00fc, 0x0a, 1);
     chip->set(0x1708, kGrant, 4); /* what the coex mailbox answers */
@@ -223,14 +224,15 @@ void when() {
     CHECK((r.chip->get(0x08ac, 4) & 0xc0) != (clock20 & 0xc0));
   }
 
-  /* 0xc94[0], which applies the TX result, goes down and up again */
+  /* 0xc94[0], which applies the TX result, goes down and up again at the end of
+   * every IQK, the bring-up's too: 1, 0, 1 as the last three values */
+  const auto toggled = [](const std::vector<uint32_t> &v) {
+    const size_t n = v.size();
+    return n >= 3 && (v[n - 3] & 1) && !(v[n - 2] & 1) && (v[n - 1] & 1);
+  };
+  CHECK(toggled(Rig(36).chip->c94) && toggled(Rig(1).chip->c94));
   CHECK(r.iqk(chan(1)) > 0);
-  bool was = true, edge = false;
-  for (uint32_t v : r.chip->c94) {
-    edge = edge || (!was && (v & 1));
-    was = v & 1;
-  }
-  CHECK(edge && was);
+  CHECK(toggled(r.chip->c94));
 
   /* not under a carrier or with a beacon armed; made up for after it */
   r.dev->StartContinuousTx(devourer::TxMode{});
@@ -249,6 +251,18 @@ void when() {
 
   Rig off(36, /*skip_iqk=*/true);
   CHECK(off.iqk(chan(1)) == 0);
+
+  /* tuning.skip_band_iqk: the bring-up's IQK, none after it, one plain tune */
+  const int full = (r.iqk(chan(1)), r.chip->reads + r.chip->writes);
+  Rig plain(36, false, /*skip_band_iqk=*/true);
+  CHECK(plain.chip->iqk_runs > 0);
+  for (int ch : {36, 1, 36, 1}) { /* ends as `full` did, into 1 */
+    CHECK(plain.iqk(chan(ch)) == 0);
+    CHECK((plain.chip->get(0x2800 + 0x18 * 4, 4) & 0xff) == static_cast<uint32_t>(ch));
+  }
+  const int tune = plain.chip->reads + plain.chip->writes;
+  CHECK(tune * 4 < full);
+  std::printf("register transfers of a band change: %d, with skip_band_iqk %d\n", full, tune);
 }
 
 /* Every `step`-th fault from `from`: the changes are mostly waiting, so main()

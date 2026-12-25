@@ -64,7 +64,9 @@ Jaguar1 (shared `PhyTableLoader`).
   sent on 161 after a ch-1 bring-up -54..-57 / -63..-64; brought up on 161
   -65..-66 / -60..-66 (no gain; three runs do not exclude a small loss). RX of an
   AP's beacons on 36: after a ch-1 bring-up -51..-55 (6) / -57..-60 (15), brought
-  up on 36 (9 each) -58..-63 / -60..-63, median -61 both.
+  up on 36 (9 each) -58..-63 / -60..-63, median -61 both. Not every unit or host
+  shows the failed IQK: another 8812BU (TP-Link T3U) logged `LCK TIMEOUT` without
+  the wait in 12 of 12 bring-ups, and `TXK retry A/B=0/0` in 6 of 6 on ch 1.
   The EVM figures after a ch-1 bring-up in the band-change bullet below are from
   before this, so most of their loss is this failed IQK, not the other band's. `tests/jaguar2_lck_wait_selftest.cpp`.
 - **5/10 MHz narrowband on both variants**: a baseband ADC/DAC re-clock
@@ -111,7 +113,7 @@ Jaguar1 (shared `PhyTableLoader`).
   strong AP's beacon EVM on 36 (raw phy-status byte, half dB a step) read
   -54.9..-56.0 after a ch-1 bring-up, against -58.2..-58.6 after a ch-36 one on
   one 8812BU, and -55.6..-56.0 against -62.2..-64.1 on another day and AP: 1 to
-  4 dB. The IQK alone leaves RX deaf (4 of 7 changes into 2.4G, first seen for
+  4 dB, most of it from before the LCK wait (above). The IQK alone leaves RX deaf (4 of 7 changes into 2.4G, first seen for
   #612): with a ch-36 bring-up in every change to ch 1 (10 of 10), with a ch-1
   bring-up in none (0 of 9). In the deaf state RF_A `0xb2` on ch 1 reads
   0x224db-de, close to the 0x224ea-ed it has on ch 36, against 0x2245f-62 when RX
@@ -120,8 +122,23 @@ Jaguar1 (shared `PhyTableLoader`).
   last RF `0xb8` writes does not help; a second `set_channel_bw` does, and so
   does `do_lck` (0 of 2, over 100 ms more). As it is now: 0 of 31 changes into
   2.4G deaf, 19 of them after a 5G bring-up (36, 149); EVM on 36 -60.4..-64.2
-  after a change, -61.9..-64.0 after the bring-ups there; a band change takes
-  65-71 ms instead of 7. One 8812BU (cut 3, USB 3), beacons.
+  after a change, -61.9..-64.0 after the bring-ups there. One 8812BU (cut 3,
+  USB 3), beacons.
+  - **The cost is register transfers, so it depends on the link and the host:**
+    about 1200 a band change instead of 190 (counted in the self-test). One 8812BU
+    on one host, medians: 67-69 ms instead of 7 at USB 3, 496-518 instead of 77 at
+    USB 2. Another 8812BU on a slower host: 640-830 ms instead of 116-155 at
+    USB 3, 485-770 instead of 81-125 at USB 2. A caller that changes band often sets
+    `tuning.skip_band_iqk` (`DEVOURER_SKIP_BAND_IQK=1`): the bring-up runs its IQK,
+    changes cost what they did and keep that band's IQK, for 1-2 dB of TX EVM on
+    ch 1 after a 5G bring-up (less certain on 5G). `tuning.skip_iqk` drops the
+    bring-up's as well. `FastRetune` runs none, except after a broken-off one
+    (below); the next `SetMonitorChannel` runs it if its channel is in another band
+    than the last IQK's, even if that channel is tuned already.
+  - The IQK and `config_trx_mode` read their writes back in the bring-up too: about
+    12 ms more at USB 3, 0.1 s at USB 2 (of 3.3 s).
+  - With the LCK wait above in both, one 8812BU, four ch-1 bring-ups each in turn:
+    EVM on 36 -59..-60 without the IQK on the change, -60..-64 with it.
   - A failed register read breaks an IQK off with TX paused and CCA off. The IQK
     then undoes itself and runs once more; if that fails too the change throws,
     after its second tune, and whichever tune comes next (`FastRetune` and
@@ -140,8 +157,9 @@ Jaguar1 (shared `PhyTableLoader`).
     many frames arrived as with the old IQK (ch 1 was busy: 82-271 of 300).
   - Not measured: how good 40 / 80 MHz are (both receive), a 5 / 10 MHz peer
     (20 MHz RX is fine after a return from either), RX of 2.4G OFDM (the APs'
-    beacons there are CCK, without EVM), a second unit, the PCIe 8822BE, which
-    takes this path too.
+    beacons there are CCK, without EVM), the EVM on a second unit (the T3U was
+    not deaf after a change either way, and as many of its frames arrived as
+    before), the PCIe 8822BE, which takes this path too.
   - Not covered: a band change through `FastRetune` (software fallback and
     firmware hop) keeps the old band's IQK until the next `SetMonitorChannel`,
     and the 8821C always.

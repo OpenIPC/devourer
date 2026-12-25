@@ -1172,9 +1172,10 @@ void RtlJaguar2Device::StopContinuousTx() {
  *
  * set_channel_bw is a pure tune (RF18 + bandwidth registers) - no per-channel
  * LCK/IQK/TX-power - so it is cheap enough to drive a live spectrum sweep
- * within a band.
+ * within a band. A band change costs the 8822B an IQK (below); a sweep over both
+ * bands turns that off with tuning.skip_band_iqk.
  *
- * 8822B: with the other band's IQK, 5G reads 1-4 dB worse EVM (8812BU), so a
+ * 8822B: the other band's IQK costs up to 2 dB of EVM (8812BU, CLAUDE.md), so a
  * band change runs it again. By itself that left RX deaf in every change into 2.4G
  * after a 5G bring-up, with RF_A 0xb2 near its 5G value: the synthesizer looks to
  * be off the channel. Tuning again puts RF18 through its re-latch edge and
@@ -1188,7 +1189,8 @@ void RtlJaguar2Device::tune_locked(const SelectedChannel &channel) {
   const int band2g = channel.Channel <= 14 ? 1 : 0;
   const uint8_t bw = static_cast<uint8_t>(channel.ChannelWidth);
   const bool due = _brought_up && _variant == jaguar2::ChipVariant::C8822B &&
-                   _iqk_band2g >= 0 && (_iqk_due || _iqk_band2g != band2g);
+                   !_cfg.tuning.skip_band_iqk && _iqk_band2g >= 0 &&
+                   (_iqk_due || _iqk_band2g != band2g);
   const bool calibrate = due && !_cw_active && !_cont_active &&
                          _bcn_mpdu.empty() && !_bcn_hw_touched;
   if (due && !calibrate)

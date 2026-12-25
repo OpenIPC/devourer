@@ -514,6 +514,12 @@ struct DeviceConfig {
   /* ---- Bring-up / calibration experiment gates ------------------------ */
   struct Tuning {
     bool skip_iqk = false;          /* env: DEVOURER_SKIP_IQK (J2, J3) */
+    /* env: DEVOURER_SKIP_BAND_IQK - 8822B: SetMonitorChannel does not run the IQK
+     * again on a change between 2.4 and 5 GHz, so the bring-up band's stays: 1-2 dB
+     * worse TX EVM on ch 1 after a 5 GHz bring-up, on one 8812BU. For a caller that
+     * changes band often: the IQK makes a change 5 to 10 times as long, half a
+     * second at USB 2 (src/jaguar2/CLAUDE.md). The bring-up's own IQK still runs. */
+    bool skip_band_iqk = false;
     bool force_iqk = false;         /* env: DEVOURER_FORCE_IQK (J1) */
     bool disable_iqk = false;       /* env: DEVOURER_DISABLE_IQK (J1) */
     bool skip_txpwr = false;        /* env: DEVOURER_SKIP_TXPWR (J1, J2) */

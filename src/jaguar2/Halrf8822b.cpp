@@ -731,7 +731,6 @@ void Halrf8822b::iqk_run() {
 
   _tmp_gntwl = ltec_read(0x38);
   _gnt_taken = true;
-  const bool applied[2] = {bb_get(0xc94, 1u << 0) != 0, bb_get(0xe94, 1u << 0) != 0};
   backup();
 
   while (true) {
@@ -753,12 +752,10 @@ void Halrf8822b::iqk_run() {
   /* rf0xb0 workaround: RF_A 0xb8 phase-noise nudge */
   rf_set(0, 0xb8, MASK20, 0x00a00);
   rf_set(0, 0xb8, MASK20, 0x80a00);
-  /* _iqk_0xc94_workaround_8822b: the TX result is taken over on 0xc94[0]'s rising
-   * edge. In a bring-up the IQK sets the bit itself; on an IQK after that it is
-   * set already. */
-  for (int p = 0; p < 2; p++) {
-    const uint16_t reg = p == 0 ? 0xc94 : 0xe94;
-    if (applied[p] && bb_get(reg, 1u << 0)) {
+  /* _iqk_0xc94_workaround_8822b, after every IQK: where the TX result is applied
+   * the bit goes down and up again. */
+  for (const uint16_t reg : {0xc94, 0xe94}) {
+    if (bb_get(reg, 1u << 0)) {
       bb_set(reg, 1u << 0, 0x0);
       bb_set(reg, 1u << 0, 0x1);
     }

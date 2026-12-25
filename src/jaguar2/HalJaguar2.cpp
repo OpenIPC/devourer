@@ -1696,46 +1696,51 @@ bool HalJaguar2::fast_retune(uint8_t channel, uint8_t bw,
      * toggle until a full set re-captures it. */
     _fbw_cache_valid = false;
     _last_tuned_ch = channel;
-    try {
-      /* The firmware writes its own 0x838 CCA word during the switch — on a
-       * DFS channel at 20 MHz that is 0x86666341 where the vendor driver
-       * (and the full path) land 0x86666351 — so the DFS nibble is re-applied
-       * after it. The firmware writes its word about 0.2 ms after it has read the
-       * H2C, and that is 1 to 11 ms after the submit, the second switch of a
-       * session 109 ms (8822BU, 36 <-> 52, 100 <-> 149): so on a DFS channel wait
-       * for the read first. Elsewhere both write the same word. Host-side cost
-       * only: the switch itself is the firmware's, dead air is unchanged. 0x82c /
-       * 0x830 the firmware leaves alone.
-       * 8822B only: the CCA table is that die's, the 8821C's 0x838 is its
-       * PHY-table value and its fw hop is unmeasured. */
-      if (_variant == ChipVariant::C8822B) {
-        if (is_dfs(cch))
-          wait_h2c_read();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        const int nib = static_cast<int>(cca_838_nib(cch, bw));
-        const uint32_t w838 = (cca_word(2, cch <= 14) & ~0xf0u) |
-                              (static_cast<uint32_t>(nib) << 4);
-        _device.rtw_write32(0x0838, w838);
-        _cw_838 = w838;
-        _last_838_nib = nib;
-        prof.mark("cca");
+    /* The switch is on its way. Leaving by a failed read's exception would keep the
+     * caller on the old channel; the full path waits for it and sets everything. */
+    const auto still_reads = [&](const auto &step) {
+      try {
+        step();
+        return true;
+      } catch (const std::exception &e) {
+        _logger->warn("Jaguar2: a read failed after the fw channel switch to {} "
+                      "({}) — full path", cch, e.what());
+        return false;
       }
-      /* The firmware's cross-band switch leaves the coex antenna switch on the old band, as
-       * set_channel_bw did. 8822BU (tests/band_change_rxcheck.cpp, fastretune_fw=2): 36 -> 1 read
-       * 0xcbc[9:8] = 1 and the ch-1 AP's beacons at RSSI 61.8 against 75.3 after a ch-1 bring-up;
-       * with this write 75.1-75.3. 1 -> 36: beacon RSSI -2.5/-5 dB (A/B) and SNR ~-10 dB under a
-       * ch-36 bring-up's; with it RSSI at the bring-up's, SNR and EVM still short of it (the IQK
-       * is the other band's, as on the sw path: src/jaguar2/CLAUDE.md). The 8821C's fw hop is
-       * unmeasured. */
-      if (band_change && _coex_ant_5g >= 0)
-        coex_switch_antenna(cch > 14);
-    } catch (const std::exception &e) {
-      /* The switch is on its way: leaving by the exception would keep the caller on
-       * the old channel. The full path waits for it and sets everything. */
-      _logger->warn("Jaguar2: a read failed after the fw channel switch to {} ({}) "
-                    "— full path", cch, e.what());
-      return false;
+    };
+    /* The firmware writes its own 0x838 CCA word during the switch — on a
+     * DFS channel at 20 MHz that is 0x86666341 where the vendor driver
+     * (and the full path) land 0x86666351 — so the DFS nibble is re-applied
+     * after it. The firmware writes its word about 0.2 ms after it has read the
+     * H2C, and that is 1 to 11 ms after the submit, the second switch of a
+     * session 109 ms (8822BU, 36 <-> 52, 100 <-> 149): so on a DFS channel wait
+     * for the read first. Elsewhere both write the same word. Host-side cost
+     * only: the switch itself is the firmware's, dead air is unchanged. 0x82c /
+     * 0x830 the firmware leaves alone.
+     * 8822B only: the CCA table is that die's, the 8821C's 0x838 is its
+     * PHY-table value and its fw hop is unmeasured. */
+    if (_variant == ChipVariant::C8822B) {
+      if (is_dfs(cch) && !still_reads([&] { wait_h2c_read(); }))
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      const int nib = static_cast<int>(cca_838_nib(cch, bw));
+      const uint32_t w838 = (cca_word(2, cch <= 14) & ~0xf0u) |
+                            (static_cast<uint32_t>(nib) << 4);
+      _device.rtw_write32(0x0838, w838);
+      _cw_838 = w838;
+      _last_838_nib = nib;
+      prof.mark("cca");
     }
+    /* The firmware's cross-band switch leaves the coex antenna switch on the old band, as
+     * set_channel_bw did. 8822BU (tests/band_change_rxcheck.cpp, fastretune_fw=2): 36 -> 1 read
+     * 0xcbc[9:8] = 1 and the ch-1 AP's beacons at RSSI 61.8 against 75.3 after a ch-1 bring-up;
+     * with this write 75.1-75.3. 1 -> 36: beacon RSSI -2.5/-5 dB (A/B) and SNR ~-10 dB under a
+     * ch-36 bring-up's; with it RSSI at the bring-up's, SNR and EVM still short of it (the IQK
+     * is the other band's, as on the sw path: src/jaguar2/CLAUDE.md). The 8821C's fw hop is
+     * unmeasured. */
+    if (band_change && _coex_ant_5g >= 0 &&
+        !still_reads([&] { coex_switch_antenna(cch > 14); }))
+      return false;
     DVR_DEBUG(_logger, "Jaguar2: fw fast retune -> ch {} (central {})",
               channel, cch);
     /* No canary here: the switch is still executing in firmware — a dump

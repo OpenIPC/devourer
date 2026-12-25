@@ -196,8 +196,15 @@ public:
 
   /* Runtime H2C (host-to-firmware) over the HMEBOX mailboxes (port of
    * rtw_fw_send_h2c_command): 8-byte command, round-robin across 4 boxes.
-   * False = not sent, the box was still unread. */
-  bool send_h2c_raw(uint32_t msg, uint32_t msg_ext);
+   * False = not sent: the box was still unread, or the write failed. */
+  enum class H2cWait {
+    Vendor, /* _is_fw_read_cmd_down: 100 tries, 1 ms apart */
+    Hop,    /* rtw88's 30 tries, 100 us apart: a hop has a full path to take */
+  };
+  bool send_h2c_raw(uint32_t msg, uint32_t msg_ext,
+                    H2cWait wait = H2cWait::Vendor);
+  /* Wait until the firmware has read every box; false after 400 ms. */
+  bool wait_h2c_read();
 
   /* Load a beacon into the page-0 beacon rsvd-page for TBTT auto-TX
    * (experimental — see RtlJaguar3Device::StartBeacon). */
@@ -209,20 +216,20 @@ public:
    * firmware's idle detection relies on the host reporting WL PHY activity every
    * ~2 s; without it the FW powers the RF down after ~30 s. Call periodically
    * during RX and TX. */
-  void fw_update_wl_phy_info();
+  bool fw_update_wl_phy_info();
 
   /* SET_PWR_MODE (H2C 0x20) = active / all-on (port of rtw_leave_lps_core:
    * mode 0, rlbm 0, smart_ps 0, awake_interval 1, pwr_state RTW_ALL_ON). Tells
    * the firmware to keep every power domain on instead of auto-entering power
    * save. Call at bring-up and periodically. */
-  void fw_set_pwr_mode_active();
+  bool fw_set_pwr_mode_active();
 
   /* Coex protocol H2C. query_bt_info (0x61) asks the FW to report BT state — on a
    * WiFi-only chip the FW then settles into "BT absent". tdma_off (0x60, all
    * params 0) disables coex time-division so the FW stops time-slicing the
    * antenna away from WLAN. */
-  void fw_coex_query_bt_info() { send_h2c_raw(0x61u | (1u << 8), 0); }
-  void fw_coex_tdma_off() { send_h2c_raw(0x60u, 0); }
+  bool fw_coex_query_bt_info() { return send_h2c_raw(0x61u | (1u << 8), 0); }
+  bool fw_coex_tdma_off() { return send_h2c_raw(0x60u, 0); }
 
 private:
 

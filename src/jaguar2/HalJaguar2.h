@@ -203,11 +203,15 @@ public:
 
   /* Classic 8-byte H2C over the HMEBOX mailboxes (msg at 0x1d0+box*4, ext at
    * 0x1f0+box*4, REG_HMETFR 0x1cc busy bits) — the rtw_halmac_send_h2c wire,
-   * distinct from the 32-byte h2c-pkt queue MacInit uses. False = not sent, the
-   * box was still unread. */
+   * distinct from the 32-byte h2c-pkt queue MacInit uses. False = not sent: the
+   * box was still unread, or the write failed. */
   bool send_h2c_raw(uint32_t msg, uint32_t msg_ext);
-  /* After a firmware download: the firmware starts again at box 0. */
-  void h2c_box_reset() { _h2c_box = 0; }
+  /* After a firmware download: the firmware starts again at box 0, and no switch
+   * of the session before it is still to come. */
+  void h2c_box_reset() {
+    _h2c_box = 0;
+    _fw_sw_pending = 0;
+  }
 
   /* Firmware-offloaded channel switch — H2C 0x1D SINGLE_CHANNELSWITCH_V2
    * (central ch, primary-ch idx, bw, IQK_UPDATE_EN), the switch the vendor

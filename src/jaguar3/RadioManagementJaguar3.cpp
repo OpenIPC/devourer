@@ -1,7 +1,9 @@
 #include "RadioManagementJaguar3.h"
 
 #include <array>
+#include <chrono>
 #include <cstdlib>
+#include <thread>
 #include <utility>
 
 #include "HopProf.h"         /* DEVOURER_HOP_PROF fast-retune stage timing */
@@ -47,7 +49,7 @@ void RadioManagementJaguar3::set_channel_bwmode(uint8_t channel,
    * SCO, TX DFIR, AGC tables, RXBB) — invalidate; the caches only ever mirror
    * fast-path writes (the J1 RadioManagementModule pattern). */
   invalidate_fast_caches();
-  _fw_sw_pending = 0; /* a full set supersedes any in-flight fw switch */
+  (void)fw_switch_confirm(); /* a fw switch still on its way would undo this set */
 
   warn_uncharacterized(channel, central);
 
@@ -652,17 +654,38 @@ void RadioManagementJaguar3::invalidate_fast_caches() {
 bool RadioManagementJaguar3::fw_switch_confirm() {
   if (!_fw_sw_pending)
     return true;
-  const uint8_t want = _fw_sw_pending;
-  _fw_sw_pending = 0;
+  const uint8_t want = _fw_sw_pending; /* stays pending if a read throws */
   /* One RF-window read (path A RF18 mirror) — a dwell has passed since the
    * H2C, so a live firmware has long since landed the channel field. The
    * landed dword re-primes the window half of the compose cache. */
-  const uint32_t win_a =
-      _device.rtw_read32(static_cast<uint16_t>(0x3c00 + (0x18 << 2)));
-  if ((win_a & 0xffu) == want) {
+  uint32_t win_a = 0;
+  const auto landed = [&] {
+    win_a = _device.rtw_read32(static_cast<uint16_t>(0x3c00 + (0x18 << 2)));
+    if ((win_a & 0xffu) != want)
+      return false;
     _cw_rfwin_a = win_a;
+    _fw_sw_pending = 0;
     return true;
-  }
+  };
+  if (landed())
+    return true;
+  /* Late is not lost: an RTL8812CU's firmware took about 31 ms to read the second
+   * and third switch of a session and moved the radio up to 12 ms after that
+   * (later ones: about 1 ms); an RTL8822CE's, hopping every 10 ms, took over
+   * 25 ms for 1 in 100. Retuning over a switch still to come leaves the radio on
+   * its channel. So let the firmware read its boxes (0x1cc; no RF read meanwhile,
+   * it slows the switch), then look again. */
+  using clock = std::chrono::steady_clock;
+  const auto read_by = clock::now() + std::chrono::milliseconds(250);
+  while ((_device.rtw_read8(0x1cc) & 0x0f) && clock::now() < read_by)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const auto land_by = clock::now() + std::chrono::milliseconds(100);
+  do {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (landed())
+      return true;
+  } while (clock::now() < land_by);
+  _fw_sw_pending = 0;
   _logger->warn("Jaguar3: fw channel switch to central {} never landed "
                 "(RF18 win=0x{:08x}) — resyncing via the full path",
                 want, win_a);

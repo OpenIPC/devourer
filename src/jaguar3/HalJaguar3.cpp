@@ -1213,40 +1213,56 @@ void HalJaguar3::init_rfk() {
  * unread after that is left alone and the command dropped, as rtw88 and the vendor
  * driver do: the firmware reads the boxes in turn, and one written over puts it
  * out of step with this counter for the rest of the session. */
-bool HalJaguar3::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
+bool HalJaguar3::send_h2c_raw(uint32_t msg, uint32_t msg_ext, H2cWait wait) {
   uint8_t box = _h2c_box & 0x3;
   uint16_t box_reg = static_cast<uint16_t>(0x1d0 + box * 4);
   uint16_t box_ex_reg = static_cast<uint16_t>(0x1f0 + box * 4);
   for (int i = 0; (_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1; ++i) {
-    if (i == 30) { /* 3 ms of sleeps, the kernel's 100us*30 poll */
+    if (i == (wait == H2cWait::Hop ? 30 : 100)) {
       _logger->warn("Jaguar3: H2C 0x{:02x} dropped, the firmware has not read "
                     "box {} yet", msg & 0xff, box);
       return false;
     }
-    std::this_thread::sleep_for(std::chrono::microseconds(100));
+    std::this_thread::sleep_for(
+        std::chrono::microseconds(wait == H2cWait::Hop ? 100 : 1000));
   }
-  _device.rtw_write<uint32_t>(box_ex_reg, msg_ext);
-  _device.rtw_write<uint32_t>(box_reg, msg);
+  /* A failed write that did arrive has set the busy bit; one that did not leaves
+   * the firmware waiting at this box, so stay there. */
+  if (!_device.rtw_write<uint32_t>(box_ex_reg, msg_ext) ||
+      (!_device.rtw_write<uint32_t>(box_reg, msg) &&
+       !((_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1)))
+    return false;
   _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
   return true;
 }
 
-void HalJaguar3::fw_update_wl_phy_info() {
+bool HalJaguar3::wait_h2c_read() {
+  const auto by =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+  while (_device.rtw_read<uint8_t>(0x1cc) & 0x0f) {
+    if (std::chrono::steady_clock::now() > by)
+      return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+bool HalJaguar3::fw_update_wl_phy_info() {
   /* H2C_CMD_WL_PHY_INFO (0x58). word0 = id[7:0] | tx_tp[17:8] | rx_tp[27:18];
    * word1 = tx_rate[7:0] | rx_rate[15:8] | rx_evm[23:16]. A non-zero tx_tp tells
    * the firmware WLAN is actively transmitting so it keeps the RF powered. */
   const uint32_t tx_tp = 100; /* Mbps — signal "WL busy" */
   uint32_t msg = 0x58u | ((tx_tp & 0x3ffu) << 8);
-  send_h2c_raw(msg, 0);
+  return send_h2c_raw(msg, 0);
 }
 
-void HalJaguar3::fw_set_pwr_mode_active() {
+bool HalJaguar3::fw_set_pwr_mode_active() {
   /* word0: id[7:0]=0x20, mode[14:8]=0, rlbm[19:16]=0, smart_ps[23:20]=0,
    *        awake_interval[31:24]=1.
    * word1: port_id[7:5]=0, pwr_state[15:8]=RTW_ALL_ON(0xc). */
   uint32_t msg = 0x20u | (1u << 24);
   uint32_t ext = (0xcu << 8);
-  send_h2c_raw(msg, ext);
+  return send_h2c_raw(msg, ext);
 }
 
 } /* namespace jaguar3 */

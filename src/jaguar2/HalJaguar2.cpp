@@ -1027,7 +1027,7 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
   _last_df18 = -1;
   _last_cck_key = -1;
   _last_838_nib = -1;
-  _fw_sw_pending = 0; /* the full set supersedes any in-flight fw switch */
+  (void)fw_switch_confirm(); /* a fw switch still on its way would undo this set */
 
   const uint8_t cch = central_ch(channel, bw, primary_ch_idx);
   warn_uncharacterized(channel, cch);
@@ -1539,21 +1539,27 @@ bool HalJaguar2::fast_set_bandwidth(uint8_t bw) {
 
 /* A box still unread after the wait is left alone and the command dropped, as rtw88
  * and the vendor driver do: the firmware reads the boxes in turn, and one written
- * over puts it out of step with this counter for the rest of the session. */
+ * over puts it out of step with this counter for the rest of the session. The wait
+ * is rtw88's, not the vendor's 100 tries 1 ms apart: only a hop sends here, and it
+ * has a full path to take. */
 bool HalJaguar2::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
   const uint8_t box = _h2c_box & 0x3;
   const uint16_t box_reg = static_cast<uint16_t>(0x1d0 + box * 4);
   const uint16_t box_ex_reg = static_cast<uint16_t>(0x1f0 + box * 4);
   for (int i = 0; (_device.rtw_read8(0x1cc) >> box) & 0x1; ++i) {
-    if (i == 30) { /* 3 ms of sleeps, the kernel's 100us*30 poll */
+    if (i == 30) {
       _logger->warn("Jaguar2: H2C 0x{:02x} dropped, the firmware has not read "
                     "box {} yet", msg & 0xff, box);
       return false;
     }
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
-  _device.rtw_write32(box_ex_reg, msg_ext); /* ext first, msg triggers */
-  _device.rtw_write32(box_reg, msg);
+  /* ext first, msg triggers. A failed write that did arrive has set the busy bit;
+   * one that did not leaves the firmware waiting at this box, so stay there. */
+  if (!_device.rtw_write32(box_ex_reg, msg_ext) ||
+      (!_device.rtw_write32(box_reg, msg) &&
+       !((_device.rtw_read8(0x1cc) >> box) & 0x1)))
+    return false;
   _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
   return true;
 }
@@ -1587,13 +1593,33 @@ bool HalJaguar2::fw_channel_switch(uint8_t central, uint8_t pri_ch_idx,
 bool HalJaguar2::fw_switch_confirm() {
   if (!_fw_sw_pending)
     return true;
-  const uint8_t want = _fw_sw_pending;
-  _fw_sw_pending = 0;
-  const uint32_t rf18 = rf_read(0, 0x18);
-  if ((rf18 & 0xff) == want) {
+  const uint8_t want = _fw_sw_pending; /* stays pending if a read throws */
+  uint32_t rf18 = 0;
+  const auto landed = [&] {
+    rf18 = rf_read(0, 0x18);
+    if ((rf18 & 0xff) != want)
+      return false;
     _rf18_cache = rf18; /* doubles as the compose-cache RF18 re-prime */
+    _fw_sw_pending = 0;
     return true;
-  }
+  };
+  if (landed())
+    return true;
+  /* Late is not lost: an RTL8812BU's firmware took 109 ms to read the second
+   * switch of a session (later ones: about 9 ms). Retuning over a switch still to
+   * come leaves the radio on its channel. So let the firmware read its boxes
+   * (0x1cc; no RF read meanwhile, see fw_channel_switch), then look again. */
+  using clock = std::chrono::steady_clock;
+  const auto read_by = clock::now() + std::chrono::milliseconds(250);
+  while ((_device.rtw_read8(0x1cc) & 0x0f) && clock::now() < read_by)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const auto land_by = clock::now() + std::chrono::milliseconds(100);
+  do {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (landed())
+      return true;
+  } while (clock::now() < land_by);
+  _fw_sw_pending = 0;
   _logger->warn("Jaguar2: fw channel switch to central {} never landed "
                 "(RF18=0x{:05x}) — resyncing via the full path",
                 want, rf18);

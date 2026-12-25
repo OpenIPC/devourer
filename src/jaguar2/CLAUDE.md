@@ -167,7 +167,9 @@ Jaguar1 (shared `PhyTableLoader`).
   retune in ~1–2 ms and reports C2H `CUR_CHANNEL`. Never poll RF18 *during*
   the switch — the PI reads contend with the firmware's RF-bus writes and
   triple the on-air dark time; confirm the previous switch at the next hop
-  instead (`fw_switch_confirm`). Classic 8-byte H2Cs ride the HMEBOX
+  instead (`fw_switch_confirm`), and do not retune over one that is only late
+  (109 ms for the second of a session on an 8812BU): it lands on top. Classic
+  8-byte H2Cs ride the HMEBOX
   mailboxes (0x1d0/0x1f0 + 0x1cc busy bits), distinct from MacInit's 32-byte
   h2c-pkt queue.
 - **The whole MAC must be enabled before the LLT init** (`MAC_TRX_ENABLE =

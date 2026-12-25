@@ -76,6 +76,10 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
    * chip-version -> init_system_cfg -> firmware DLFW -> post-DLFW MAC cfg +
    * USB RX-DMA + BB/RF enable -> BB/AGC/RF phydm tables -> TRX mode -> channel
    * -> LCK -> IQK -> coex WL grant -> enable RX/TX MAC engine. */
+  /* A second bring-up on a live device: the thermal thread of the previous one
+   * uses the registers and _cal, both replaced below, and starting the next
+   * one over it would end the process. */
+  stop_pwrtrack();
   /* 5/10 MHz narrowband: bring the chip up at 20 MHz and re-clock at the END
    * (kernel-flow parity — the vendor NB switch only ever runs as a retune on
    * an initialized interface via iw / the OpenHD monitor_chan_override; with
@@ -130,6 +134,7 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
   }
   if (!fw_ok)
     throw std::runtime_error("RtlJaguar2Device: firmware DLFW failed");
+  _hal.h2c_box_reset();
   _logger->info("RtlJaguar2Device: firmware booted (bw={})", (int)bw);
 
   if (!_macinit.init_mac_cfg(channel.ChannelWidth))
@@ -539,6 +544,7 @@ void RtlJaguar2Device::ClearAmpduMode() { SetAmpduMode(devourer::AmpduMode{}); }
 
 void RtlJaguar2Device::Init(Action_ParsedRadioPacket packetProcessor,
                             SelectedChannel channel) {
+  refuse_if_rx_running("Init");
   _rx_stop = false;
 
   /* A window armed before a (re-)bring-up describes a chip state that no
@@ -639,6 +645,14 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
   if (g_devourer_should_stop)
     return;
 
+  if (_rx_running.exchange(true))
+    throw std::runtime_error(
+        "Jaguar2: StartRxLoop while the RX loop is running - stop it and join its thread first");
+  struct RunningGuard {
+    std::atomic<bool> &f;
+    ~RunningGuard() { f = false; }
+  } running_guard{_rx_running}; /* the last to go: after the DIG thread */
+
   _packetProcessor = std::move(packetProcessor);
 
   if (clear_stale) {
@@ -651,6 +665,13 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
   /* Start the DIG thread: track IGI to the false-alarm rate so weak signals are
    * caught without an FA storm (a fixed IGI can't span the range). */
   _dig_stop = false;
+  /* Joined on every way out, a throw below included (the tone mask reads
+   * registers): left running, the next loop would start its own over it and end
+   * the process. */
+  struct DigGuard {
+    RtlJaguar2Device *dev;
+    ~DigGuard() { dev->stop_dig(); }
+  } dig_guard{this};
   if (!_cfg.tuning.skip_dig) {
     _dig_thread = std::thread([this] {
       uint64_t skipped = 0;
@@ -821,15 +842,9 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
   int rx_urb_bytes = _cfg.rx.urb_bytes.value_or(16 * 1024);
   if (rx_urb_bytes < 4096)
     rx_urb_bytes = 4096;
-  struct RunningGuard {
-    std::atomic<bool> &f;
-    explicit RunningGuard(std::atomic<bool> &flag) : f(flag) { f = true; }
-    ~RunningGuard() { f = false; }
-  } running_guard{_rx_running};
   _device.bulk_read_async_loop(rx_urb_bytes, 8, on_data, [this]() -> bool {
     return _rx_stop || g_devourer_should_stop;
   });
-  stop_dig();
   _logger->info("RtlJaguar2Device: RX loop exited ({} frames, {} reads)", frames,
                 reads);
 }
@@ -908,7 +923,18 @@ void RtlJaguar2Device::stop_dig() {
     _dig_thread.join();
 }
 
+/* A running RX loop cannot be stopped from here (it is the caller's thread), and
+ * neither a bring-up under it nor a second loop beside it can work: the chip is
+ * powered down under its DIG thread, and a second loop would start its own DIG
+ * thread over that one and end the process. As Jaguar3's InitWrite. */
+void RtlJaguar2Device::refuse_if_rx_running(const char *what) const {
+  if (_rx_running.load())
+    throw std::runtime_error(std::string("Jaguar2: ") + what +
+                             " while the RX loop is running - stop it and join its thread first");
+}
+
 void RtlJaguar2Device::InitWrite(SelectedChannel channel) {
+  refuse_if_rx_running("InitWrite");
   /* A window armed before a (re-)bring-up describes a chip state that no
    * longer exists; leaving it armed would make the next unrelated
    * GetChannelBusy() take the armed branch and report a stale period. */
@@ -2570,10 +2596,10 @@ void RtlJaguar2Device::Stop() {
    * exists. Measured on an RTL8822BU with this reset removed: an
    * arm/Stop/retune/read sequence reports spoil=retuned; with it, none.
    *
-   * Note this Stop does NOT tear the chip down — it only joins the runtime
+   * Note this Stop does NOT tear the chip down — it only ends the runtime
    * threads below — so after the reset the sampled path still answers, with
    * a live 2 ms window. That is why the on-air `revive` arm asserts the spoil
-   * REASON rather than the reading's validity. Scoped; neither joined thread
+   * REASON rather than the reading's validity. Scoped; neither thread
    * takes the CCX lock.
    *
    * What this does NOT close: no lock spans this Stop(), so a concurrent
@@ -2588,7 +2614,9 @@ void RtlJaguar2Device::Stop() {
     busy_window_reset();
   }
   stop_pwrtrack();
-  stop_dig();
+  /* The RX loop joins its DIG thread itself; a join here as well, while that loop
+   * winds down, left its thread waiting for ever. */
+  _dig_stop = true;
   /* This Stop leaves the chip powered, so a station arm would outlive the
    * session: port 0 on MACID = own / Infra keeps acknowledging for the
    * station after the process has gone. Clear it here (best effort; a

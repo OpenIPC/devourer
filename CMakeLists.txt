@@ -1441,6 +1441,10 @@ add_test(NAME ack_responder_recipe COMMAND AckResponderSelftest)
 # (0x9a4[31], the DAC clock select: TX dies, RX goes on), and later passes must
 # put those right.
 if(DEVOURER_JAGUAR2_8822B)
+    # The 8822B's bring-up: no IQK while the LCK before it still runs.
+    add_executable(Jaguar2LckWaitSelftest tests/jaguar2_lck_wait_selftest.cpp)
+    target_link_libraries(Jaguar2LckWaitSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME jaguar2_lck_wait COMMAND Jaguar2LckWaitSelftest)
     add_executable(Jaguar2PeriodicWritesSelftest tests/jaguar2_periodic_writes_selftest.cpp)
     target_link_libraries(Jaguar2PeriodicWritesSelftest PRIVATE devourer PkgConfig::libusb)
     add_test(NAME jaguar2_periodic_writes COMMAND Jaguar2PeriodicWritesSelftest)
@@ -1449,6 +1453,20 @@ if(DEVOURER_JAGUAR2_8822B)
     add_executable(Jaguar2BandChangeIqkSelftest tests/jaguar2_band_change_iqk_selftest.cpp)
     target_link_libraries(Jaguar2BandChangeIqkSelftest PRIVATE devourer PkgConfig::libusb)
     add_test(NAME jaguar2_band_change_iqk COMMAND Jaguar2BandChangeIqkSelftest)
+endif()
+
+# A Jaguar2 device brought up again while live, after an Init that threw, or under
+# a running RX loop (refused), on a fake transport that takes the firmware: no
+# thread is started over a running one. Built but not run on Windows: a Jaguar2
+# bring-up sleeps over 3000 times, half a minute there, and this does six.
+if(DEVOURER_JAGUAR2_8822B)
+    add_executable(Jaguar2ReinitSelftest tests/jaguar2_reinit_selftest.cpp)
+    target_link_libraries(Jaguar2ReinitSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(Jaguar2ReinitSelftest PRIVATE src)
+    if(NOT WIN32)
+        add_test(NAME jaguar2_reinit COMMAND Jaguar2ReinitSelftest)
+        set_tests_properties(jaguar2_reinit PROPERTIES TIMEOUT 120)
+    endif()
 endif()
 
 # Headless guard for the Realtek station arm (src/StationArm.h over the
@@ -2048,6 +2066,15 @@ if(DEVOURER_JAGUAR3_8822C)
     target_link_libraries(Jaguar3TxPower8822cSelftest PRIVATE devourer PkgConfig::libusb)
     target_include_directories(Jaguar3TxPower8822cSelftest PRIVATE src)
     add_test(NAME jaguar3_txpower_8822c COMMAND Jaguar3TxPower8822cSelftest)
+endif()
+
+# The H2C mailboxes of both generations on a fake transport: a box the firmware
+# has not read is not written over, and a hop that cannot send says so.
+if(DEVOURER_JAGUAR3_8822C AND DEVOURER_JAGUAR2_8822B)
+    add_executable(H2cBoxSelftest tests/h2c_box_selftest.cpp)
+    target_link_libraries(H2cBoxSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(H2cBoxSelftest PRIVATE src)
+    add_test(NAME h2c_box COMMAND H2cBoxSelftest)
 endif()
 
 # The 88xx PCIe rings on a register file in memory whose chip index the test

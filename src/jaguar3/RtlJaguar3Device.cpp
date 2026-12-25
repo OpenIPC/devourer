@@ -67,7 +67,9 @@ RtlJaguar3Device::RtlJaguar3Device(RtlAdapter device, Logger_t logger,
    * (the coex runtime thread sends its H2Cs through the same one; both
    * callers serialize on _reg_mu). */
   _radioManagement.set_h2c_sender(
-      [this](uint32_t msg, uint32_t ext) { _hal.send_h2c_raw(msg, ext); });
+      [this](uint32_t msg, uint32_t ext) {
+        return _hal.send_h2c_raw(msg, ext, jaguar3::HalJaguar3::H2cWait::Hop);
+      });
   _logger->info("RtlJaguar3Device constructed ({})",
                 variant == jaguar3::ChipVariant::C8822E ? "8822E/EU" : "8822C/CU");
 }
@@ -101,6 +103,7 @@ void RtlJaguar3Device::Init(Action_ParsedRadioPacket packetProcessor,
   }
   _rx_stop = false;
   forget_tx_power();
+  _radioManagement.forget_fw_switch();
 
   /* A new session has sent no wide frame: a re-bring-up must not inherit the
    * previous session's wide-TX IGI floor (_wide_tx_seen). */
@@ -639,9 +642,9 @@ void RtlJaguar3Device::coex_runtime_loop() {
        * undoing the disable the caller asked for. Jaguar1 does the same
        * thing via SetEdccaTrack(!edcca_disabled) at the end of apply_cca. */
       _phydm.tick(_channel.Channel, !_cca_edcca_disabled, !_cfg.tuning.skip_dig);
-      _hal.fw_update_wl_phy_info();
-      _hal.fw_set_pwr_mode_active();
-      _hal.fw_coex_query_bt_info();
+      /* One that finds its box unread leaves it to the next: no second wait. */
+      (void)(_hal.fw_update_wl_phy_info() && _hal.fw_set_pwr_mode_active() &&
+             _hal.fw_coex_query_bt_info());
     } catch (const std::exception &e) {
       fail_what = e.what()[0] ? e.what() : "exception";
     } catch (...) {
@@ -1034,6 +1037,7 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
   } brought_up_guard{_brought_up};
   _brought_up = false;
   forget_tx_power();
+  _radioManagement.forget_fw_switch();
   /* The transfer counter is a USB notion (xfers is emitted only when a
    * counter is attached); a PCIe transport gets none, and its timer omits
    * the field instead of reporting 0. */
@@ -1159,6 +1163,12 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
   timer.stage("fw_coex_query");
   _hal.fw_coex_tdma_off();       /* disable coex time-division (WL keeps antenna) */
   timer.stage("fw_coex_tdma_off");
+  /* An RTL8812CU's firmware takes about 100 ms to read these. A channel switch
+   * sent meanwhile lands that late: after the next hop has found it missing and
+   * retuned, so on the wrong channel. */
+  if (!_hal.wait_h2c_read())
+    _logger->warn("Jaguar3: the firmware does not read the bring-up's H2Cs");
+  timer.stage("fw_h2c_read");
   /* DEVOURER_BF_ARM_SOUNDER=1 — beamforming self-sounding probe (beamformer
    * side): arm the MAC's hardware sounding engine so a TX-descriptor-marked
    * NDPA (DEVOURER_TX_NDPA=1) is followed by a hardware-generated NDP. The MAC
@@ -3369,7 +3379,9 @@ bool RtlJaguar3Device::StartBeacon(const uint8_t *beacon, size_t len,
        * the FW the rsvd-page locations. The combo FW gates beacon TX, so it may need
        * this to start beaconing. Payload from the golden dump (probe/pspoll/null page
        * offsets) — approximate for the beacon-only layout, a probe of the hypothesis. */
-      _hal.send_h2c_raw(0x690c0100u, 0x00000000u);
+      armed = _hal.send_h2c_raw(0x690c0100u, 0x00000000u);
+    }
+    if (armed) {
       _logger->info("beacon-tbtt(J3): beacon loaded, net_type->AP, BCN_CTRL=0x18, "
                     "EN_BCNQ_DL set + H2C RSVD_PAGE (TXQ 0x{:08x}, interval {} TU)",
                     _device.rtw_read<uint32_t>(0x0420), interval_tu);
@@ -3379,7 +3391,7 @@ bool RtlJaguar3Device::StartBeacon(const uint8_t *beacon, size_t len,
     throw;
   }
   if (!armed) {
-    rollback_beacon_arm_locked("a register write was refused");
+    rollback_beacon_arm_locked("a register write or the H2C was refused");
     return false;
   }
 

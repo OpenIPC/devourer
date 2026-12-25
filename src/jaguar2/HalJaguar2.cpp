@@ -1057,8 +1057,8 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
 
   uint32_t rf18 = rf_read(0, 0x18);
   const bool same_cch = (rf18 & 0xffu) == cch; /* see the RF18 edge below */
-  /* Clear band/MASKBYTE0 and bit 15, the LCK trigger: after do_lck the read
-   * can still show it set, and writing it back (on both paths, outside
+  /* Clear band/MASKBYTE0 and bit 15, the LCK trigger: after a do_lck that timed out
+   * the read can still show it set, and writing it back (on both paths, outside
    * do_lck's RTK/standby bracket) would kick a fresh LC calibration. */
   rf18 &= ~((1u << 18) | (1u << 17) | (1u << 15) | 0xffu);
   rf18 |= cch;
@@ -1715,7 +1715,7 @@ bool HalJaguar2::fast_retune(uint8_t channel, uint8_t bw,
   }
   prof.mark("prime");
   uint32_t rf18 = _rf18_cache & ~((1u << 18) | (1u << 17) | 0xffu);
-  /* 8822B: bit 15 is the LCK trigger, and a read taken after do_lck (the
+  /* 8822B: bit 15 is the LCK trigger, and a read during an LCK (the
    * prime above, or fw_switch_confirm's) can still show it set. Composed
    * into the cache it would ride every hop of the epoch and kick an LC
    * calibration each time — same hazard set_channel_bw clears. */
@@ -1966,14 +1966,18 @@ void HalJaguar2::do_lck() {
    * earlier version masked lc_cal to 0x00060cff — but on 5G that clears the band
    * bits (8/16), so the LC calibration ran against a 2.4G-band RF18 (mis-tuning
    * the 5G VCO) AND the recover-write left RF18 masked, overriding the correct
-   * 5G channel from set_channel_bw. The LCK-done poll may "time out" (the direct
-   * RF read returns transient status bits) but the LO does lock. */
-  uint32_t lc_cal = rf_read(0, 0x18); /* backup RF CHNLBW (full, no mask) */
+   * 5G channel from set_channel_bw. */
+  uint32_t lc_cal = rf_read(0, 0x18); /* backup RF CHNLBW, all but the trigger: */
+  lc_cal &= ~0x8000u; /* set if the RF table's own LCK still runs; written back at
+                       * the end, it would start another */
   rf_write(0, 0xc4, 0x01402);         /* disable RTK */
   rf_write(0, 0x18, lc_cal | 0x08000); /* start LCK */
+  /* It takes 199 ms (8812BU, 14 of 14, ch 1 to 161). The vendor waits 150 at most
+   * and goes on: the IQK then ran into it, and on 2.4G path A's TX IQK failed in
+   * every bring-up. */
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   bool locked = false;
-  for (int cnt = 0; cnt < 5; cnt++) {
+  for (int cnt = 0; cnt < 40; cnt++) {
     if ((rf_read(0, 0x18) & 0x8000) == 0) { locked = true; break; }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
@@ -1984,9 +1988,11 @@ void HalJaguar2::do_lck() {
   rf_write(0, 0x0, 0x3ffff);
   if (_ver.rf_2t2r)
     rf_write(1, 0x0, 0x3ffff);
+  if (!locked)
+    _logger->warn("Jaguar2: the LCK is still running after 500 ms; the IQK may "
+                  "fail");
   _logger->info("Jaguar2: LCK {} (RF_A 0x18={:05x} 0x00={:05x})",
-                locked ? "LOCKED" : "TIMEOUT (LO not locked!)",
-                rf_read(0, 0x18), rf_read(0, 0x0));
+                locked ? "done" : "TIMEOUT", rf_read(0, 0x18), rf_read(0, 0x0));
 }
 
 /* _phy_lc_calibrate_8821c: the 8821C LCK is an RF-firmware poke sequence (no

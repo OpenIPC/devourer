@@ -54,6 +54,19 @@ Jaguar1 (shared `PhyTableLoader`).
   or module figure as much as a chip one, unmeasured beyond this pair — and
   the 8821CE was not re-run after the teardown change (its host was off the
   network).
+- **The LCK takes 199 ms** (RF18 bit 15 reads 1 until then; one 8812BU, 14 of 14,
+  ch 1 to 161), and the vendor waits 150 at most. `do_lck` waits for its end: the
+  IQK used to start during it, and brought up on 2.4G the TX IQK of path A then
+  failed (`TXK retry A/B=3/0` in the IQK's log line, `0xc94[0]` 0) in 19 of 19
+  bring-ups, with the wait in 0 of 35. On 5G it passed either way (18 and 25).
+  EVM of path A, raw (half dB a step), medians of 3 runs, before / with the wait:
+  TX of MCS7 heard by an 8812CU, brought up and sent on ch 1 -53..-54 / -68..-69;
+  sent on 161 after a ch-1 bring-up -54..-57 / -63..-64; brought up on 161
+  -65..-66 / -60..-66 (no gain; three runs do not exclude a small loss). RX of an
+  AP's beacons on 36: after a ch-1 bring-up -51..-55 (6) / -57..-60 (15), brought
+  up on 36 (9 each) -58..-63 / -60..-63, median -61 both.
+  The EVM figures after a ch-1 bring-up in the band-change bullet below are from
+  before this, so most of their loss is this failed IQK, not the other band's. `tests/jaguar2_lck_wait_selftest.cpp`.
 - **5/10 MHz narrowband on both variants**: a baseband ADC/DAC re-clock
   packed into BB `0x8ac`; the RF stays in 20 MHz mode; applied as an
   end-of-bring-up retune. The 8822B RF synth only reliably re-latches on a
@@ -63,7 +76,7 @@ Jaguar1 (shared `PhyTableLoader`).
   applied, even with new BW bits; see the RF18 edge in `set_channel_bw`,
   `docs/narrowband.md` and `tests/width_relatch_rxcheck.cpp`.
   `set_channel_bw` also clears RF18 bit 15 (the LCK trigger) from its read:
-  after `do_lck` the read can still show it, and writing it back kicks a
+  during an LCK (a `do_lck` that timed out) the read shows it, and writing it back kicks a
   stray LC calibration; `fast_retune` clears it from its compose cache for
   the same reason. `fast_set_bandwidth` edges RF18 in both directions, and
   its cached RF18 / centre channel follow a software `fast_retune` hop (a

@@ -3,6 +3,7 @@
  * firmware. Both left a thread running (thermal tracking, DIG), and starting the
  * next one over it ended the process (std::terminate). Prints the failing case and
  * exits nonzero. */
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include <ios>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -27,11 +29,14 @@ struct FakeTransport final : ITransport {
   std::map<int, uint8_t> reg;
   std::vector<uint8_t> efuse; /* physical */
   const std::thread::id main = std::this_thread::get_id();
+  int boots = 0; /* firmware starts */
   int ticks = 0; /* thermal-meter reads by another thread */
   bool wait_at_boot = false; /* let an old tracker's 2 s tick come round */
   int ticks_at_boot = 0;     /* ... and count what it did */
   bool fail_mask = false;    /* the read after the tone mask's words throws */
   bool mask_written = false;
+  std::atomic<bool> hold_mask{false}; /* the tone mask's first word waits */
+  std::atomic<bool> in_mask{false};
 
   bool is_usb() const override { return true; }
   uint8_t read8(uint16_t a) override {
@@ -70,6 +75,7 @@ struct FakeTransport final : ITransport {
       v &= 0x77; /* firmware DMA: done, checksum good */
     reg[a] = v;
     if (a == 0x03 && (v & 0x04) && (reg[0x81] & 0x40)) { /* CPU on, firmware in */
+      ++boots;
       reg[0x80] = 0x78;
       reg[0x81] = 0xC0;
     }
@@ -86,6 +92,11 @@ struct FakeTransport final : ITransport {
            write8(static_cast<uint16_t>(a + 1), static_cast<uint8_t>(v >> 8));
   }
   bool write32(uint16_t a, uint32_t v) override {
+    if (a == 0x880 && v == 1 && hold_mask) {
+      in_mask = true;
+      while (hold_mask)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
     std::lock_guard<std::recursive_mutex> lk(mu);
     if (a == 0x880 && v == 1) /* the first word of main()'s tone mask */
       mask_written = true;
@@ -97,8 +108,15 @@ struct FakeTransport final : ITransport {
   int tx_sync(uint8_t, uint8_t *, size_t n, int) override {
     return static_cast<int>(n);
   }
+  std::atomic<bool> rx_on{false}; /* the loop runs until it is stopped */
+  std::atomic<bool> in_loop{false};
   void rx_loop(int, int, const std::function<void(const uint8_t *, int)> &,
-               const std::function<bool()> &) override {}
+               const std::function<bool()> &stop) override {
+    in_loop = rx_on.load();
+    while (rx_on && !stop())
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    in_loop = false;
+  }
 
   int count() {
     std::lock_guard<std::recursive_mutex> lk(mu);
@@ -167,6 +185,37 @@ int main() {
     check(threw, "Init did not pass on a failed read");
     t->fail_mask = false;
     dev.Init(rx, ch); /* ends the process if the DIG thread is started over */
+
+    /* While a receive loop runs, nothing may start another or bring the chip up
+     * under it: refused, and the loop goes on. */
+    t->rx_on = true;
+    t->hold_mask = true;
+    std::thread loop([&] { dev.StartRxLoop(rx); });
+    while (!t->in_mask)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const int boots = t->boots;
+    const auto refused = [](const std::function<void()> &call) {
+      try {
+        call();
+      } catch (const std::runtime_error &) {
+        return true;
+      }
+      return false;
+    };
+    check(refused([&] { dev.InitWrite(ch); }), "InitWrite while an RX loop starts");
+    t->hold_mask = false;
+    while (!t->in_loop)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    check(refused([&] { dev.InitWrite(ch); }), "InitWrite under a running RX loop");
+    check(refused([&] { dev.Init(rx, ch); }), "Init under a running RX loop");
+    check(refused([&] { dev.StartRxLoop(rx); }), "a second RX loop beside the first");
+    check(t->in_loop, "a refused call ended the running RX loop");
+    check(t->boots == boots, "a refused call restarted the chip first");
+    dev.StopRxLoop();
+    dev.Stop(); /* while the loop winds down: hangs if both join the DIG thread */
+    loop.join();
+    t->rx_on = false;
+    dev.InitWrite(ch);
   }
   std::printf("jaguar2_reinit_selftest: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;

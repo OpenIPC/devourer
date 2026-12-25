@@ -1445,13 +1445,15 @@ if(DEVOURER_JAGUAR2_8822B)
     add_test(NAME jaguar2_periodic_writes COMMAND Jaguar2PeriodicWritesSelftest)
 endif()
 
-# A Jaguar2 device brought up again while live, or after an Init that threw, on a
-# fake transport that takes the firmware: no thread is started over a running one.
+# A Jaguar2 device brought up again while live, after an Init that threw, or under
+# a running RX loop (refused), on a fake transport that takes the firmware: no
+# thread is started over a running one.
 if(DEVOURER_JAGUAR2_8822B)
     add_executable(Jaguar2ReinitSelftest tests/jaguar2_reinit_selftest.cpp)
     target_link_libraries(Jaguar2ReinitSelftest PRIVATE devourer PkgConfig::libusb)
     target_include_directories(Jaguar2ReinitSelftest PRIVATE src)
     add_test(NAME jaguar2_reinit COMMAND Jaguar2ReinitSelftest)
+    set_tests_properties(jaguar2_reinit PROPERTIES TIMEOUT 120)
 endif()
 
 # Headless guard for the Realtek station arm (src/StationArm.h over the

@@ -76,6 +76,10 @@ void RtlJaguar2Device::bring_up(SelectedChannel channel) {
    * chip-version -> init_system_cfg -> firmware DLFW -> post-DLFW MAC cfg +
    * USB RX-DMA + BB/RF enable -> BB/AGC/RF phydm tables -> TRX mode -> channel
    * -> LCK -> IQK -> coex WL grant -> enable RX/TX MAC engine. */
+  /* A second bring-up on a live device: the thermal thread of the previous one
+   * uses the registers and _cal, both replaced below, and starting the next
+   * one over it would end the process. */
+  stop_pwrtrack();
   /* 5/10 MHz narrowband: bring the chip up at 20 MHz and re-clock at the END
    * (kernel-flow parity — the vendor NB switch only ever runs as a retune on
    * an initialized interface via iw / the OpenHD monitor_chan_override; with

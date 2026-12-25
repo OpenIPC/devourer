@@ -342,9 +342,13 @@ void HalJaguar2::read_efuse_logical_map(uint8_t *map, uint16_t map_size,
   for (uint16_t i = 0; i < map_size; i++)
     map[i] = 0xFF;
 
+  _efuse_complete = true;
   auto rd = [this](uint16_t a) -> uint8_t {
     uint8_t d = 0xFF;
-    return _device.efuse_OneByteRead(a, &d) ? d : 0xFF;
+    if (_device.efuse_OneByteRead(a, &d))
+      return d;
+    _efuse_complete = false;
+    return 0xFF;
   };
 
   if (dump) {

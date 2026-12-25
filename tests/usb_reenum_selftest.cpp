@@ -1,5 +1,5 @@
 // Headless guard for devourer::usb_reenum::ComebackTracker (src/UsbReenum.h),
-// the rule the Kestrel USB 3 switch uses to find its adapter again after it
+// the rule the USB 3 switches (src/Usb3Switch.h) use to find an adapter again after it
 // re-enumerated at another port. The listings are synthetic; the shapes are
 // the ones seen on hardware (a USB 3 comeback at a new port of the same root
 // hub, a comeback at the old port, a second adapter of the same id).

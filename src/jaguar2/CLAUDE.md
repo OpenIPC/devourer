@@ -312,6 +312,30 @@ Jaguar1 (shared `PhyTableLoader`).
   (all three knobs on). Saturated MCS2 steady state 14.1-14.2 Mbit/s stock
   and knobs off, 13.0 with the knobs on: the price of the bound.
 
+- **An RTL8812BU comes up at USB 2 after a plug-in, in a USB 3 port too**
+  (on the few adapters seen).
+  `jaguar2_usb3_switch_reopen` (`Jaguar2Usb3Switch.h`; opt-in, rx/txdemo
+  `DEVOURER_JAGUAR2_USB3=1`) switches it with the vendor's sequence
+  (`set_usb_mode_88xx`, halmac_usb_88xx.c, for `HW_VAR_USB_MODE`) and finds it
+  again; the steps after the chip's own writes are shared with the 8852C
+  (`src/Usb3Switch.h`). One 8812BU on one Linux host. Straight after a
+  plug-in: USB 2, PAD_CTRL2 00100000; back at SuperSpeed 700 ms after the write,
+  then bring-up and RX on ch 36 as usual. Put back to USB 2 by register
+  (USB23_SW_MODE 1): the same, 702 ms. At USB 3 already, nothing done; with
+  USB23_SW_MODE set to 2 by hand at USB 2 (a switch that did not take), refused
+  with a warning and RX at USB 2. PAD_CTRL2's delay byte is 0 after a plug-in and
+  the 4 written survives the switch, which is how the adapter is recognized;
+  the vendor's driver writes the same 4. It switches only with a valid EFUSE map
+  (id `0x8129`) whose logical `0x06` bit 7 is set, as the vendor's
+  `Hal_ReadUsbModeSwitch`; both hold on that one. A second 8812BU (TP-Link T3U,
+  another host, measured in the review of #649): 480 to 5000 Mbit/s, back after
+  640 ms, RX on ch 36 as usual. The refusals, the other ways it can end and the
+  8852C's side run on a simulated bus in `tests/usb3_switch_selftest.cpp`. Not
+  tested on hardware: a port or cable without USB 3 lines (an 8852C was refused
+  on such a port, by the same shared check), two switched or plugged in at the
+  same time (with another 8812BU idle at USB 3 the right one was found, once),
+  Windows and macOS.
+
 ## TX power
 
 Per-rate indices are computed in software and written 4 rates per dword into

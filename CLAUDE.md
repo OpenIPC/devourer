@@ -343,6 +343,9 @@ those are the ones listed below.
 - `DEVOURER_KESTREL_USB3=1` — rxdemo/txdemo: switch an 8852C found at USB 2
   onto USB 3 before bring-up (default off; only `1` turns it on). Cost and
   risk of losing the adapter: `src/kestrel/CLAUDE.md`.
+- `DEVOURER_JAGUAR2_USB3=1` — rxdemo/txdemo: the same for an RTL8812BU /
+  RTL8822BU, which comes up at USB 2 after a plug-in on the adapters seen.
+  Same risk (`src/jaguar2/Jaguar2Usb3Switch.h`).
 - `DEVOURER_TX_GAP_US=N` — txdemo inter-frame gap (default 2000, ~500 fps;
   `0` = max duty for heating experiments).
 - `DEVOURER_TX_FRAMES=N` — txdemo finite frame bound (default `0` =

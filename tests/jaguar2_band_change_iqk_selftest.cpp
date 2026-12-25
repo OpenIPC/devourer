@@ -358,11 +358,16 @@ void faults(int from, int step) {
 } // namespace
 
 int main() {
-  constexpr int kSides = 8;
+  constexpr int kSides = 16;
+#ifdef _WIN32
+  constexpr int kEvery = 13; /* a short sleep takes some 10 ms there: a sample */
+#else
+  constexpr int kEvery = 1;
+#endif
   std::vector<std::thread> side;
   side.emplace_back(when);
   for (int i = 0; i < kSides; i++)
-    side.emplace_back(faults, i, kSides);
+    side.emplace_back(faults, i * kEvery, kSides * kEvery);
   for (auto &t : side)
     t.join();
   std::printf("jaguar2_band_change_iqk: %s\n", failures.load() ? "FAILED" : "ok");

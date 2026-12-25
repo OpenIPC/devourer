@@ -64,8 +64,10 @@ Jaguar1 (shared `PhyTableLoader`).
   sent on 161 after a ch-1 bring-up -54..-57 / -63..-64; brought up on 161
   -65..-66 / -60..-66 (no gain; three runs do not exclude a small loss). RX of an
   AP's beacons on 36: after a ch-1 bring-up -51..-55 (6) / -57..-60 (15), brought
-  up on 36 (9 each) -58..-63 / -60..-63, median -61 both. Not every unit or host
-  shows the failed IQK: another 8812BU (TP-Link T3U) logged `LCK TIMEOUT` without
+  up on 36 (9 each) -58..-63 / -60..-63, median -61 both. A second 8812BU of the
+  same model, same host: the IQK failed in 10 of 10 ch-1 bring-ups, with the wait in
+  0 of 14; RX on 36 after them -48..-58 / -55..-60 (4 each). Not every model or host
+  shows the failed IQK: a third 8812BU (TP-Link T3U) logged `LCK TIMEOUT` without
   the wait in 12 of 12 bring-ups, and `TXK retry A/B=0/0` in 6 of 6 on ch 1.
   The EVM figures after a ch-1 bring-up in the band-change bullet below are from
   before this, so most of their loss is this failed IQK, not the other band's. `tests/jaguar2_lck_wait_selftest.cpp`.
@@ -138,7 +140,8 @@ Jaguar1 (shared `PhyTableLoader`).
   - The IQK and `config_trx_mode` read their writes back in the bring-up too: about
     12 ms more at USB 3, 0.1 s at USB 2 (of 3.3 s).
   - With the LCK wait above in both, one 8812BU, four ch-1 bring-ups each in turn:
-    EVM on 36 -59..-60 without the IQK on the change, -60..-64 with it.
+    EVM on 36 -59..-60 without the IQK on the change, -60..-64 with it; a second one
+    -55..-60 and -60..-61.
   - A failed register read breaks an IQK off with TX paused and CCA off. The IQK
     then undoes itself and runs once more; if that fails too the change throws,
     after its second tune, and whichever tune comes next (`FastRetune` and
@@ -157,7 +160,7 @@ Jaguar1 (shared `PhyTableLoader`).
     many frames arrived as with the old IQK (ch 1 was busy: 82-271 of 300).
   - Not measured: how good 40 / 80 MHz are (both receive), a 5 / 10 MHz peer
     (20 MHz RX is fine after a return from either), RX of 2.4G OFDM (the APs'
-    beacons there are CCK, without EVM), the EVM on a second unit (the T3U was
+    beacons there are CCK, without EVM), the TX EVM on a second unit (the T3U was
     not deaf after a change either way, and as many of its frames arrived as
     before), the PCIe 8822BE, which takes this path too.
   - Not covered: a band change through `FastRetune` (software fallback and

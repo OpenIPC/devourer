@@ -86,7 +86,11 @@ public:
    * only changes how often it loses the race: a call that makes almost none
    * hides the deadlock in testing rather than avoiding it. The same holds
    * inside a backend: a callback path that takes a lock some other thread
-   * holds across USB I/O must try_lock rather than block. */
+   * holds across USB I/O must try_lock rather than block.
+   *
+   * One loop at a time, and no bring-up under it: Jaguar2 throws from Init,
+   * InitWrite and StartRxLoop until the loop has returned, Jaguar3 from
+   * InitWrite; the others do not check. */
   virtual void StartRxLoop(Action_ParsedRadioPacket packetProcessor) = 0;
 
   /* Ask a running StartRxLoop to exit (sets a flag; the caller then joins

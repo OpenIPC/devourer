@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <memory>
 #include <vector>
 
@@ -133,19 +134,25 @@ std::shared_ptr<Chip> bring_up(int channel, int lck_ms) {
 } // namespace
 
 int main() {
-  for (int channel : {1, 36}) {
-    const auto chip = bring_up(channel, 199);
+  /* side by side: a bring-up is mostly waiting */
+  auto on2 = std::async(std::launch::async, bring_up, 1, 199);
+  auto on5 = std::async(std::launch::async, bring_up, 36, 199);
+  /* a slower one: the RF table's still runs when do_lck starts */
+  auto slower = std::async(std::launch::async, bring_up, 1, 450);
+  /* one that does not end */
+  auto endless = std::async(std::launch::async, bring_up, 1, 1 << 30);
+
+  for (const auto &chip : {on2.get(), on5.get()}) {
     CHECK(chip->lcks == 2); /* the RF table's own RF18 word starts one as well */
     CHECK(chip->iqk_shots > 0);
     CHECK(chip->shots_during_lck == 0);
     CHECK(chip->lcks_at_first_shot == 2); /* do_lck comes before the IQK */
   }
-  /* slower ones: the RF table's still runs when do_lck starts */
-  const auto slow = bring_up(1, 450);
+  const auto slow = slower.get();
   CHECK(slow->iqk_shots > 0);
   CHECK(slow->shots_during_lck == 0);
-  /* one that does not end: the bring-up goes on after a while all the same */
-  const auto stuck = bring_up(1, 1 << 30);
+  /* the bring-up goes on after a while all the same, with do_lck undone */
+  const auto stuck = endless.get();
   CHECK(stuck->polls_during_lck < 100); /* not by time: sleeps are long on Windows */
   CHECK(stuck->get(0x0c00, 4) != 0x4 && stuck->get(0x0e00, 4) != 0x4);
   CHECK(stuck->lcks == 1);

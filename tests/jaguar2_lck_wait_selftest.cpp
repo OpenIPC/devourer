@@ -24,6 +24,7 @@ public:
   std::vector<uint8_t> reg = std::vector<uint8_t>(65536 + 8, 0);
   int lcks = 0, iqk_shots = 0, shots_during_lck = 0;
   int lcks_at_first_shot = 0;
+  int polls_during_lck = 0; /* reads of RF18 */
 
   uint32_t get(uint16_t a, int n) const {
     uint32_t v = 0;
@@ -62,8 +63,10 @@ private:
       v |= 0x02; /* powered */
     if (a == 0x1703)
       v |= 0x20; /* the coex mailbox is ready */
-    if (a == 0x2800 + 0x18 * 4) /* path A's RF18 */
+    if (a == 0x2800 + 0x18 * 4) { /* path A's RF18 */
+      polls_during_lck += lck_runs();
       v = (v & ~0x8000u) | (lck_runs() ? 0x8000u : 0u);
+    }
     return v;
   }
   bool write(uint16_t a, uint32_t v, int n) {
@@ -142,9 +145,8 @@ int main() {
   CHECK(slow->iqk_shots > 0);
   CHECK(slow->shots_during_lck == 0);
   /* one that does not end: the bring-up goes on after a while all the same */
-  const auto t0 = Clock::now();
   const auto stuck = bring_up(1, 1 << 30);
-  CHECK(Clock::now() - t0 < std::chrono::seconds(20));
+  CHECK(stuck->polls_during_lck < 100); /* not by time: sleeps are long on Windows */
   CHECK(stuck->get(0x0c00, 4) != 0x4 && stuck->get(0x0e00, 4) != 0x4);
   CHECK(stuck->lcks == 1);
   CHECK(stuck->iqk_shots > 0);

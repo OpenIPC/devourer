@@ -652,6 +652,12 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
   /* Start the DIG thread: track IGI to the false-alarm rate so weak signals are
    * caught without an FA storm (a fixed IGI can't span the range). */
   _dig_stop = false;
+  /* Joined on a throw below too (the tone mask reads registers): left running,
+   * the next loop would start its own over it and end the process. */
+  struct DigGuard {
+    RtlJaguar2Device *dev;
+    ~DigGuard() { dev->stop_dig(); }
+  } dig_guard{this};
   if (!_cfg.tuning.skip_dig) {
     _dig_thread = std::thread([this] {
       uint64_t skipped = 0;

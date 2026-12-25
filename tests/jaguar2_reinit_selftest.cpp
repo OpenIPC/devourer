@@ -1,11 +1,13 @@
-/* Jaguar2: InitWrite on a device that is already up, through the device's own
- * bring-up on a fake transport that takes the firmware. The first bring-up leaves
- * the thermal-tracking thread running; starting the next one over it ended the
- * process (std::terminate). Prints the failing case and exits nonzero. */
+/* Jaguar2: InitWrite on a device that is already up, and Init again after one that
+ * threw, through the device's own bring-up on a fake transport that takes the
+ * firmware. Both left a thread running (thermal tracking, DIG), and starting the
+ * next one over it ended the process (std::terminate). Prints the failing case and
+ * exits nonzero. */
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <ios>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -26,10 +28,16 @@ struct FakeTransport final : ITransport {
   std::vector<uint8_t> efuse; /* physical */
   const std::thread::id main = std::this_thread::get_id();
   int ticks = 0; /* thermal-meter reads by another thread */
+  bool wait_at_boot = false; /* let an old tracker's 2 s tick come round */
+  int ticks_at_boot = 0;     /* ... and count what it did */
+  bool fail_mask = false;    /* the read after the tone mask's words throws */
+  bool mask_written = false;
 
   bool is_usb() const override { return true; }
   uint8_t read8(uint16_t a) override {
     std::lock_guard<std::recursive_mutex> lk(mu);
+    if (fail_mask && mask_written && a == 0x874)
+      throw std::ios_base::failure("read");
     if (a == 0x06)
       return reg[a] | 0x02; /* power ready */
     if (a == 0x1703)
@@ -47,6 +55,12 @@ struct FakeTransport final : ITransport {
     return read16(a) | static_cast<uint32_t>(read16(static_cast<uint16_t>(a + 2))) << 16;
   }
   bool write8(uint16_t a, uint8_t v) override {
+    if (wait_at_boot && a == 0x03 && (v & 0x04)) { /* the CPU goes on: mid bring-up */
+      wait_at_boot = false;
+      ticks_at_boot = count();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+      ticks_at_boot = count() - ticks_at_boot;
+    }
     std::lock_guard<std::recursive_mutex> lk(mu);
     if (a == 0x05)
       v &= 0xFC; /* power on and off: done */
@@ -73,6 +87,8 @@ struct FakeTransport final : ITransport {
   }
   bool write32(uint16_t a, uint32_t v) override {
     std::lock_guard<std::recursive_mutex> lk(mu);
+    if (a == 0x880 && v == 1) /* the first word of main()'s tone mask */
+      mask_written = true;
     return write16(a, static_cast<uint16_t>(v)) &&
            write16(static_cast<uint16_t>(a + 2), static_cast<uint16_t>(v >> 16));
   }
@@ -84,17 +100,16 @@ struct FakeTransport final : ITransport {
   void rx_loop(int, int, const std::function<void(const uint8_t *, int)> &,
                const std::function<bool()> &) override {}
 
+  int count() {
+    std::lock_guard<std::recursive_mutex> lk(mu);
+    return ticks;
+  }
   /* The tracker ticks for the first time after 200 ms. */
   bool ticks_again() {
-    int before;
-    {
-      std::lock_guard<std::recursive_mutex> lk(mu);
-      before = ticks;
-    }
+    const int before = count();
     for (int i = 0; i < 500; ++i) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      std::lock_guard<std::recursive_mutex> lk(mu);
-      if (ticks != before)
+      if (count() != before)
         return true;
     }
     return false;
@@ -125,11 +140,33 @@ int main() {
                          jaguar2::ChipVariant::C8822B, cfg);
     dev.InitWrite(ch);
     check(t->ticks_again(), "no thermal tracking after the first bring-up");
+    t->wait_at_boot = true;
     dev.InitWrite(ch); /* ends the process if the tracker is started over */
+    check(!t->wait_at_boot && t->ticks_at_boot == 0,
+          "the old thermal thread runs during the second bring-up");
     check(t->ticks_again(), "no thermal tracking after a second bring-up");
     dev.Stop();
     dev.InitWrite(ch);
     check(t->ticks_again(), "no thermal tracking after Stop and a bring-up");
+  }
+  {
+    /* The tone mask is set after the DIG thread has started. */
+    cfg.rx.csi_mask = "5178-5180";
+    cfg.tuning.thermal_track = false;
+    RtlJaguar2Device dev(RtlAdapter(t, log, cfg), log,
+                         jaguar2::ChipVariant::C8822B, cfg);
+    const auto rx = [](const Packet &) {};
+    bool threw = false;
+    t->fail_mask = true;
+    t->mask_written = false;
+    try {
+      dev.Init(rx, ch);
+    } catch (const std::ios_base::failure &) {
+      threw = true;
+    }
+    check(threw, "Init did not pass on a failed read");
+    t->fail_mask = false;
+    dev.Init(rx, ch); /* ends the process if the DIG thread is started over */
   }
   std::printf("jaguar2_reinit_selftest: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;

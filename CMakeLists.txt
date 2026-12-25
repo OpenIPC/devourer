@@ -1445,8 +1445,8 @@ if(DEVOURER_JAGUAR2_8822B)
     add_test(NAME jaguar2_periodic_writes COMMAND Jaguar2PeriodicWritesSelftest)
 endif()
 
-# A second InitWrite on a live Jaguar2 device, on a fake transport that takes the
-# firmware: the thermal thread of the first one is stopped, not started over.
+# A Jaguar2 device brought up again while live, or after an Init that threw, on a
+# fake transport that takes the firmware: no thread is started over a running one.
 if(DEVOURER_JAGUAR2_8822B)
     add_executable(Jaguar2ReinitSelftest tests/jaguar2_reinit_selftest.cpp)
     target_link_libraries(Jaguar2ReinitSelftest PRIVATE devourer PkgConfig::libusb)

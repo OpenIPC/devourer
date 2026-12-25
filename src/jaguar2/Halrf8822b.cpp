@@ -1,7 +1,9 @@
 #include "Halrf8822b.h"
 
 #include <chrono>
+#include <exception>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <utility>
 
@@ -11,6 +13,12 @@ namespace {
 constexpr uint32_t MASK20 = 0x000FFFFF; /* MASK20BITS / RFREGOFFSETMASK */
 constexpr uint8_t TXIQK = 0, RXIQK1 = 1, RXIQK2 = 2; /* one-shot idx / retry idx */
 constexpr uint8_t rxiqk_gs_limit = 6;
+/* what the IQK overwrites and puts back */
+constexpr uint16_t kMacReg[2] = {0x520, 0x550};
+constexpr uint16_t kBbReg[21] = {0x808, 0x90c, 0xc00, 0xcb0, 0xcb4, 0xcbc, 0xe00,
+                                 0xeb0, 0xeb4, 0xebc, 0x1990, 0x9a4, 0xa04, 0xb00,
+                                 0x838, 0xc58, 0xc5c, 0xc6c, 0xe58, 0xe5c, 0xe6c};
+constexpr uint16_t kRfReg[5] = {0xdf, 0x8f, 0x65, 0x0, 0x1};
 void udelay(uint32_t us) {
   std::this_thread::sleep_for(std::chrono::microseconds(us));
 }
@@ -34,7 +42,41 @@ uint32_t Halrf8822b::bb_get(uint16_t addr, uint32_t mask) {
   return (_device.rtw_read32(addr) & mask) >> bshift(mask);
 }
 void Halrf8822b::bb_set(uint16_t addr, uint32_t mask, uint32_t data) {
-  _device.phy_set_bb_reg(addr, mask, data);
+  uint32_t v = data;
+  if (mask != 0xffffffffu)
+    v = (r32(addr) & ~mask) | ((data << bshift(mask)) & mask);
+  w32(addr, v);
+}
+
+/* A register write on an 8812BU can store what the transfer before it carried
+ * (HalJaguar2::put has the same guard, and the reason). Of the IQK's settings
+ * most stay until the next one: 0x9a4 or 0x520 left wrong is a silent TX. */
+template <typename T> bool Halrf8822b::hold(uint16_t addr, T v) {
+  bool reached = false;
+  for (int i = 0; i < 3; i++) {
+    if (!_device.rtw_write<T>(addr, v))
+      continue;
+    try {
+      const T now = _device.rtw_read<T>(addr);
+      reached = true;
+      if (now == v)
+        return true;
+    } catch (const std::exception &) {
+    }
+  }
+  if (reached)
+    _logger->warn("Jaguar2 IQK: 0x{:04x} does not hold 0x{:x}", addr,
+                   static_cast<uint32_t>(v));
+  return reached;
+}
+
+/* The engine's bank and the coex mailbox are commands, not settings: written
+ * once. */
+void Halrf8822b::w32(uint16_t addr, uint32_t v) {
+  if ((addr & 0xff00) == 0x1b00 || (addr & 0xff00) == 0x1700)
+    _device.rtw_write32(addr, v);
+  else
+    hold<uint32_t>(addr, v);
 }
 
 /* --- RF access: read = direct BB window (config_phydm_read_rf_reg_8822b);
@@ -53,9 +95,17 @@ void Halrf8822b::rf_set(uint8_t path, uint32_t addr, uint32_t mask,
     uint32_t orig = rf_get(path, addr);
     v = (orig & ~mask) | (data << bshift(mask));
   }
+  rf_hold(path, addr, v);
+}
+/* As HalJaguar2::rf_put: a wrong word here is a write to some other RF register,
+ * so the transfer before it is a read of the word already there. */
+bool Halrf8822b::rf_hold(uint8_t path, uint32_t addr, uint32_t v) {
   const uint16_t lssi = (path == 0) ? 0x0C90 : 0x0E90;
-  uint32_t data_and_addr = (((addr & 0xff) << 20) | (v & MASK20)) & 0x0fffffffu;
-  _device.phy_set_bb_reg(lssi, 0xFFFFFFFFu, data_and_addr);
+  try {
+    (void)r32(lssi);
+  } catch (const std::exception &) {
+  }
+  return hold<uint32_t>(lssi, ((addr & 0xff) << 20) | (v & MASK20));
 }
 /* _iqk_rf_set_check_8822b: write then verify (RF write can be flaky). */
 void Halrf8822b::rf_set_check(uint8_t path, uint16_t addr, uint32_t data) {
@@ -69,36 +119,59 @@ void Halrf8822b::rf_set_check(uint8_t path, uint16_t addr, uint32_t data) {
 }
 
 /* --- backup / restore (_iqk_backup_*, _iqk_restore_*) --- */
-void Halrf8822b::backup_mac_bb(uint32_t *mac_bk, uint32_t *bb_bk,
-                               const uint32_t *mac_reg,
-                               const uint32_t *bb_reg) {
+void Halrf8822b::backup() {
   for (int i = 0; i < 2; i++)
-    mac_bk[i] = r32(static_cast<uint16_t>(mac_reg[i]));
+    _bk.mac[i] = r32(kMacReg[i]);
   for (int i = 0; i < 21; i++)
-    bb_bk[i] = r32(static_cast<uint16_t>(bb_reg[i]));
-}
-void Halrf8822b::backup_rf(uint32_t rf_bk[][2], const uint32_t *reg) {
+    _bk.bb[i] = r32(kBbReg[i]);
   for (int i = 0; i < 5; i++) {
-    rf_bk[i][0] = rf_get(0, reg[i]);
-    rf_bk[i][1] = rf_get(1, reg[i]);
+    _bk.rf[i][0] = rf_get(0, kRfReg[i]);
+    _bk.rf[i][1] = rf_get(1, kRfReg[i]);
   }
+  _bk.valid = true;
 }
-void Halrf8822b::restore_mac_bb(const uint32_t *mac_bk, const uint32_t *bb_bk,
-                                const uint32_t *mac_reg,
-                                const uint32_t *bb_reg) {
+
+/* Ends at the first register the chip cannot be reached for: on a dead device
+ * each of them is a timeout. */
+bool Halrf8822b::restore() {
   for (int i = 0; i < 2; i++)
-    w32(static_cast<uint16_t>(mac_reg[i]), mac_bk[i]);
+    if (!hold<uint32_t>(kMacReg[i], _bk.mac[i]))
+      return false;
   for (int i = 0; i < 21; i++)
-    w32(static_cast<uint16_t>(bb_reg[i]), bb_bk[i]);
+    if (!hold<uint32_t>(kBbReg[i], _bk.bb[i]))
+      return false;
+  for (uint8_t p = 0; p < 2; p++)
+    if (!rf_hold(p, 0xef, 0x0))
+      return false;
+  for (uint8_t p = 0; p < 2; p++)
+    rf_set_check(p, 0xdf, _bk.rf[0][p] & ~(1u << 4));
+  for (int i = 1; i < 5; i++)
+    for (uint8_t p = 0; p < 2; p++)
+      if (!rf_hold(p, kRfReg[i], _bk.rf[i][p]))
+        return false;
+  _bk.valid = false;
+  return true;
 }
-void Halrf8822b::restore_rf(const uint32_t *reg, uint32_t rf_bk[][2]) {
-  rf_set(0, 0xef, MASK20, 0x0);
-  rf_set(1, 0xef, MASK20, 0x0);
-  rf_set_check(0, 0xdf, rf_bk[0][0] & ~(1u << 4));
-  rf_set_check(1, 0xdf, rf_bk[0][1] & ~(1u << 4));
-  for (int i = 1; i < 5; i++) {
-    rf_set(0, reg[i], MASK20, rf_bk[i][0]);
-    rf_set(1, reg[i], MASK20, rf_bk[i][1]);
+
+/* The end of a run without its result: the engine idle, what it found so far
+ * not applied (as after a failed TXK / RXK), and the backup written back. */
+bool Halrf8822b::undo() {
+  try {
+    if (_gnt_taken)
+      ltec_write(0x38, 0xffffffff, _tmp_gntwl);
+    _gnt_taken = false;
+    for (uint8_t p = 0; p < 2; p++) {
+      w32(0x1b00, 0xf8000008u | (p << 1));
+      w32(0x1b2c, 0x7);
+      w32(0x1bcc, 0x0);
+      w32(0x1b38, 0x20000000);
+    }
+    afe_setting(false);
+    bb_set(0xc94, (1u << 11) | (1u << 10) | (1u << 0), 0x0);
+    bb_set(0xe94, (1u << 11) | (1u << 10) | (1u << 0), 0x0);
+    return restore();
+  } catch (const std::exception &) {
+    return false;
   }
 }
 
@@ -616,18 +689,31 @@ void Halrf8822b::iqk_init() {
   w32(0x1b10, 0x88011c00);
 }
 
-/* _phy_iq_calibrate_8822b — fresh (non-segment, no reload) IQK. */
+/* _phy_iq_calibrate_8822b — fresh (non-segment, no reload) IQK. A register read
+ * that fails breaks a run off with the chip set up for calibrating (TX paused,
+ * CCA off). So that is undone, and the IQK done once more; if that one fails too
+ * the caller is told, with the chip back as it was if it could be reached. */
 void Halrf8822b::iqk_trigger(bool band2g) {
   _band2g = band2g;
   _bw = 0; /* 20 MHz */
+  for (int attempt = 0;; attempt++) {
+    if (_bk.valid && !undo()) /* left by the run before */
+      throw std::runtime_error("Jaguar2: the chip could not be put back after a "
+                               "broken-off IQK");
+    try {
+      iqk_run();
+      return;
+    } catch (const std::exception &e) {
+      _logger->warn("Jaguar2: IQK broken off ({})", e.what());
+      if (_bk.valid)
+        undo();
+      if (attempt > 0)
+        throw;
+    }
+  }
+}
 
-  uint32_t mac_bk[2], bb_bk[21], rf_bk[5][2];
-  const uint32_t mac_reg[2] = {0x520, 0x550};
-  const uint32_t bb_reg[21] = {0x808, 0x90c, 0xc00, 0xcb0, 0xcb4, 0xcbc, 0xe00,
-                               0xeb0, 0xeb4, 0xebc, 0x1990, 0x9a4, 0xa04, 0xb00,
-                               0x838, 0xc58, 0xc5c, 0xc6c, 0xe58, 0xe5c, 0xe6c};
-  const uint32_t rf_reg[5] = {0xdf, 0x8f, 0x65, 0x0, 0x1};
-
+void Halrf8822b::iqk_run() {
   iqk_init();
 
   /* reset run state */
@@ -644,8 +730,8 @@ void Halrf8822b::iqk_trigger(bool band2g) {
   }
 
   _tmp_gntwl = ltec_read(0x38);
-  backup_mac_bb(mac_bk, bb_bk, mac_reg, bb_reg);
-  backup_rf(rf_bk, rf_reg);
+  _gnt_taken = true;
+  backup();
 
   while (true) {
     configure_macbb();
@@ -655,16 +741,25 @@ void Halrf8822b::iqk_trigger(bool band2g) {
     rf_setting();
     start_iqk();
     afe_setting(false);
-    restore_mac_bb(mac_bk, bb_bk, mac_reg, bb_reg);
-    restore_rf(rf_reg, rf_bk);
+    if (!restore())
+      throw std::runtime_error("the settings are not back");
     if (_iqk_step == 7)
       break;
+    backup();
     _kcount = 0;
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   /* rf0xb0 workaround: RF_A 0xb8 phase-noise nudge */
   rf_set(0, 0xb8, MASK20, 0x00a00);
   rf_set(0, 0xb8, MASK20, 0x80a00);
+  /* _iqk_0xc94_workaround_8822b, after every IQK: where the TX result is applied
+   * the bit goes down and up again. */
+  for (const uint16_t reg : {0xc94, 0xe94}) {
+    if (bb_get(reg, 1u << 0)) {
+      bb_set(reg, 1u << 0, 0x0);
+      bb_set(reg, 1u << 0, 0x1);
+    }
+  }
 
   _logger->info("Jaguar2 IQK done: LOK A/B fail={}/{} | TXK retry A/B={}/{} | "
                 "RXK gs_retry A(g1={} g2={}) B(g1={} g2={}) 1shot_retry "

@@ -1448,6 +1448,11 @@ if(DEVOURER_JAGUAR2_8822B)
     add_executable(Jaguar2PeriodicWritesSelftest tests/jaguar2_periodic_writes_selftest.cpp)
     target_link_libraries(Jaguar2PeriodicWritesSelftest PRIVATE devourer PkgConfig::libusb)
     add_test(NAME jaguar2_periodic_writes COMMAND Jaguar2PeriodicWritesSelftest)
+    # The 8822B's IQK on a band change: when it runs, and that a failed read or a
+    # wrong write during it never leaves the chip set up for calibrating.
+    add_executable(Jaguar2BandChangeIqkSelftest tests/jaguar2_band_change_iqk_selftest.cpp)
+    target_link_libraries(Jaguar2BandChangeIqkSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME jaguar2_band_change_iqk COMMAND Jaguar2BandChangeIqkSelftest)
 endif()
 
 # A Jaguar2 device brought up again while live, after an Init that threw, or under

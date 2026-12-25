@@ -1934,30 +1934,35 @@ void HalJaguar2::config_trx_mode() {
     return;
   const uint8_t path = _ver.rf_2t2r ? 0x3 : 0x1; /* BB_PATH_AB or A */
 
+  /* Read back, as in a channel change: a band change runs this too. */
+  const auto set = [this](uint16_t reg, uint32_t mask, uint32_t value) {
+    bb_update(reg, mask, value, /*always=*/true);
+  };
+
   /* RF mode table (3-wire state per path: 0 shutdown/1 standby/2 TX/3 RX). */
-  _device.phy_set_bb_reg(0x0c08, 0x0000ffff, 0x3231);
+  set(0x0c08, 0x0000ffff, 0x3231);
   if (_ver.rf_2t2r)
-    _device.phy_set_bb_reg(0x0e08, 0x0000ffff, 0x3231);
+    set(0x0e08, 0x0000ffff, 0x3231);
 
   /* --- phydm_config_tx_path_8822b (antenna-path HW-block enable + TX logic
    * map). tx_path = AB (2T2R) or A (1T1R); tx_path_sel_1ss = A. --- */
-  _device.phy_set_bb_reg(0x093c, (1u << 19) | (1u << 18), 0x3);
-  _device.phy_set_bb_reg(0x080c, (1u << 29) | (1u << 28), 0x1);
-  _device.phy_set_bb_reg(0x080c, (1u << 30), 0x1); /* CCK TX path via 0xa07[7] */
-  _device.phy_set_bb_reg(0x080c, 0xff, (path << 4) | path);
+  set(0x093c, (1u << 19) | (1u << 18), 0x3);
+  set(0x080c, (1u << 29) | (1u << 28), 0x1);
+  set(0x080c, (1u << 30), 0x1); /* CCK TX path via 0xa07[7] */
+  set(0x080c, 0xff, (path << 4) | path);
   /* CCK TX path (phydm_config_cck_tx_path_8822b). The vendor calls
    * phydm_config_tx_path_8822b(dm, tx_path, tx_path_sel_1ss, tx_path_sel_1ss) —
    * i.e. tx_path_sel_cck == tx_path_sel_1ss == BB_PATH_A, so CCK is single-path A
    * (0xa04[31:28]=0x8) even on a 2T2R part. (devourer previously used the full
    * AB path 0xc here; the kernel reads 0x8.) */
-  _device.phy_set_bb_reg(0x0a04, 0xf0000000, 0x8);
+  set(0x0a04, 0xf0000000, 0x8);
   /* OFDM TX path (phydm_config_ofdm_tx_path_8822b, 1ss=A). */
-  _device.phy_set_bb_reg(0x093c, 0xfff00000, 0x001);
+  set(0x093c, 0xfff00000, 0x001);
   if (_ver.rf_2t2r) {
-    _device.phy_set_bb_reg(0x0940, 0xfff0, 0x043);
+    set(0x0940, 0xfff0, 0x043);
   } else {
-    _device.phy_set_bb_reg(0x0940, 0xf0, 0x1);
-    _device.phy_set_bb_reg(0x0940, 0xff00, 0x0);
+    set(0x0940, 0xf0, 0x1);
+    set(0x0940, 0xff00, 0x0);
   }
 
   /* phydm_somlrxhp_setting(true) — SoML (adaptive ML detection) ON, the
@@ -1965,37 +1970,37 @@ void HalJaguar2::config_trx_mode() {
    * previously left the table default 0 = SoML off, a state the vendor only
    * uses for specific RFE types). The band-specific RxHP companion values
    * (0x8cc/0x8d8) are set in set_channel_bw's band block. */
-  _device.phy_set_bb_reg(0x19a8, 0xffffffff, 0xd90a0000);
+  set(0x19a8, 0xffffffff, 0xd90a0000);
 
   /* --- phydm_config_rx_path_8822b(AB) --- */
-  _device.phy_set_bb_reg(0x0a2c, (1u << 22), 0x0); /* disable MRC CCK CCA */
-  _device.phy_set_bb_reg(0x0a2c, (1u << 18), 0x0); /* disable MRC CCK barker */
-  _device.phy_set_bb_reg(0x0a04, 0x0f000000, 0x0); /* CCK RX path A first */
-  _device.phy_set_bb_reg(0x0808, 0xff, (path << 4) | path); /* RX path enable */
+  set(0x0a2c, (1u << 22), 0x0); /* disable MRC CCK CCA */
+  set(0x0a2c, (1u << 18), 0x0); /* disable MRC CCK barker */
+  set(0x0a04, 0x0f000000, 0x0); /* CCK RX path A first */
+  set(0x0808, 0xff, (path << 4) | path); /* RX path enable */
   if (_ver.rf_2t2r) {
-    _device.phy_set_bb_reg(0x1904, (1u << 16), 0x1); /* antenna weighting */
-    _device.phy_set_bb_reg(0x0800, (1u << 28), 0x1); /* htstf ant-wgt */
-    _device.phy_set_bb_reg(0x0850, (1u << 23), 0x1); /* MRC modified-ZF */
+    set(0x1904, (1u << 16), 0x1); /* antenna weighting */
+    set(0x0800, (1u << 28), 0x1); /* htstf ant-wgt */
+    set(0x0850, (1u << 23), 0x1); /* MRC modified-ZF */
   } else {
-    _device.phy_set_bb_reg(0x1904, (1u << 16), 0x0);
-    _device.phy_set_bb_reg(0x0800, (1u << 28), 0x0);
-    _device.phy_set_bb_reg(0x0850, (1u << 23), 0x0);
+    set(0x1904, (1u << 16), 0x0);
+    set(0x0800, (1u << 28), 0x0);
+    set(0x0850, (1u << 23), 0x0);
   }
 
   /* RF mode-table sync: poll RF_A 0x33 until it reads back 0x1. */
   for (int i = 0; i < 100; i++) {
-    rf_write(0, 0xef, 0x80000);
-    rf_write(0, 0x33, 0x00001);
+    rf_put(0, 0xef, 0x80000);
+    rf_put(0, 0x33, 0x00001);
     std::this_thread::sleep_for(std::chrono::microseconds(2));
     if ((rf_read(0, 0x33) & 0xfffff) == 0x00001)
       break;
   }
   /* Normal mode (no path-B-only TRX): 0xef/0x33/0x3e/0x3f then 0xef=0. */
-  rf_write(0, 0xef, 0x80000);
-  rf_write(0, 0x33, 0x00001);
-  rf_write(0, 0x3e, 0x00034);
-  rf_write(0, 0x3f, 0x4080c);
-  rf_write(0, 0xef, 0x00000);
+  rf_put(0, 0xef, 0x80000);
+  rf_put(0, 0x33, 0x00001);
+  rf_put(0, 0x3e, 0x00034);
+  rf_put(0, 0x3f, 0x4080c);
+  rf_put(0, 0xef, 0x00000);
   _logger->info("Jaguar2: trx_mode configured (path=0x{:x})", path);
 }
 

@@ -68,6 +68,10 @@ int main() {
   map[0x22 + 9] = 3, map[0x22 + 14] = 0x80;
   expect("clamped low", pg_ref_5g_8822c(map, kPg5gA, 140), 0);
 
+  map[0x22 + 9] = 80, map[0x22 + 14] = 0xFF;
+  expect("no difference programmed: -1, as the vendor reads it",
+         pg_ref_5g_8822c(map, kPg5gA, 140), 78);
+
   if (failures)
     return 1;
   std::printf("txpwr_pg_8822c: ok\n");

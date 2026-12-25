@@ -2,7 +2,9 @@
  * transport with an EFUSE behind it: read from the chip's packed layout, per
  * path, and following the channel through every way to change it. The values
  * are made up; TxPwrPg8822cSelftest checks the arithmetic. The device stays 24
- * steps under the calibrated index. */
+ * steps under the calibrated index. The bring-ups are the device's own Init and
+ * InitWrite; the fake takes no firmware, so the BB tables are not loaded and the
+ * test writes a table's per-rate diffs itself. */
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -22,15 +24,21 @@ struct FakeTransport final : ITransport {
   std::vector<uint8_t> efuse; /* physical */
 
   bool is_usb() const override { return false; }
-  uint8_t read8(uint16_t a) override { return reg[a]; }
+  uint8_t read8(uint16_t a) override {
+    if (a == 0x06)
+      return reg[a] | 0x02; /* power ready */
+    if (a == 0x1703)
+      return reg[a] | 0x20; /* coex register access ready */
+    return reg[a];
+  }
   uint16_t read16(uint16_t a) override {
-    return static_cast<uint16_t>(reg[a] | reg[a + 1] << 8);
+    return static_cast<uint16_t>(read8(a) | read8(static_cast<uint16_t>(a + 1)) << 8);
   }
   uint32_t read32(uint16_t a) override {
     return read16(a) | static_cast<uint32_t>(read16(static_cast<uint16_t>(a + 2))) << 16;
   }
   bool write8(uint16_t a, uint8_t v) override {
-    reg[a] = v;
+    reg[a] = a == 0x05 ? v & ~0x03 : v; /* power on and off: done at once */
     if (a == 0x33 && !(v & 0x80)) { /* EFUSE_CTRL: a read, done at once */
       const size_t at = reg[0x31] | (reg[0x32] & 3u) << 8;
       reg[0x30] = at < efuse.size() ? efuse[at] : 0xFF;
@@ -76,10 +84,18 @@ struct Jaguar3TxPowerTest {
   std::shared_ptr<FakeTransport> t = std::make_shared<FakeTransport>();
   Logger_t log = std::make_shared<Logger>();
   DeviceConfig cfg;
-  RtlJaguar3Device dev{RtlAdapter(t, log, cfg), log,
-                       jaguar3::ChipVariant::C8822C, cfg};
+  RtlJaguar3Device dev;
 
-  explicit Jaguar3TxPowerTest(bool path_b = true) {
+  static DeviceConfig config(int fw) {
+    DeviceConfig c;
+    c.tuning.j3_runtime_thread = false; /* the fake is single-threaded */
+    c.tuning.skip_iqk = true; /* it would wait for a calibration engine */
+    c.tuning.fastretune_fw = fw;
+    return c;
+  }
+  explicit Jaguar3TxPowerTest(bool path_b = true, int fw = 0)
+      : cfg(config(fw)), dev(RtlAdapter(t, log, cfg), log,
+                             jaguar3::ChipVariant::C8822C, cfg) {
     uint8_t m[0x60];
     for (uint8_t &x : m)
       x = 0xFF;
@@ -96,14 +112,13 @@ struct Jaguar3TxPowerTest {
   static SelectedChannel ch(uint8_t c) {
     return {c, 0, CHANNEL_WIDTH_20};
   }
-  /* What InitWrite does to the power state, without the rest of it. */
   void bring_up(uint8_t c) {
-    dev.forget_tx_power();
-    dev._hal.cache_efuse();
     t->write32(0x3a04, 0x24282828); /* the BB table's per-rate diffs */
-    dev._channel = ch(c);
-    dev.apply_tx_power_current(true);
-    dev._brought_up = true;
+    dev.InitWrite(ch(c));
+  }
+  void bring_up_rx(uint8_t c) {
+    t->write32(0x3a04, 0x24282828);
+    dev.Init([](const Packet &) {}, ch(c));
   }
   void refs(const char *what, int a, int b) {
     if (t->ofdm_a() == a && t->ofdm_b() == b && t->cck_a() == a &&
@@ -187,12 +202,14 @@ struct Jaguar3TxPowerTest {
     Jaguar3TxPowerTest x(/*path_b=*/false);
     x.bring_up(36);
     x.refs("one path unprogrammed", 40, 40);
-    /* An RX-only bring-up applies no power, and a channel set starts none. */
+    /* An RX-only bring-up after it applies no power, and a channel set starts
+     * none. */
     Jaguar3TxPowerTest y;
     y.bring_up(36);
-    y.dev.forget_tx_power();
+    y.bring_up_rx(36);
     y.dev.SetMonitorChannel(ch(140));
     y.refs("no power applied yet", 54, 38);
+    y.diffs("no power applied yet", false);
     /* Its first power call then brings a table set before it. */
     devourer::TxRateDiffsQdb d{};
     d.legacy = 8;
@@ -204,12 +221,43 @@ struct Jaguar3TxPowerTest {
       std::printf("FAIL the first offset step left the rate diffs out\n");
     }
   }
+  /* DEVOURER_FASTRETUNE_FW=2: the firmware takes the hop to the other band. */
+  static void firmware_hop() {
+    Jaguar3TxPowerTest x(/*path_b=*/true, /*fw=*/2);
+    x.bring_up(36);
+    x.rf18(36);
+    x.dev.FastRetune(6, false);
+    x.expect_rf18("the firmware's hop writes no RF18 itself", 36);
+    x.refs("a firmware hop to 2.4 GHz", 40, 40);
+    /* This firmware never switched, which the next hop has to find out. */
+    x.dev.FastRetune(149, false);
+    x.expect_rf18("a hop after a lost firmware switch tunes in full", 149);
+    x.refs("a hop after a lost firmware switch", 44, 48);
+    x.dev.FastRetune(6, false);
+    x.rf18(6); /* this one lands */
+    x.dev.FastRetune(36, false);
+    x.expect_rf18("a hop after a landed one leaves RF18 to the firmware", 6);
+    x.refs("a firmware hop to ch36", 54, 38);
+    /* A full set in between ends the wait for a switch. */
+    x.dev.SetMonitorChannel(ch(149));
+    x.dev.FastRetune(6, false);
+    x.expect_rf18("a hop after a full set", 149);
+  }
+  /* Path A's RF 0x18 in the BB window: the channel is its low byte. */
+  void rf18(uint8_t c) { t->write8(0x3c60, c); }
+  void expect_rf18(const char *what, uint8_t c) {
+    if (t->read8(0x3c60) == c)
+      return;
+    ++g_fail;
+    std::printf("FAIL %s: RF18 on ch%d, not %d\n", what, t->read8(0x3c60), c);
+  }
 };
 
 int main() {
   Jaguar3TxPowerTest::channels();
   Jaguar3TxPowerTest::knobs();
   Jaguar3TxPowerTest::fallback();
+  Jaguar3TxPowerTest::firmware_hop();
   std::printf("jaguar3_txpower_8822c_selftest: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;
 }

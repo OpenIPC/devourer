@@ -219,7 +219,8 @@ private:
 
   /* fw fast-path state (fastretune_fw): the pending central channel of a
    * fire-and-confirm-later H2C 0x1D switch, corroborated at the next hop by
-   * one RF-window read (fw_switch_confirm). */
+   * one RF-window read (fw_switch_confirm). Not one of the caches above: a
+   * TXAGC write spoils those, but the switch still has to be confirmed. */
   std::function<void(uint32_t, uint32_t)> _send_h2c;
   uint8_t _fw_sw_pending = 0;
   bool fw_switch_confirm();

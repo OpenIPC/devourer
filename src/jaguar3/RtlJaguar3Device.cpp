@@ -52,10 +52,9 @@ static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE = 0x4b;
 /* 8822c reference where the efuse gives none: 2.4 GHz, and a module without a
  * programmed 5 GHz table. The value the demo previously imposed (40 = 0x28). */
 static constexpr uint8_t JAGUAR3_TXPWR_REF_BASE_8822C = 0x28;
-/* 8822c: how far under the efuse's index the reference stays, 6 dB. Of one
- * RTL8822CE's MCS5 frames on ch165 two receivers got none at the full index, 7
- * to 26 % 3 dB under it, and 98 and 51 % 6 dB under it. Probably distortion:
- * the kernel's PA linearisation (DPK) is not ported. */
+/* 8822c: how far under the efuse's index the reference stays, 6 dB. One
+ * RTL8822CE on one channel lost every MCS5 frame at the full index and got them
+ * through at this margin; one RTL8812CU needed none (src/jaguar3/CLAUDE.md). */
 static constexpr int JAGUAR3_TXPWR_MARGIN_8822C = 24;
 
 RtlJaguar3Device::RtlJaguar3Device(RtlAdapter device, Logger_t logger,
@@ -1907,10 +1906,11 @@ void RtlJaguar3Device::apply_tx_power_current(bool full) {
     if (_pwr_ref_a > 127 || _pwr_ref_b > 127) { /* one path alone says nothing */
       _pwr_ref_a = _pwr_ref_b = JAGUAR3_TXPWR_REF_BASE_8822C;
     } else {
+      /* parenthesised: windows.h has a max macro */
       _pwr_ref_a = static_cast<uint8_t>(
-          std::max(0, _pwr_ref_a - JAGUAR3_TXPWR_MARGIN_8822C));
+          (std::max)(0, _pwr_ref_a - JAGUAR3_TXPWR_MARGIN_8822C));
       _pwr_ref_b = static_cast<uint8_t>(
-          std::max(0, _pwr_ref_b - JAGUAR3_TXPWR_MARGIN_8822C));
+          (std::max)(0, _pwr_ref_b - JAGUAR3_TXPWR_MARGIN_8822C));
     }
     _pwr_ref_channel = _channel.Channel;
   }

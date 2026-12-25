@@ -24,11 +24,14 @@ constexpr uint8_t kTxPwrUnprogrammed = 0xFF;
  * 42 bytes a path, the 5G part 18 bytes into it). */
 constexpr size_t kPg5gA = 0x22, kPg5gB = 0x4C;
 
-/* The MCS7 HT20 index, as rtw88's rtw_phy_get_5g_tx_power_index computes it and
- * rtw8822c_set_tx_power_index takes it for the OFDM reference: the group's BW40
- * base plus the BW20 difference, the HIGH nibble of byte 14 (the low one is
- * OFDM's), signed, in steps of two (txgi_factor 2 on this die). No regulatory
- * limit. kTxPwrUnprogrammed for a base over the 7-bit range or a 2.4 GHz
+/* The MCS7 HT20 index before regulatory limits, as the vendor driver computes it
+ * (reference/rtl88x2cu): the group's BW40 base plus the BW20 difference. That is
+ * the HIGH nibble of byte 14, signed (hal/hal_com_phycfg.c,
+ * PG_TXPWR_MSB_DIFF_TO_S8BIT; the low one is OFDM's), times pg_txgi_diff_factor,
+ * 2 on this die, with txgi_max 127 (hal/rtl8822c/rtl8822c_halinit.c). rtw88 agrees
+ * (rtw_phy_get_5g_tx_power_index) and takes this index for the OFDM reference
+ * (rtw8822c_set_tx_power_index). An unprogrammed difference (0xFF) reads as -1, as
+ * in the vendor driver. kTxPwrUnprogrammed for a base over txgi_max or a 2.4 GHz
  * channel. */
 inline uint8_t pg_ref_5g_8822c(const uint8_t *map, size_t path_off,
                                uint8_t channel) {

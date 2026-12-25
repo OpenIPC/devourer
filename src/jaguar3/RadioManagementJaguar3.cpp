@@ -47,6 +47,7 @@ void RadioManagementJaguar3::set_channel_bwmode(uint8_t channel,
    * SCO, TX DFIR, AGC tables, RXBB) — invalidate; the caches only ever mirror
    * fast-path writes (the J1 RadioManagementModule pattern). */
   invalidate_fast_caches();
+  _fw_sw_pending = 0; /* a full set supersedes any in-flight fw switch */
 
   warn_uncharacterized(channel, central);
 
@@ -646,7 +647,6 @@ void RadioManagementJaguar3::invalidate_fast_caches() {
   _last_agc_key = -1;
   _rxbb_asserted = false;
   _cw_primed = false;
-  _fw_sw_pending = 0; /* a full set supersedes any in-flight fw switch */
 }
 
 bool RadioManagementJaguar3::fw_switch_confirm() {

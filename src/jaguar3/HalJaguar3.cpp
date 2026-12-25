@@ -1226,11 +1226,12 @@ bool HalJaguar3::send_h2c_raw(uint32_t msg, uint32_t msg_ext, H2cWait wait) {
     std::this_thread::sleep_for(
         std::chrono::microseconds(wait == H2cWait::Hop ? 100 : 1000));
   }
-  /* A failed write that did arrive has set the busy bit; one that did not leaves
-   * the firmware waiting at this box, so stay there. */
+  /* After a failed write look whether it arrived: the box keeps its last command,
+   * read or not. If it did not, the firmware still waits at this box, so stay
+   * there. (The same command as four before looks arrived.) */
   if (!_device.rtw_write<uint32_t>(box_ex_reg, msg_ext) ||
       (!_device.rtw_write<uint32_t>(box_reg, msg) &&
-       !((_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1)))
+       _device.rtw_read<uint32_t>(box_reg) != msg))
     return false;
   _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
   return true;

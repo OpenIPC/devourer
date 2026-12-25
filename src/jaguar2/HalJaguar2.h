@@ -224,8 +224,8 @@ public:
    * not be sent (caller falls back to the full path). 8822B only. */
   bool fw_channel_switch(uint8_t central, uint8_t pri_ch_idx, uint8_t bw);
 
-  /* Corroborate the last fw_channel_switch on hardware (one RF18 read; a
-   * dwell has passed by the time this is called from the next hop). False =
+  /* Corroborate the last fw_channel_switch on hardware (one RF18 read when a
+   * dwell has passed; a late switch is waited for, at most 350 ms). False =
    * the firmware never landed the switch — caller resyncs via the full
    * path. */
   bool fw_switch_confirm();

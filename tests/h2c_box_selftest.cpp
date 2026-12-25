@@ -31,14 +31,29 @@ struct FakeTransport final : ITransport {
   int next = 0;              /* the box the firmware reads next */
   std::vector<uint8_t> read; /* the commands it has read */
   int polls = 0;             /* reads of the busy bits */
-  int slow = 0;              /* > 0: it reads the boxes after so many polls */
+  /* > 0: it reads a box this long after it was written (time, not polls: a sleep
+   * of 1 ms can take 15). 0: only when told to. */
+  std::chrono::milliseconds slow{0};
+  std::chrono::steady_clock::time_point read_at;
   /* A channel switch it has read moves the radio (RF18 of either generation)
    * this much later. */
   std::chrono::milliseconds lag{0};
   std::chrono::steady_clock::time_point land_at;
   uint8_t landing = 0;
-  bool poll_throws = false; /* the next read of the busy bits */
-  enum { Works, Lost, SaidLost } box_write = Works;
+  /* The 8822B firmware writes its own word on a DFS channel, 0.3 ms after the
+   * read of the switch. */
+  bool word_due = false;
+  std::chrono::steady_clock::time_point word_at;
+  int poll_throws = 0; /* 1: the next read of the busy bits, 2: the one after */
+  bool antenna_throws = false; /* the next read of the antenna switch, once sent */
+  enum { Works, Lost, SaidLost, SaidLostRead } box_write = Works;
+
+  void word(bool now) {
+    if (word_due && (now || std::chrono::steady_clock::now() >= word_at)) {
+      reg[0x838] = 0x41;
+      word_due = false;
+    }
+  }
 
   void land() {
     if (landing && std::chrono::steady_clock::now() >= land_at) {
@@ -51,7 +66,8 @@ struct FakeTransport final : ITransport {
     for (; reg[0x1cc] >> next & 1; next = (next + 1) & 3) {
       read.push_back(reg[0x1d0 + 4 * next]);
       if (read.back() == 0x1d) {
-        reg[0x838] = 0x41; /* the 8822B firmware's word on a DFS channel */
+        word_due = true;
+        word_at = std::chrono::steady_clock::now() + std::chrono::microseconds(300);
         landing = reg[0x1d1 + 4 * next];
         land_at = std::chrono::steady_clock::now() + lag;
         land();
@@ -65,13 +81,15 @@ struct FakeTransport final : ITransport {
     if (a == 0x2860 || a == 0x3c60)
       land();
     if (a == 0x1cc) {
-      if (poll_throws) {
-        poll_throws = false;
+      if (poll_throws && --poll_throws == 0)
         throw std::ios_base::failure("read");
-      }
       ++polls;
-      if (slow > 0 && --slow == 0)
+      if (slow.count() && std::chrono::steady_clock::now() >= read_at)
         firmware_runs();
+    }
+    if (a == 0xcbc && antenna_throws && (reg[0x1cc] & 0x0f)) {
+      antenna_throws = false;
+      throw std::ios_base::failure("read");
     }
     if (a == 0x06)
       return reg[a] | 0x02; /* power ready */
@@ -114,12 +132,20 @@ struct FakeTransport final : ITransport {
       if (box_write == Lost)
         return false;
       reg[0x1cc] |= static_cast<uint8_t>(1u << (a - 0x1d0) / 4);
+      read_at = std::chrono::steady_clock::now() + slow;
     }
+    if (a == 0x838)
+      word(false);
     if (a == 0xc90 && (v >> 20 & 0xff) == 0x18) /* Jaguar2's RF18 write, path A */
       reg[0x2860] = static_cast<uint8_t>(v);
-    return write16(a, static_cast<uint16_t>(v)) &&
-           write16(static_cast<uint16_t>(a + 2), static_cast<uint16_t>(v >> 16)) &&
-           !(a >= 0x1d0 && a < 0x1e0 && box_write == SaidLost);
+    write16(a, static_cast<uint16_t>(v));
+    write16(static_cast<uint16_t>(a + 2), static_cast<uint16_t>(v >> 16));
+    if (a >= 0x1d0 && a < 0x1e0 && box_write != Works) {
+      if (box_write == SaidLostRead) /* read before the write came back failed */
+        firmware_runs();
+      return false;
+    }
+    return true;
   }
   /* The channel the radio ends on, once everything has been read and landed. */
   int ends_on(int rf18) {
@@ -168,10 +194,13 @@ void mailbox(const char *gen, FakeTransport &t, Hal &hal) {
   check(!hal.send_h2c_raw(9, 0), gen, "a command whose write failed was sent");
   t.box_write = FakeTransport::SaidLost;
   check(hal.send_h2c_raw(10, 0), gen, "a command that arrived was not sent");
-  t.box_write = FakeTransport::Works;
-  hal.send_h2c_raw(11, 0);
   t.firmware_runs();
-  check(t.read == std::vector<uint8_t>({10, 11}), gen,
+  t.box_write = FakeTransport::SaidLostRead;
+  check(hal.send_h2c_raw(11, 0), gen, "a command already read was not sent");
+  t.box_write = FakeTransport::Works;
+  hal.send_h2c_raw(12, 0);
+  t.firmware_runs();
+  check(t.read == std::vector<uint8_t>({10, 11, 12}), gen,
         "the boxes are out of step after a failed write");
 }
 
@@ -199,10 +228,11 @@ void jaguar2_hop(const Logger_t &log, const DeviceConfig &cfg) {
   check(t->read == Cmds({0x1d, 1, 2, 3, 4, 0x1d}), "Jaguar2",
         "the firmware did not read each hop's command once");
   /* On a DFS channel the driver's 0x838 stands, not the firmware's. */
-  t->slow = 20;
+  t->slow = std::chrono::milliseconds(30);
   hal.fast_retune(52, 0, 0, true);
-  t->slow = 0;
+  t->slow = std::chrono::milliseconds(0);
   t->firmware_runs();
+  t->word(true);
   check((t->reg[0x838] & 0xf0) == 0x50, "Jaguar2",
         "the firmware's 0x838 stands after a hop to a DFS channel");
   hal.set_channel_bw(36, 0, 0, 0);
@@ -211,22 +241,22 @@ void jaguar2_hop(const Logger_t &log, const DeviceConfig &cfg) {
    * included. */
   t->lag = std::chrono::milliseconds(60);
   for (int c = 0; c < 3; ++c) {
+    t->slow = std::chrono::milliseconds(60);
     hal.fast_retune(40, 0, 0, true);
-    t->slow = 40;
     if (c == 0)
       check(hal.fast_retune(44, 0, 0, true), "Jaguar2",
             "a hop after a late switch does not use the firmware");
     if (c == 2) {
-      t->poll_throws = true;
+      t->poll_throws = 1;
       try {
         hal.set_channel_bw(44, 0, 0, 0);
       } catch (const std::ios_base::failure &) {
       }
-      t->poll_throws = false;
+      t->poll_throws = 0;
     }
     if (c > 0)
       hal.set_channel_bw(44, 0, 0, 0);
-    t->slow = 0;
+    t->slow = std::chrono::milliseconds(0);
     check(t->ends_on(0x2860) == 44, "Jaguar2",
           c == 0   ? "a late switch undoes the hop after it"
           : c == 1 ? "a late switch undoes the full set after it"
@@ -236,9 +266,10 @@ void jaguar2_hop(const Logger_t &log, const DeviceConfig &cfg) {
 }
 
 /* A second bring-up: the firmware starts at box 0 again, so must the driver. */
-void jaguar2_reinit(const Logger_t &log, DeviceConfig cfg) {
+[[maybe_unused]] void jaguar2_reinit(const Logger_t &log, DeviceConfig cfg) {
   cfg.tuning.skip_iqk = true;      /* it would wait for a calibration engine */
   cfg.tuning.thermal_track = false; /* the fake is single-threaded */
+  cfg.tuning.fastretune_fw = 2;     /* across bands too */
   auto t = std::make_shared<FakeTransport>();
   RtlJaguar2Device dev(RtlAdapter(t, log, cfg), log,
                        jaguar2::ChipVariant::C8822B, cfg);
@@ -251,6 +282,32 @@ void jaguar2_reinit(const Logger_t &log, DeviceConfig cfg) {
           i ? "a hop does not arrive after a second bring-up"
             : "a hop does not arrive after a bring-up");
   }
+  /* A read that fails once the switch to a DFS channel is sent: driver and radio
+   * must still agree, or the hop back is taken for no change. */
+  for (bool back : {true, false}) {
+    dev.SetMonitorChannel(kCh36);
+    t->poll_throws = 2;
+    t->slow = std::chrono::milliseconds(30);
+    dev.FastRetune(52, true);
+    t->poll_throws = 0;
+    if (back)
+      dev.FastRetune(36, true);
+    else
+      dev.FastSetBandwidth(CHANNEL_WIDTH_10);
+    t->slow = std::chrono::milliseconds(0);
+    check(t->ends_on(0x2860) == (back ? 36 : 52), "Jaguar2",
+          back ? "a failed read after the switch: the hop back does nothing"
+               : "a failed read after the switch: the toggle retunes");
+  }
+  dev.SetMonitorChannel(kCh36);
+  t->antenna_throws = true;
+  t->slow = std::chrono::milliseconds(30);
+  dev.FastRetune(6, true);
+  check(!t->antenna_throws, "Jaguar2", "no antenna switch on a hop across bands");
+  dev.FastRetune(36, true);
+  t->slow = std::chrono::milliseconds(0);
+  check(t->ends_on(0x2860) == 36, "Jaguar2",
+        "a failed antenna switch: the hop back does nothing");
 }
 
 void jaguar3_reinit(const Logger_t &log, DeviceConfig cfg) {
@@ -261,30 +318,30 @@ void jaguar3_reinit(const Logger_t &log, DeviceConfig cfg) {
                        jaguar3::ChipVariant::C8822C, cfg);
   for (int i = 0; i < 2; ++i) {
     t->read.clear();
-    t->slow = 100;
+    t->slow = std::chrono::milliseconds(100);
     dev.InitWrite(kCh36);
     check(t->read == Cmds({0x20, 0x61, 0x60}), "Jaguar3",
           i ? "a second bring-up ends before its commands are read"
             : "a bring-up ends before its commands are read");
   }
   /* A late switch, as for Jaguar2, and a bandwidth toggle between. */
-  t->slow = 0;
+  t->slow = std::chrono::milliseconds(0);
   t->lag = std::chrono::milliseconds(60);
   const SelectedChannel ch44{44, 0, CHANNEL_WIDTH_20};
   for (int c = 0; c < 4; ++c) {
     dev.SetMonitorChannel(kCh36);
     t->read.clear();
+    t->slow = std::chrono::milliseconds(60);
     dev.FastRetune(40, true);
-    t->slow = 40;
     if (c == 0)
       dev.FastRetune(44, true);
     if (c == 2) {
-      t->poll_throws = true;
+      t->poll_throws = 1;
       try {
         dev.SetMonitorChannel(ch44);
       } catch (const std::ios_base::failure &) {
       }
-      t->poll_throws = false;
+      t->poll_throws = 0;
     }
     if (c == 1 || c == 2)
       dev.SetMonitorChannel(ch44);
@@ -292,7 +349,7 @@ void jaguar3_reinit(const Logger_t &log, DeviceConfig cfg) {
       dev.FastSetBandwidth(CHANNEL_WIDTH_10);
       dev.FastRetune(44, true);
     }
-    t->slow = 0;
+    t->slow = std::chrono::milliseconds(0);
     check(t->ends_on(0x3c60) == 44, "Jaguar3",
           c == 0   ? "a late switch undoes the hop after it"
           : c == 1 ? "a late switch undoes the full set after it"
@@ -356,7 +413,9 @@ int main() {
           "a hop is refused after one that was not sent");
   }
   jaguar2_hop(log, cfg);
+#ifndef _WIN32 /* a Jaguar2 bring-up sleeps over 3000 times: half a minute there */
   jaguar2_reinit(log, cfg);
+#endif
   jaguar3_reinit(log, cfg);
   std::printf("h2c_box_selftest: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;

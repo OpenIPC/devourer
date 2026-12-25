@@ -2,8 +2,7 @@
 // a bring-up, and after a second one? Hops with the firmware switch
 // (H2C 0x1D, tuning.fastretune_fw) between two channels, 100 ms apart: right
 // after InitWrite, then after Stop() and a second InitWrite in the same
-// process. A switch that never landed is found at the next hop (one RF18 read)
-// and logged; this counts those lines, so the last hop of a pass is not
+// process. A switch that never landed is found at the next hop and logged; this counts those lines, so the last hop of a pass is not
 // checked. Sends no frames.
 //
 // "sent" counts the hops the firmware path served, "lost" the switches that

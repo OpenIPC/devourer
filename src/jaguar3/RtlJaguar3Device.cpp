@@ -1786,10 +1786,11 @@ void RtlJaguar3Device::FastRetune(uint8_t channel, bool cache_rf) {
     return;
   }
   /* Fast path declined (band change / never tuned) — full channel set at the
-   * current bandwidth + offset, under the same lock (the core is unlocked). */
-  _channel.Channel = channel;
+   * current bandwidth + offset, under the same lock (the core is unlocked). Noted
+   * after it: if it throws, the same hop again must not be taken for no change. */
   _radioManagement.set_channel_bwmode(channel, _channel.ChannelOffset,
                                       _channel.ChannelWidth);
+  _channel.Channel = channel;
   apply_igi_floor_locked(channel, _channel.ChannelWidth);
   if (refold_8822c())
     apply_tx_power_current(/*full=*/false);

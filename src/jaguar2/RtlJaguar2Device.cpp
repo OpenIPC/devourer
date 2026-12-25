@@ -1232,10 +1232,11 @@ void RtlJaguar2Device::FastRetune(uint8_t channel, bool cache_rf) {
     return;
   }
   /* Fast path declined (band change / never tuned) — full channel set at the
-   * current bandwidth + offset. */
-  _channel.Channel = channel;
+   * current bandwidth + offset. Noted after it: if it throws, the same hop again
+   * must not be taken for no change. */
   _hal.set_channel_bw(channel, static_cast<uint8_t>(_channel.ChannelWidth),
                       _rfe, _channel.ChannelOffset);
+  _channel.Channel = channel;
 }
 
 void RtlJaguar2Device::FastSetBandwidth(ChannelWidth_t bw) {

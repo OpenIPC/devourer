@@ -196,10 +196,12 @@ public:
 
   /* Runtime H2C (host-to-firmware) over the HMEBOX mailboxes (port of
    * rtw_fw_send_h2c_command): 8-byte command, round-robin across 4 boxes.
-   * False = not sent: the box was still unread, or the write failed. */
+   * False = not sent: the box was still unread, the write failed, or it is a
+   * channel switch and an earlier failed write may have put _h2c_box out of step.
+   * Throws when this write failed and may have arrived. */
   enum class H2cWait {
-    Vendor, /* _is_fw_read_cmd_down: 100 tries, 1 ms apart */
-    Hop,    /* rtw88's 30 tries, 100 us apart: a hop has a full path to take */
+    Vendor, /* 100 ms, _is_fw_read_cmd_down's */
+    Hop,    /* 3 ms, rtw88's: a hop has a full path to take */
   };
   bool send_h2c_raw(uint32_t msg, uint32_t msg_ext,
                     H2cWait wait = H2cWait::Vendor);
@@ -285,6 +287,7 @@ private:
   ChipVariant _variant;
   ChipVersion _ver{};
   uint8_t _h2c_box = 0; /* round-robin HMEBOX index for send_h2c_raw */
+  bool _h2c_unsure = false; /* it may be out of step: no fw channel switch */
 };
 
 } /* namespace jaguar3 */

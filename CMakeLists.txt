@@ -998,6 +998,16 @@ add_executable(IgiFloorProbe
 target_include_directories(IgiFloorProbe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples/common)
 target_link_libraries(IgiFloorProbe PUBLIC devourer PRIVATE PkgConfig::libusb)
 
+# Firmware channel switches (tuning.fastretune_fw) on an adapter: that they
+# arrive, after a second bring-up too, and leave the radio where the driver says.
+# Needs hardware, so a tool rather than an add_test; h2c_box is its headless half.
+add_executable(H2cReinitCheck
+    tests/h2c_reinit_check.cpp
+    examples/common/env_config.cpp
+)
+target_include_directories(H2cReinitCheck PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/examples/common)
+target_link_libraries(H2cReinitCheck PUBLIC devourer PRIVATE PkgConfig::libusb)
+
 # On-air driver for IRadio::ArmChannelBusy, through the public contract only
 # (arm + GetChannelBusy). tests/busy_window_probe.sh runs its arms and asserts
 # the separations; a spoiled window must come back INVALID with its reason,

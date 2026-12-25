@@ -146,6 +146,7 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
     return;
   }
   _h2c_box = 0; /* the firmware starts again at box 0 */
+  _h2c_unsure = false;
   _logger->info("Jaguar3: firmware booted (structured)");
   timer.stage("dlfw");
 
@@ -1217,22 +1218,40 @@ bool HalJaguar3::send_h2c_raw(uint32_t msg, uint32_t msg_ext, H2cWait wait) {
   uint8_t box = _h2c_box & 0x3;
   uint16_t box_reg = static_cast<uint16_t>(0x1d0 + box * 4);
   uint16_t box_ex_reg = static_cast<uint16_t>(0x1f0 + box * 4);
-  for (int i = 0; (_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1; ++i) {
-    if (i == (wait == H2cWait::Hop ? 30 : 100)) {
+  if (_h2c_unsure && (msg & 0xff) == 0x1d)
+    return false;
+  using clock = std::chrono::steady_clock;
+  const auto by =
+      clock::now() + std::chrono::milliseconds(wait == H2cWait::Hop ? 3 : 100);
+  for (bool last = false; (_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1;) {
+    if (last) {
       _logger->warn("Jaguar3: H2C 0x{:02x} dropped, the firmware has not read "
                     "box {} yet", msg & 0xff, box);
       return false;
     }
     std::this_thread::sleep_for(
         std::chrono::microseconds(wait == H2cWait::Hop ? 100 : 1000));
+    last = clock::now() >= by; /* one more look, however long the sleep took */
   }
-  /* After a failed write look whether it arrived: the box keeps its last command,
-   * read or not. If it did not, the firmware still waits at this box, so stay
-   * there. (The same command as four before looks arrived.) */
-  if (!_device.rtw_write<uint32_t>(box_ex_reg, msg_ext) ||
-      (!_device.rtw_write<uint32_t>(box_reg, msg) &&
-       _device.rtw_read<uint32_t>(box_reg) != msg))
+  if (!_device.rtw_write<uint32_t>(box_ex_reg, msg_ext))
     return false;
+  if (!_device.rtw_write<uint32_t>(box_reg, msg)) {
+    /* Did it arrive? See Jaguar2's send_h2c_raw. The other commands go on: the
+     * coex tick repeats the same three, so one that is read late does no harm. */
+    bool unread = false, same = true;
+    try {
+      unread = (_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1;
+      same = unread || _device.rtw_read<uint32_t>(box_reg) == msg;
+    } catch (const std::exception &) {
+    }
+    if (!same)
+      return false;
+    if (!unread) {
+      _h2c_unsure = true;
+      _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
+      throw std::runtime_error("the write of an H2C failed, it may have arrived");
+    }
+  }
   _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
   return true;
 }

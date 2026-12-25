@@ -19,6 +19,8 @@
 
 namespace devourer::usb3_switch {
 
+const char *g_sysfs_usb_devices = "/sys/bus/usb/devices";
+
 namespace {
 
 using usb_reenum::UsbNode;
@@ -71,7 +73,7 @@ bool linux_port_has_superspeed_peer(const UsbNode &n) {
     name += (i == 0 ? "-" : ".") + std::to_string(n.ports[i]);
   std::error_code ec;
   return std::filesystem::exists(
-      "/sys/bus/usb/devices/" + name + "/port/peer", ec);
+      std::string(g_sysfs_usb_devices) + "/" + name + "/port/peer", ec);
 }
 
 std::string serial_of(libusb_device_handle *h) {

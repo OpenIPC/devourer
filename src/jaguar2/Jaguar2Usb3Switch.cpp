@@ -1,5 +1,6 @@
 #include "Jaguar2Usb3Switch.h"
 
+#include "AdapterHealth.h"
 #include "HalJaguar2.h"
 #include "RtlAdapter.h"
 #include "Usb3Switch.h"
@@ -19,9 +20,11 @@ namespace devourer {
 
 namespace {
 
-/* Names and bits as rtw88's reg.h. */
+/* As the vendor's halmac_reg2.h and halmac_bit2.h; its mode mask is unshifted. */
 constexpr uint16_t REG_SYS_PW_CTRL = 0x0004;
 constexpr uint32_t BIT_APFM_OFFMAC = 1u << 9;
+constexpr uint16_t REG_EEPROM_CTRL_8822B = 0x000A;
+constexpr uint32_t BIT_AUTOLOAD_SUS_8822B = 1u << 5;
 constexpr uint16_t REG_PAD_CTRL2 = 0x00C4;
 constexpr uint32_t BIT_RSM_EN_V1 = 1u << 16;
 constexpr uint32_t BIT_NO_PDN_CHIPOFF_V1 = 1u << 17;
@@ -53,10 +56,11 @@ int wr(libusb_device_handle *h, uint16_t reg, uint32_t v, uint16_t n) {
   return xfer(h, false, reg, v, n);
 }
 
-/* The registers, values and order of rtw_usb_switch_mode_new (rtw88, v6.12),
- * from "Enable IO wrapper timeout" on. Every write but the last leaves the device
- * on the bus. If one of those fails, PAD_CTRL2 is put back as it was: with the mode
- * left at USB 3 the next call would take the switch for tried. */
+/* The registers, values and order of set_usb_mode_88xx (reference/rtl88x2bu,
+ * hal/halmac/halmac_88xx/halmac_usb_88xx.c), from "Enable IO wrapper timeout" on.
+ * Every write but the last leaves the device on the bus. If one of those fails,
+ * PAD_CTRL2 is put back as it was: with the mode left at USB 3 the next call would
+ * take the switch for tried. */
 usb3_switch::WriteResult write_switch(libusb_device_handle *h) {
   uint32_t mdio3 = 0, pad = 0, pw = 0, pad_was = 0;
   bool pad_changed = false;
@@ -89,16 +93,29 @@ usb3_switch::WriteResult write_switch(libusb_device_handle *h) {
   return {true, wr(h, REG_PAD_CTRL2, pad | BIT_NO_PDN_CHIPOFF_V1, 4)};
 }
 
-/* rtw88's efuse->usb_mode_switch: whether the board allows the switch. A blank
- * EFUSE reads 0xff, so yes, there too. */
+/* Hal_ReadUsbModeSwitch (rtl8822b_ops.c): the board allows the switch if logical
+ * 0x06 bit 7 is set in a valid map, one that starts with the id 0x8129. So a blank
+ * EFUSE, which reads 0xff all over, does not. Neither does one the chip did not load
+ * at power-on: rtl8822b_read_efuse leaves the map blank then. */
 bool board_allows(libusb_device_handle *h, const Logger_t &logger) {
+  uint32_t ctrl = 0;
+  if (rd(h, REG_EEPROM_CTRL_8822B, ctrl, 1) != 0 || (ctrl & BIT_AUTOLOAD_SUS_8822B) == 0) {
+    logger->warn("Jaguar2 USB3 switch: not switching, the chip does not report its "
+                 "EFUSE as loaded");
+    return false;
+  }
   try {
     jaguar2::HalJaguar2 hal(RtlAdapter(h, logger), logger);
+    const unsigned id =
+        hal.efuse_logical_byte(0x00) | hal.efuse_logical_byte(0x01) << 8;
     const uint8_t v = hal.efuse_logical_byte(0x06);
-    if (hal.efuse_complete() && (v & 0x80) != 0)
+    const bool valid = id == kRtlEepromId;
+    if (hal.efuse_complete() && valid && (v & 0x80) != 0)
       return true;
     logger->warn("Jaguar2 USB3 switch: not switching, the board's EFUSE {}",
-                 hal.efuse_complete() ? "does not allow it" : "does not answer");
+                 !hal.efuse_complete() ? "does not answer"
+                 : !valid              ? "is blank or not valid"
+                                       : "does not allow it");
   } catch (const std::exception &e) {
     logger->warn("Jaguar2 USB3 switch: not switching, the EFUSE could not be "
                  "read ({})", e.what());
@@ -142,6 +159,8 @@ int jaguar2_usb3_switch_reopen(libusb_context *ctx,
     logger->info("Jaguar2 USB3 switch: the chip does not offer it");
     return 0;
   }
+  /* Not in the vendor's driver, which compares the running mode only: a switch
+   * that did not take would be tried again at every start. */
   if ((pad & BIT_MASK_USB23_SW_MODE_V1) == BIT_USB_MODE_U3) {
     logger->warn("Jaguar2 USB3 switch: the chip reads as if it had been asked "
                  "already (no USB 3 on this port or cable? some come up so); "

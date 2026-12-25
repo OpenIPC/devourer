@@ -1087,6 +1087,18 @@ target_link_libraries(UsbReenumSelftest PRIVATE devourer)
 
 add_test(NAME usb_reenum COMMAND UsbReenumSelftest)
 
+# Headless guard for the USB 2 -> USB 3 switches themselves (src/Usb3Switch.h, the
+# 8822B's and the 8852C's), on a simulated bus: the test has its own libusb_*
+# functions, which the static library then uses. Not on Windows, where the library
+# calls the libusb DLL's.
+if(DEVOURER_JAGUAR2_8822B OR DEVOURER_KESTREL)
+    if(NOT WIN32)
+        add_executable(Usb3SwitchSelftest tests/usb3_switch_selftest.cpp)
+        target_link_libraries(Usb3SwitchSelftest PRIVATE devourer PkgConfig::libusb)
+        add_test(NAME usb3_switch COMMAND Usb3SwitchSelftest)
+    endif()
+endif()
+
 # Headless guard for the radio contract: a radio implementing only IRadio's
 # pure-virtual core must compile without any Realtek type, its not-ported
 # defaults must hold, and it must not be an IRtlRadio. A Realtek-typed pure

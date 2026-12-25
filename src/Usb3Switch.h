@@ -37,6 +37,9 @@ struct Chip {
   bool (*allowed)(libusb_device_handle *, const Logger_t &) = nullptr;
 };
 
+/* Where Linux lists the USB devices; only the self-test points it elsewhere. */
+extern const char *g_sysfs_usb_devices;
+
 int switch_reopen(libusb_context *ctx, libusb_device_handle *&handle,
                   const Logger_t &logger,
                   std::shared_ptr<UsbDeviceLock> &out_lock,

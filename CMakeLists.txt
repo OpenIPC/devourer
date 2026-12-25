@@ -1441,6 +1441,10 @@ add_test(NAME ack_responder_recipe COMMAND AckResponderSelftest)
 # (0x9a4[31], the DAC clock select: TX dies, RX goes on), and later passes must
 # put those right.
 if(DEVOURER_JAGUAR2_8822B)
+    # The 8822B's bring-up: no IQK while the LCK before it still runs.
+    add_executable(Jaguar2LckWaitSelftest tests/jaguar2_lck_wait_selftest.cpp)
+    target_link_libraries(Jaguar2LckWaitSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME jaguar2_lck_wait COMMAND Jaguar2LckWaitSelftest)
     add_executable(Jaguar2PeriodicWritesSelftest tests/jaguar2_periodic_writes_selftest.cpp)
     target_link_libraries(Jaguar2PeriodicWritesSelftest PRIVATE devourer PkgConfig::libusb)
     add_test(NAME jaguar2_periodic_writes COMMAND Jaguar2PeriodicWritesSelftest)

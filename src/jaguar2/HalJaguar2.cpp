@@ -1662,7 +1662,7 @@ bool HalJaguar2::fast_retune(uint8_t channel, uint8_t bw,
      * 0xcbc[9:8] = 1 and the ch-1 AP's beacons at RSSI 61.8 against 75.3 after a ch-1 bring-up;
      * with this write 75.1-75.3. 1 -> 36: beacon RSSI -2.5/-5 dB (A/B) and SNR ~-10 dB under a
      * ch-36 bring-up's; with it RSSI at the bring-up's, SNR and EVM still short of it (the IQK
-     * is the other band's until the next SetMonitorChannel: src/jaguar2/CLAUDE.md). The 8821C's fw hop is
+     * is the other band's, as on the sw path: src/jaguar2/CLAUDE.md). The 8821C's fw hop is
      * unmeasured. */
     if (band_change && _coex_ant_5g >= 0)
       coex_switch_antenna(cch > 14);

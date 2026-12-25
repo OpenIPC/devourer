@@ -195,8 +195,9 @@ public:
   }
 
   /* Runtime H2C (host-to-firmware) over the HMEBOX mailboxes (port of
-   * rtw_fw_send_h2c_command): 8-byte command, round-robin across 4 boxes. */
-  void send_h2c_raw(uint32_t msg, uint32_t msg_ext);
+   * rtw_fw_send_h2c_command): 8-byte command, round-robin across 4 boxes.
+   * False = not sent, the box was still unread. */
+  bool send_h2c_raw(uint32_t msg, uint32_t msg_ext);
 
   /* Load a beacon into the page-0 beacon rsvd-page for TBTT auto-TX
    * (experimental — see RtlJaguar3Device::StartBeacon). */

@@ -2045,6 +2045,15 @@ if(DEVOURER_JAGUAR3_8822C)
     add_test(NAME jaguar3_txpower_8822c COMMAND Jaguar3TxPower8822cSelftest)
 endif()
 
+# The H2C mailboxes of both generations on a fake transport: a box the firmware
+# has not read is not written over, and a hop that cannot send says so.
+if(DEVOURER_JAGUAR3_8822C AND DEVOURER_JAGUAR2_8822B)
+    add_executable(H2cBoxSelftest tests/h2c_box_selftest.cpp)
+    target_link_libraries(H2cBoxSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(H2cBoxSelftest PRIVATE src)
+    add_test(NAME h2c_box COMMAND H2cBoxSelftest)
+endif()
+
 # The 88xx PCIe rings on a register file in memory whose chip index the test
 # moves: what a send reports, that a queued frame is not written over, and what
 # rx_peek, rx_release and rx_loop hand out and give back.

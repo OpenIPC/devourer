@@ -67,7 +67,7 @@ RtlJaguar3Device::RtlJaguar3Device(RtlAdapter device, Logger_t logger,
    * (the coex runtime thread sends its H2Cs through the same one; both
    * callers serialize on _reg_mu). */
   _radioManagement.set_h2c_sender(
-      [this](uint32_t msg, uint32_t ext) { _hal.send_h2c_raw(msg, ext); });
+      [this](uint32_t msg, uint32_t ext) { return _hal.send_h2c_raw(msg, ext); });
   _logger->info("RtlJaguar3Device constructed ({})",
                 variant == jaguar3::ChipVariant::C8822E ? "8822E/EU" : "8822C/CU");
 }

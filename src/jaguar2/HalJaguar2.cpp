@@ -1537,18 +1537,25 @@ bool HalJaguar2::fast_set_bandwidth(uint8_t bw) {
   return true;
 }
 
-void HalJaguar2::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
+/* A box still unread after the wait is left alone and the command dropped, as rtw88
+ * and the vendor driver do: the firmware reads the boxes in turn, and one written
+ * over puts it out of step with this counter for the rest of the session. */
+bool HalJaguar2::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
   const uint8_t box = _h2c_box & 0x3;
   const uint16_t box_reg = static_cast<uint16_t>(0x1d0 + box * 4);
   const uint16_t box_ex_reg = static_cast<uint16_t>(0x1f0 + box * 4);
-  for (int i = 0; i < 30; ++i) { /* mirrors the vendor's 100 µs × N poll */
-    if (((_device.rtw_read8(0x1cc) >> box) & 0x1) == 0)
-      break;
+  for (int i = 0; (_device.rtw_read8(0x1cc) >> box) & 0x1; ++i) {
+    if (i == 30) { /* 3 ms of sleeps, the kernel's 100us*30 poll */
+      _logger->warn("Jaguar2: H2C 0x{:02x} dropped, the firmware has not read "
+                    "box {} yet", msg & 0xff, box);
+      return false;
+    }
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
   _device.rtw_write32(box_ex_reg, msg_ext); /* ext first, msg triggers */
   _device.rtw_write32(box_reg, msg);
   _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
+  return true;
 }
 
 bool HalJaguar2::fw_channel_switch(uint8_t central, uint8_t pri_ch_idx,
@@ -1569,7 +1576,8 @@ bool HalJaguar2::fw_channel_switch(uint8_t central, uint8_t pri_ch_idx,
                                               ((bw & 0xf) << 4))
                         << 16) |
                        (0x02u << 24);
-  send_h2c_raw(msg, 0);
+  if (!send_h2c_raw(msg, 0))
+    return false;
   _fw_sw_pending = central;
   /* The firmware rewrites RF18 (and band/AGC state) under the sw caches. */
   _cw_primed = false;
@@ -1636,7 +1644,8 @@ bool HalJaguar2::fast_retune(uint8_t channel, uint8_t bw,
       notch_reset();
       _device.rtw_write32(0x082c, cca_word(0, cch <= 14));
     }
-    fw_channel_switch(cch, pri, bw);
+    if (!fw_channel_switch(cch, pri, bw))
+      return false; /* the firmware is busy: full path */
     prof.mark("fw");
     /* The firmware writes its own 0x838 CCA word during the switch — on a
      * DFS channel at 20 MHz that is 0x86666341 where the vendor driver

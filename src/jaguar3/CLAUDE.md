@@ -96,7 +96,11 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
 - **Firmware channel switch** (H2C 0x1D via `fastretune_fw`, both dies): the
   fw-switch H2C must ride `HalJaguar3::send_h2c_raw`'s HMEBOX box counter —
   the coex runtime thread shares it (both callers hold `_reg_mu`); a second
-  counter would corrupt the mailbox rotation. On the 8822C the fw and sw
+  counter would corrupt the mailbox rotation. So does writing over a box the
+  firmware has not read, or a counter that is not back at 0 after a firmware
+  download: every later H2C is then lost. One RTL8812CU takes about 100 ms over
+  the bring-up's `0x60`, so a hop right after `InitWrite` filled all four boxes;
+  one RTL8822CE took it at once. On the 8822C the fw and sw
   fast paths tie on-air (~2.3 ms — RF settle dominates); the fw win is ~3×
   lower per-hop host/USB cost, plus ~2.6 ms cross-band. 8822E spur channels
   decline every fast path, fw included.

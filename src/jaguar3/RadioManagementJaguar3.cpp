@@ -714,7 +714,8 @@ bool RadioManagementJaguar3::fast_retune(uint8_t channel,
         0x1du | (static_cast<uint32_t>(central) << 8) |
         (static_cast<uint32_t>((pri & 0xf) | (bw_code << 4)) << 16) |
         (0x02u << 24); /* IQK_UPDATE_EN; PWR_IDX_UPDATE stays 0 */
-    _send_h2c(msg, 0);
+    if (!_send_h2c(msg, 0))
+      return false; /* the firmware is busy: full path */
     prof.mark("fw");
     _fw_sw_pending = central;
     _cw_primed = false; /* the fw rewrites RF18 under the compose cache */

@@ -145,6 +145,7 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
     _logger->error("Jaguar3: firmware download FAILED (structured)");
     return;
   }
+  _h2c_box = 0; /* the firmware starts again at box 0 */
   _logger->info("Jaguar3: firmware booted (structured)");
   timer.stage("dlfw");
 
@@ -1208,19 +1209,26 @@ void HalJaguar3::init_rfk() {
 
 /* Port of rtw_fw_send_h2c_command: 4 HMEBOX mailboxes (msg at 0x1d0+box*4,
  * msg_ext at 0x1f0+box*4), round-robin. Poll REG_HMETFR (0x1cc) until the box's
- * bit clears (box consumed), then write msg_ext first, then msg. */
-void HalJaguar3::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
+ * bit clears (box consumed), then write msg_ext first, then msg. A box still
+ * unread after that is left alone and the command dropped, as rtw88 and the vendor
+ * driver do: the firmware reads the boxes in turn, and one written over puts it
+ * out of step with this counter for the rest of the session. */
+bool HalJaguar3::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
   uint8_t box = _h2c_box & 0x3;
   uint16_t box_reg = static_cast<uint16_t>(0x1d0 + box * 4);
   uint16_t box_ex_reg = static_cast<uint16_t>(0x1f0 + box * 4);
-  for (int i = 0; i < 30; ++i) { /* ~3 ms, mirrors the kernel's 100us*30 poll */
-    if (((_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1) == 0)
-      break;
+  for (int i = 0; (_device.rtw_read<uint8_t>(0x1cc) >> box) & 0x1; ++i) {
+    if (i == 30) { /* 3 ms of sleeps, the kernel's 100us*30 poll */
+      _logger->warn("Jaguar3: H2C 0x{:02x} dropped, the firmware has not read "
+                    "box {} yet", msg & 0xff, box);
+      return false;
+    }
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
   _device.rtw_write<uint32_t>(box_ex_reg, msg_ext);
   _device.rtw_write<uint32_t>(box_reg, msg);
   _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
+  return true;
 }
 
 void HalJaguar3::fw_update_wl_phy_info() {

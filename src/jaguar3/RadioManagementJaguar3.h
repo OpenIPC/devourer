@@ -57,8 +57,9 @@ public:
    * by the device layer so the H2C rides HalJaguar3's HMEBOX box counter —
    * shared with the coex runtime thread's H2Cs and serialized by the same
    * _reg_mu that serializes FastRetune against the coex tick. Unset =
-   * fastretune_fw is inert on this radio. */
-  void set_h2c_sender(std::function<void(uint32_t, uint32_t)> fn) {
+   * fastretune_fw is inert on this radio. False = not sent: the hop takes the
+   * full path. */
+  void set_h2c_sender(std::function<bool(uint32_t, uint32_t)> fn) {
     _send_h2c = std::move(fn);
   }
 
@@ -221,7 +222,7 @@ private:
    * fire-and-confirm-later H2C 0x1D switch, corroborated at the next hop by
    * one RF-window read (fw_switch_confirm). Not one of the caches above: a
    * TXAGC write spoils those, but the switch still has to be confirmed. */
-  std::function<void(uint32_t, uint32_t)> _send_h2c;
+  std::function<bool(uint32_t, uint32_t)> _send_h2c;
   uint8_t _fw_sw_pending = 0;
   bool fw_switch_confirm();
   /* BW-keyed RXBB state, re-asserted on the first fast hop of each epoch:

@@ -94,13 +94,11 @@ public:
    * pri is the BB primary-sub-channel index (0 for 20M). */
   void set_mac_bw_txsc(ChannelWidth_t bw, uint8_t pri);
 
-  /* Set the TX-power reference (7-bit index, both paths). With zero_diffs=true
-   * (the DEVOURER_TX_PWR debug knob) the per-rate diff table is flattened so
-   * every rate emits at `idx`. With zero_diffs=false (the default bring-up path)
-   * the diff table applied by the BB tables is preserved, so per-rate spread is
-   * kept and only the reference base is programmed. Both TXAGC paths are
-   * written in every mode (TX+RX included). */
-  void set_tx_power_ref(uint8_t idx, bool zero_diffs = true);
+  /* Set the TX-power reference of each path (7-bit index). With zero_diffs the
+   * per-rate diff table is flattened too, so every rate emits at the reference;
+   * without it the table stays as it is. Both TXAGC paths are written in every
+   * mode (TX+RX included). */
+  void set_tx_power_ref(uint8_t ref_a, uint8_t ref_b, bool zero_diffs);
 
   /* Apply the 8822e phy_reg_pg power-by-rate table for `channel`'s band: sets
    * the OFDM/CCK reference PER PATH (ref_a -> 0x18e8/0x18a0, ref_b -> 0x41e8/
@@ -221,7 +219,8 @@ private:
 
   /* fw fast-path state (fastretune_fw): the pending central channel of a
    * fire-and-confirm-later H2C 0x1D switch, corroborated at the next hop by
-   * one RF-window read (fw_switch_confirm). */
+   * one RF-window read (fw_switch_confirm). Not one of the caches above: a
+   * TXAGC write spoils those, but the switch still has to be confirmed. */
   std::function<void(uint32_t, uint32_t)> _send_h2c;
   uint8_t _fw_sw_pending = 0;
   bool fw_switch_confirm();

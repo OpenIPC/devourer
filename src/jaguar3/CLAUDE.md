@@ -199,8 +199,14 @@ register writes instead of 8 + 32.
 
 The one real divergence is the *default shape*: the **E** derives per-path
 references from the efuse power-by-rate table and walks `phy_reg_pg` for the
-diffs; the **C** uses a flat `JAGUAR3_TXPWR_REF_BASE_8822C` on both paths with
-no calibrated shape underneath. A caller table (`SetTxPowerRateDiffs`) replaces
+diffs; the **C** takes per-path 5 GHz references from the efuse too (`TxPwrPg8822c.h`,
+the vendor's MCS7 HT20 index before its regulatory limit), 6 dB under it, and one
+level for every rate. The 6 dB rest on one RTL8822CE on ch165, where two receivers
+got no MCS5 frame at the full index, 12 and 26 % 3 dB under it, and 99 and 51 % at
+6 dB; one RTL8812CU lost nothing extra at the full index (ch36 and ch165, one
+receiver close by) and gives the 6 dB up. That the missing DPK is the cause is an
+inference, not measured. On 2.4 GHz, or without a programmed table, both paths get the flat
+`JAGUAR3_TXPWR_REF_BASE_8822C`. A caller table (`SetTxPowerRateDiffs`) replaces
 that shape on either die. Note the 2SS consequence on the 2T2R C: the caller
 struct describes the 1SS ladder only, so MCS8..15 stay at the reference while
 MCS0..7 carries the caller's shape.

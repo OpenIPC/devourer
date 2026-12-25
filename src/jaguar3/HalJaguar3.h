@@ -15,6 +15,7 @@
 #include "PhyTableLoaderJaguar3.h"
 
 class InitTimer; /* src/InitTimer.h — stage timer for the bring-up */
+struct Jaguar3TxPowerTest;
 namespace jaguar3 {
 
 /* HalJaguar3 — Jaguar3 chip bring-up: power sequencing, queue/page/LLT init, BB /
@@ -63,6 +64,12 @@ public:
   void read_efuse_txpwr_base_8822e(uint8_t channel, uint8_t &base_a,
                                    uint8_t &base_b);
 
+  /* 8822C: the calibrated 5 GHz TXAGC reference of each RF path for `channel`
+   * (TxPwrPg8822c.h), from the map decoded during rtw_hal_init. 0xFF =
+   * unprogrammed, or a 2.4 GHz channel. */
+  void read_efuse_txpwr_ref_8822c(uint8_t channel, uint8_t &ref_a,
+                                  uint8_t &ref_b) const;
+
   /* Decoded chip identity (valid after read_chip_version). */
   struct ChipVersion {
     uint8_t cut = 0;       /* 0=A,1=B,... (BIT_GET_CHIP_VER) */
@@ -76,7 +83,7 @@ public:
    * src/AdapterHealth.h) — same holding-region window the rtw_hal_init cache
    * read uses; bypasses _efuse_cache. `len` must be sizeof(_efuse_cache).
    * Post-bring-up only, and 8822C ONLY: the 8822E's OTP is not reliably
-   * readable after TX/coex bring-up by design (see cache_efuse_8822e) — a
+   * readable after TX/coex bring-up by design (see cache_efuse) — a
    * stability probe there would flag healthy units. Returns false on 8822E. */
   bool probe_efuse_map(uint8_t *map, size_t len);
 
@@ -228,8 +235,9 @@ private:
   /* One-shot decode of the logical EFUSE into _efuse_cache during rtw_hal_init,
    * where OTP access is reliable. RFE + per-channel TX-power base are then served
    * from the cache — the efuse is not reliably readable later (e.g. in InitWrite,
-   * after TX/coex bring-up). 8822E only; a no-op leaves the cache invalid. */
-  void cache_efuse_8822e();
+   * after TX/coex bring-up). */
+  void cache_efuse();
+  friend struct ::Jaguar3TxPowerTest; /* tests/jaguar3_txpower_8822c_selftest.cpp */
   uint8_t _efuse_cache[0x100];
   bool _efuse_cache_valid = false;
 

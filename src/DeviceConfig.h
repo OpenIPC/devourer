@@ -555,7 +555,7 @@ struct DeviceConfig {
      * Jaguar3 dies (8822C, 8822E): 0 = off (software compose path), 1 = firmware switch for
      * intra-band 20/40 MHz hops, 2 = additionally accept cross-band hops
      * (the firmware reprograms the band block; TXAGC baseline stays the
-     * bring-up band's — active power knobs re-fold). Bench + protocol:
+     * bring-up band's, except on the 8822C — active power knobs re-fold). Bench + protocol:
      * docs/experiments/kernel-channel-switch-offload.md. */
     int fastretune_fw = 0;
     /* env: DEVOURER_KFR_OFLD — Kestrel FastRetune firmware IO-offload (mac_ax

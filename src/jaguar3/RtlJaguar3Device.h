@@ -150,8 +150,8 @@ public:
    * pwr_track (which RMWs the [7:0] thermal field of the SAME 0x18a0/0x41a0
    * dwords — field-disjoint, so thermal compensation and the offset compose).
    * A full SetMonitorChannel
-   * re-folds the knobs against the new channel group's efuse refs (gated on a
-   * knob being active); FastRetune never touches TXAGC. GetThermalStatus
+   * re-folds the knobs against the new channel group's efuse refs (on the E
+   * gated on a knob being active); a lean FastRetune hop never touches TXAGC. GetThermalStatus
    * reads RF 0x42[6:1] via the calibration impl (efuse baseline on the E,
    * first-read cold reference on the C). */
   devourer::TxPowerCaps GetTxPowerCaps() override;
@@ -249,7 +249,7 @@ public:
 
   /* Adapter-health probes (see src/AdapterHealth.h). EFUSE probe is 8822C
    * only — the 8822E's OTP is not reliably readable post-bring-up by design
-   * (HalJaguar3::cache_efuse_8822e), so probing it would flag healthy units;
+   * (HalJaguar3::cache_efuse), so probing it would flag healthy units;
    * 8822E returns supported=false. Serialized on _reg_mu against the coex
    * tick like every other register-touching entry point. */
   devourer::EfuseStability ProbeEfuseStability(int reads) override;
@@ -481,13 +481,28 @@ private:
   /* TX+RX intent (DEVOURER_TX_WITH_RX at InitWrite / an RX-side Init):
    * keeps the RX filters open across the TX bring-up. */
   bool _rx_wanted = false;
-  /* Cached 8822E per-channel-group efuse base refs (the values InitWrite
-   * derived, incl. the 0x4b fallback) so an offset-only step recomputes
+  /* Cached per-channel-group efuse base refs (the values InitWrite
+   * derived, incl. the fallback) so an offset-only step recomputes
    * effective refs without re-deriving; invalidated by a channel change. */
   uint8_t _pwr_ref_a = 0, _pwr_ref_b = 0;
   bool _pwr_ref_valid = false;
+  /* 8822C: the channel its references were folded for, -1 before the first
+   * apply of a bring-up. They depend on the channel, so a channel set re-folds
+   * them without a power knob too. A lean FastRetune hop keeps the old ones; the
+   * next channel set or offset step catches up. */
+  int _pwr_ref_channel = -1;
+  /* A bring-up reloads the BB tables, their per-rate diffs included. */
+  void forget_tx_power() {
+    _pwr_ref_valid = _diffs_zeroed = false;
+    _pwr_ref_channel = -1;
+  }
+  bool refold_8822c() const {
+    return _variant == jaguar3::ChipVariant::C8822C && _brought_up &&
+           !_cw_active && _pwr_ref_channel >= 0 &&
+           _pwr_ref_channel != _channel.Channel;
+  }
   /* True while the 0x3a00 per-rate diff table is zeroed (flat semantics /
-   * 8822C default shape) — repeated flat steps then skip the 32-dword
+   * 8822C default) — repeated flat steps then skip the 32-dword
    * re-zero. */
   bool _diffs_zeroed = false;
   /* Caller-supplied per-rate TXAGC diffs (SetTxPowerRateDiffs), in place of
@@ -496,10 +511,11 @@ private:
    * brought up. */
   std::optional<devourer::TxRateDiffsQdb> _rate_diffs;
   /* Re-program TXAGC from the current knob state. full=true re-derives the
-   * 8822E efuse refs + rewrites the per-rate diff table (bring-up / channel
+   * efuse refs + rewrites the per-rate diff table (bring-up / channel
    * change / flat<->efuse transitions); full=false is the light offset step.
    * Caller holds _reg_mu when the coex thread may be running. */
   void apply_tx_power_current(bool full);
+  friend struct Jaguar3TxPowerTest; /* tests/jaguar3_txpower_8822c_selftest.cpp */
   /* Golden-init replay (DEVOURER_REPLAY_WSEQ, debug.replay_wseq): apply a
    * captured kernel register-write stream verbatim at the end of InitWrite —
    * the hardware-diff lever (same as Jaguar2's; found the 8822B RF18 bug). */

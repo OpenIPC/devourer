@@ -236,6 +236,12 @@ is far cheaper). Module load itself is noise: stripping an 87 MB debug build of
 rtl88x2bu down to 11 MB moved `kernel.probe` by nothing — the cost is the
 driver's probe work, not insmod.
 
+The Jaguar3 bring-up ends by waiting until the firmware has read its three
+coex/power commands (`j3init.fw_h2c_read`), so that a firmware channel switch
+right after it is not late. On one RTL8812CU at USB 2 that is 110 ms (45
+bring-ups, 110-112); a firmware that never reads them costs 400 ms. Jaguar2 has
+no such wait.
+
 ## Reproducing
 
 ```sh

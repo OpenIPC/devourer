@@ -237,7 +237,8 @@ Jaguar1 (shared `PhyTableLoader`).
   (109 ms for the second of a session on an 8812BU): it lands on top. Classic
   8-byte H2Cs ride the HMEBOX
   mailboxes (0x1d0/0x1f0 + 0x1cc busy bits), distinct from MacInit's 32-byte
-  h2c-pkt queue.
+  h2c-pkt queue. A failed mailbox write that may have arrived ends the fw
+  switches until the next bring-up. Hardware check: `H2cReinitCheck`.
 - **The whole MAC must be enabled before the LLT init** (`MAC_TRX_ENABLE =
   0xFF`, halmac's value for both 8822B and 8821C; this port had the DMA-only
   `0x0F`). The same defect and fix as Jaguar3 (`src/jaguar3/CLAUDE.md`, where

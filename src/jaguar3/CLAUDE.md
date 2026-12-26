@@ -103,7 +103,10 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   one RTL8822CE took it at once. A switch can also be late (up to 43 ms for the
   first few of a session on that RTL8812CU, now and then up to 107 ms on the
   RTL8822CE hopping every 10 ms): never retune over one before the firmware has
-  read its boxes and had time to land it, or it lands on top. On the
+  read its boxes and had time to land it, or it lands on top. After a failed
+  mailbox write that may have arrived (`_h2c_unsure`) no switch is sent until the
+  next bring-up; hops take the full path. `H2cReinitCheck` checks the rest of
+  this on an adapter. On the
   8822C the fw and sw
   fast paths tie on-air (~2.3 ms — RF settle dominates); the fw win is ~3×
   lower per-hop host/USB cost, plus ~2.6 ms cross-band. 8822E spur channels

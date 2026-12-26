@@ -8,10 +8,12 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <ios>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -30,7 +32,10 @@ struct FakeTransport final : ITransport {
   std::map<int, uint8_t> reg;
   int next = 0;              /* the box the firmware reads next */
   std::vector<uint8_t> read; /* the commands it has read */
-  int polls = 0;             /* reads of the busy bits */
+  std::chrono::milliseconds poll_takes{0}; /* a read of the busy bits */
+  bool deaf = false; /* it reads the boxes, but no switch moves the radio */
+  bool look_throws = false; /* so does the first read after a failed write */
+  bool gone = false;        /* so do all of them */
   /* > 0: it reads a box this long after it was written (time, not polls: a sleep
    * of 1 ms can take 15). 0: only when told to. */
   std::chrono::milliseconds slow{0};
@@ -47,6 +52,7 @@ struct FakeTransport final : ITransport {
   int poll_throws = 0; /* 1: the next read of the busy bits, 2: the one after */
   bool antenna_throws = false; /* the next read of the antenna switch, once sent */
   enum { Works, Lost, SaidLost, SaidLostRead } box_write = Works;
+  bool failed = false; /* the last write of a box */
 
   void word(bool now) {
     if (word_due && (now || std::chrono::steady_clock::now() >= word_at)) {
@@ -68,7 +74,7 @@ struct FakeTransport final : ITransport {
       if (read.back() == 0x1d) {
         word_due = true;
         word_at = std::chrono::steady_clock::now() + std::chrono::microseconds(300);
-        landing = reg[0x1d1 + 4 * next];
+        landing = deaf ? 0 : reg[0x1d1 + 4 * next];
         land_at = std::chrono::steady_clock::now() + lag;
         land();
       }
@@ -78,12 +84,16 @@ struct FakeTransport final : ITransport {
 
   bool is_usb() const override { return true; }
   uint8_t read8(uint16_t a) override {
+    if (look_throws && failed) {
+      failed = gone;
+      throw std::ios_base::failure("read");
+    }
     if (a == 0x2860 || a == 0x3c60)
       land();
     if (a == 0x1cc) {
       if (poll_throws && --poll_throws == 0)
         throw std::ios_base::failure("read");
-      ++polls;
+      std::this_thread::sleep_for(poll_takes);
       if (slow.count() && std::chrono::steady_clock::now() >= read_at)
         firmware_runs();
     }
@@ -129,6 +139,7 @@ struct FakeTransport final : ITransport {
   }
   bool write32(uint16_t a, uint32_t v) override {
     if (a >= 0x1d0 && a < 0x1e0) {
+      failed = box_write != Works;
       if (box_write == Lost)
         return false;
       reg[0x1cc] |= static_cast<uint8_t>(1u << (a - 0x1d0) / 4);
@@ -188,7 +199,8 @@ void mailbox(const char *gen, FakeTransport &t, Hal &hal) {
   check(t.read == std::vector<uint8_t>({1, 2, 3, 4, 5, 6, 8}), gen,
         "the firmware did not read each sent command once, in order");
   /* A write that fails: not sent, and the next command goes to the same box. If
-   * it arrived all the same, it counts as sent. */
+   * it arrived all the same, it counts as sent, or throws where it was read already
+   * and only looks so. The next command goes to the next box then. */
   t.read.clear();
   t.box_write = FakeTransport::Lost;
   check(!hal.send_h2c_raw(9, 0), gen, "a command whose write failed was sent");
@@ -196,13 +208,109 @@ void mailbox(const char *gen, FakeTransport &t, Hal &hal) {
   check(hal.send_h2c_raw(10, 0), gen, "a command that arrived was not sent");
   t.firmware_runs();
   t.box_write = FakeTransport::SaidLostRead;
-  check(hal.send_h2c_raw(11, 0), gen, "a command already read was not sent");
+  bool threw = false;
+  try {
+    hal.send_h2c_raw(11, 0);
+  } catch (const std::runtime_error &) {
+    threw = true;
+  }
+  check(threw, gen, "a command that may have arrived is reported as certain");
   t.box_write = FakeTransport::Works;
   hal.send_h2c_raw(12, 0);
   t.firmware_runs();
   check(t.read == std::vector<uint8_t>({10, 11, 12}), gen,
         "the boxes are out of step after a failed write");
 }
+
+/* A failed write of a channel switch. Where the boxes may be out of step after it,
+ * no switch is sent any more: one could stay in a box and move the radio later. */
+template <class NewHal>
+void failed_switch(const char *gen, const NewHal &new_hal) {
+  for (int c = 0; c < 6; ++c) {
+    auto t = std::make_shared<FakeTransport>();
+    auto hal = new_hal(t);
+    const uint32_t to36 = 0x0200241d, to40 = 0x0200281d;
+    for (uint32_t m : {to36, to40, to36, to40}) { /* box 0 is next, and holds to36 */
+      hal->send_h2c_raw(m, 0);
+      t->firmware_runs();
+    }
+    t->read.clear();
+    t->box_write = c == 1             ? FakeTransport::SaidLost
+                   : c == 2 || c == 5 ? FakeTransport::SaidLostRead
+                                      : FakeTransport::Lost;
+    t->look_throws = c >= 4;
+    bool sent = false, threw = false;
+    try {
+      sent = hal->send_h2c_raw(c == 3 ? to40 : to36, 0);
+    } catch (const std::exception &) {
+      threw = true;
+    }
+    t->look_throws = false;
+    t->box_write = FakeTransport::Works;
+    t->firmware_runs();
+    /* 1: still unread, 3: another command is in the box. Both are certain. */
+    const bool certain = c == 1 || c == 3;
+    check(sent == (c == 1) && threw == !certain, gen,
+          "a failed switch is reported wrong");
+    check(hal->send_h2c_raw(to40, 0) == certain, gen,
+          certain ? "no switch goes out after a failed write that is certain"
+                  : "a switch goes out though the boxes may be out of step");
+    t->firmware_runs();
+    if (certain)
+      check((t->reg[0x1cc] & 0x0f) == 0, gen, "a switch stays in its box");
+    check(hal->send_h2c_raw(0x58, 0), gen, "no other command goes out");
+  }
+}
+
+/* The same through a device whose radio is on 36 and whose four boxes hold hops
+ * between 36 and 40: whatever becomes of the write, the hop to 40 ends there. */
+template <class Dev>
+void failed_hop(const char *gen, FakeTransport &t, Dev &dev, int rf18,
+                const std::function<void()> &bring_up) {
+  for (int c = 0; c < 5; ++c) {
+    bring_up();
+    for (uint8_t ch : {40, 36, 40, 36}) {
+      dev.FastRetune(ch, true);
+      t.firmware_runs();
+    }
+    t.lag = std::chrono::milliseconds(c == 3 ? 60 : 0);
+    t.box_write = c == 3 ? FakeTransport::SaidLostRead : FakeTransport::Lost;
+    t.look_throws = c == 1 || c == 4;
+    t.gone = c == 4;
+    if (c == 2) /* another command in the box: certain, not sent */
+      t.reg[0x1d3] = t.reg[0x1d7] = t.reg[0x1db] = t.reg[0x1df] = 0;
+    try {
+      dev.FastRetune(40, true);
+      check(c != 4, gen, "a hop on a dead bus counts as done");
+    } catch (const std::exception &) {
+      check(c == 4, gen, "a hop with one failed read throws");
+    }
+    t.box_write = FakeTransport::Works;
+    t.look_throws = t.gone = false;
+    if (c == 4)
+      dev.FastRetune(40, true);
+    if (c != 3) /* 3: it lands late, so hop back before it has */
+      check(t.ends_on(rf18) == 40, gen,
+            c == 0   ? "a hop whose write was lost leaves the radio behind"
+            : c == 1 ? "a hop whose write and a read failed leaves the radio behind"
+            : c == 2 ? "a hop that was not sent leaves the radio behind"
+                     : "a hop repeated after it threw does nothing");
+    dev.FastRetune(36, true);
+    check(t.ends_on(rf18) == 36, gen,
+          c != 3 ? "the hop back leaves the radio behind"
+                 : "a hop said to be lost lands on top of the hop back");
+    t.lag = std::chrono::milliseconds(0);
+  }
+}
+
+/* How long f takes. */
+template <class F> std::chrono::milliseconds took(const F &f) {
+  const auto t0 = std::chrono::steady_clock::now();
+  f();
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - t0);
+}
+using std::chrono::milliseconds;
 
 using Cmds = std::vector<uint8_t>;
 constexpr SelectedChannel kCh36{36, 0, CHANNEL_WIDTH_20};
@@ -217,10 +325,13 @@ void jaguar2_hop(const Logger_t &log, const DeviceConfig &cfg) {
   t->firmware_runs();
   for (uint32_t id = 1; id <= 4; ++id)
     hal.send_h2c_raw(id, 0);
-  t->polls = 0;
-  check(!hal.fast_retune(36, 0, 0, true), "Jaguar2",
-        "a hop whose command was not sent counts as done");
-  check(t->polls == 31, "Jaguar2", "a hop does not wait 30 tries");
+  bool hopped = true;
+  const auto hop = [&] { hopped = hal.fast_retune(36, 0, 0, true); };
+  check(took(hop) >= milliseconds(3), "Jaguar2", "a hop does not wait 3 ms");
+  check(!hopped, "Jaguar2", "a hop whose command was not sent counts as done");
+  t->poll_takes = milliseconds(10); /* as if on a coarse clock: 30 would be 300 ms */
+  check(took(hop) < milliseconds(150), "Jaguar2", "a hop's wait counts tries, not time");
+  t->poll_takes = milliseconds(0);
   t->firmware_runs();
   check(hal.fast_retune(36, 0, 0, true), "Jaguar2",
         "a hop is refused after one that was not sent");
@@ -281,7 +392,15 @@ void jaguar2_hop(const Logger_t &log, const DeviceConfig &cfg) {
     check(t->read == Cmds({0x1d}), "Jaguar2",
           i ? "a hop does not arrive after a second bring-up"
             : "a hop does not arrive after a bring-up");
+    if (i)
+      break;
+    /* May be out of step now: no switch until the next bring-up. */
+    t->box_write = FakeTransport::SaidLostRead;
+    dev.FastRetune(36, true);
+    t->box_write = FakeTransport::Works;
   }
+  failed_hop("Jaguar2", *t, dev, 0x2860, [&] { dev.InitWrite(kCh36); });
+  dev.InitWrite(kCh36);
   /* A read that fails once the switch to a DFS channel is sent: driver and radio
    * must still agree, or the hop back is taken for no change. */
   for (bool back : {true, false}) {
@@ -361,21 +480,76 @@ void jaguar3_reinit(const Logger_t &log, DeviceConfig cfg) {
   }
   t->lag = std::chrono::milliseconds(0);
   dev.SetMonitorChannel(kCh36);
+  /* A bring-up does not wait for a switch of the session before it. */
+  for (bool rx : {true, false}) {
+    dev.SetMonitorChannel(kCh36);
+    t->deaf = true;
+    dev.FastRetune(40, true);
+    t->firmware_runs();
+    t->deaf = false;
+    std::FILE *diag = std::tmpfile();
+    log->set_diag_stream(diag);
+    if (rx)
+      dev.Init([](const Packet &) {}, kCh36);
+    else
+      dev.InitWrite(kCh36);
+    std::fflush(diag);
+    log->set_diag_stream(stderr);
+    std::rewind(diag);
+    bool waited = false;
+    for (char line[1024]; std::fgets(line, sizeof line, diag);)
+      waited = waited || std::strstr(line, "never landed");
+    std::fclose(diag);
+    check(!waited, "Jaguar3",
+          rx ? "Init waits for a switch of the session before it"
+             : "InitWrite waits for a switch of the session before it");
+  }
+  /* It sends switches again where that session no longer could. */
+  t->box_write = FakeTransport::SaidLostRead;
+  dev.FastRetune(40, true);
+  t->box_write = FakeTransport::Works;
   dev.InitWrite(kCh36);
-  /* The beacon's command waits for the vendor's 100 tries. Boxes 3, 0, 1, 2: */
+  t->firmware_runs();
+  t->read.clear();
+  dev.FastRetune(40, true);
+  t->firmware_runs();
+  check(t->read == Cmds({0x1d}), "Jaguar3",
+        "no hop arrives after a bring-up that follows a failed write");
+  failed_hop("Jaguar3", *t, dev, 0x3c60, [&] {
+    dev.SetMonitorChannel(kCh36);
+    dev.InitWrite(kCh36);
+    t->firmware_runs();
+  });
+  dev.SetMonitorChannel(kCh36);
+  dev.InitWrite(kCh36);
+  /* The beacon's command waits the vendor's 100 ms. Boxes 3, 0, 1, 2: */
   for (uint8_t ch : {40, 36, 40, 36}) {
     dev.FastRetune(ch, true);
     t->reg[0x3c60] = ch; /* landed, though its box still reads as unread */
   }
-  t->polls = 0;
-  dev.FastRetune(40, true); /* refused: takes the full path */
-  check(t->polls == 31, "Jaguar3", "a hop does not wait 30 tries");
   const uint8_t beacon[64] = {0x80};
-  t->polls = 0;
-  check(!dev.StartBeacon(beacon, sizeof beacon, 100), "Jaguar3",
+  bool armed = true;
+  const auto arm = [&] { armed = dev.StartBeacon(beacon, sizeof beacon, 100); };
+  check(took(arm) >= milliseconds(100), "Jaguar3",
+        "the beacon's command does not wait 100 ms");
+  check(!armed, "Jaguar3",
         "a beacon counts as armed though its command was not sent");
-  check(t->polls == 101, "Jaguar3", "the beacon's command does not wait 100 tries");
+  t->poll_takes = milliseconds(10); /* 100 would be a second */
+  check(took(arm) < milliseconds(500), "Jaguar3",
+        "the beacon's wait counts tries, not time");
+  t->poll_takes = milliseconds(0);
   t->firmware_runs();
+  t->box_write = FakeTransport::Lost;
+  t->look_throws = true;
+  armed = true;
+  try {
+    armed = dev.StartBeacon(beacon, sizeof beacon, 100);
+  } catch (const std::runtime_error &) {
+    armed = false; /* rolled back */
+  }
+  check(!armed, "Jaguar3", "a beacon counts as armed though its command may be lost");
+  t->look_throws = false;
+  t->box_write = FakeTransport::Works;
   check(dev.StartBeacon(beacon, sizeof beacon, 100), "Jaguar3",
         "no beacon starts once the boxes are read");
   dev.StopBeacon();
@@ -393,11 +567,29 @@ int main() {
                             jaguar2::ChipVariant::C8822B, cfg);
     mailbox("Jaguar2", *t, hal);
   }
+  failed_switch("Jaguar2", [&](const std::shared_ptr<FakeTransport> &t) {
+    return std::make_unique<jaguar2::HalJaguar2>(
+        RtlAdapter(t, log, cfg), log, jaguar2::ChipVariant::C8822B, cfg);
+  });
+  failed_switch("Jaguar3", [&](const std::shared_ptr<FakeTransport> &t) {
+    return std::make_unique<jaguar3::HalJaguar3>(
+        RtlAdapter(t, log, cfg), log, jaguar3::ChipVariant::C8822C, cfg);
+  });
   {
     auto t = std::make_shared<FakeTransport>();
     jaguar3::HalJaguar3 hal(RtlAdapter(t, log, cfg), log,
                             jaguar3::ChipVariant::C8822C, cfg);
     mailbox("Jaguar3", *t, hal);
+    using Wait = jaguar3::HalJaguar3::H2cWait;
+    for (uint32_t id = 1; id <= 4; ++id)
+      hal.send_h2c_raw(id, 0);
+    const auto hop = [&] { hal.send_h2c_raw(5, 0, Wait::Hop); };
+    const auto quick = took(hop);
+    check(quick >= milliseconds(3) && quick < milliseconds(90), "Jaguar3",
+          "a hop does not wait 3 ms");
+    t->poll_takes = milliseconds(10);
+    check(took(hop) < milliseconds(150), "Jaguar3",
+          "a hop's wait counts tries, not time");
   }
   {
     auto t = std::make_shared<FakeTransport>();

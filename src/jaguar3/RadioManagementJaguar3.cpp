@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <thread>
 #include <utility>
 
@@ -737,10 +738,20 @@ bool RadioManagementJaguar3::fast_retune(uint8_t channel,
         0x1du | (static_cast<uint32_t>(central) << 8) |
         (static_cast<uint32_t>((pri & 0xf) | (bw_code << 4)) << 16) |
         (0x02u << 24); /* IQK_UPDATE_EN; PWR_IDX_UPDATE stays 0 */
-    if (!_send_h2c(msg, 0))
-      return false; /* the firmware is busy: full path */
-    prof.mark("fw");
+    /* Stays if the send throws: the switch may be on its way (if not, the full
+     * path only waits in vain). */
     _fw_sw_pending = central;
+    try {
+      if (!_send_h2c(msg, 0)) {
+        _fw_sw_pending = 0;
+        return false; /* the firmware is busy: full path */
+      }
+    } catch (const std::exception &e) {
+      _logger->warn("Jaguar3: fw channel switch to central {}: {} - full path",
+                    central, e.what());
+      return false;
+    }
+    prof.mark("fw");
     _cw_primed = false; /* the fw rewrites RF18 under the compose cache */
     if (band_change) {
       _last_sco = 0xffffffff;

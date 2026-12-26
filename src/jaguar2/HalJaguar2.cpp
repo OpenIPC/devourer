@@ -1548,26 +1548,47 @@ bool HalJaguar2::fast_set_bandwidth(uint8_t bw) {
 /* A box still unread after the wait is left alone and the command dropped, as rtw88
  * and the vendor driver do: the firmware reads the boxes in turn, and one written
  * over puts it out of step with this counter for the rest of the session. The wait
- * is rtw88's, not the vendor's 100 tries 1 ms apart: only a hop sends here, and it
- * has a full path to take. */
+ * is rtw88's 3 ms, not the vendor's 100: only a hop sends here, and it has a full
+ * path to take. */
 bool HalJaguar2::send_h2c_raw(uint32_t msg, uint32_t msg_ext) {
   const uint8_t box = _h2c_box & 0x3;
   const uint16_t box_reg = static_cast<uint16_t>(0x1d0 + box * 4);
   const uint16_t box_ex_reg = static_cast<uint16_t>(0x1f0 + box * 4);
-  for (int i = 0; (_device.rtw_read8(0x1cc) >> box) & 0x1; ++i) {
-    if (i == 30) {
+  if (_h2c_unsure && (msg & 0xff) == 0x1d)
+    return false;
+  using clock = std::chrono::steady_clock;
+  const auto by = clock::now() + std::chrono::milliseconds(3);
+  for (bool last = false; (_device.rtw_read8(0x1cc) >> box) & 0x1;) {
+    if (last) {
       _logger->warn("Jaguar2: H2C 0x{:02x} dropped, the firmware has not read "
                     "box {} yet", msg & 0xff, box);
       return false;
     }
     std::this_thread::sleep_for(std::chrono::microseconds(100));
+    last = clock::now() >= by; /* one more look, however long the sleep took */
   }
-  /* ext first, msg triggers. After a failed write look whether it arrived: the box
-   * keeps its last command, read or not. If it did not, the firmware still waits at
-   * this box, so stay there. (The same command as four before looks arrived.) */
-  if (!_device.rtw_write32(box_ex_reg, msg_ext) ||
-      (!_device.rtw_write32(box_reg, msg) && _device.rtw_read32(box_reg) != msg))
+  if (!_device.rtw_write32(box_ex_reg, msg_ext)) /* ext first, msg triggers */
     return false;
+  if (!_device.rtw_write32(box_reg, msg)) {
+    /* Did it arrive? Unread, or another command in the box (it keeps its last one):
+     * known. If not, the firmware still waits at this box, so stay there. */
+    bool unread = false, same = true;
+    try {
+      unread = (_device.rtw_read8(0x1cc) >> box) & 0x1;
+      same = unread || _device.rtw_read32(box_reg) == msg;
+    } catch (const std::exception &) {
+    }
+    if (!same)
+      return false;
+    /* Read already, or never there and the same command as four before. If this
+     * counter is now wrong, a later switch can wait in a box and move the radio at
+     * any time: send none until the next bring-up. */
+    if (!unread) {
+      _h2c_unsure = true;
+      _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
+      throw std::runtime_error("the write of an H2C failed, it may have arrived");
+    }
+  }
   _h2c_box = static_cast<uint8_t>((_h2c_box + 1) & 0x3);
   return true;
 }
@@ -1590,9 +1611,19 @@ bool HalJaguar2::fw_channel_switch(uint8_t central, uint8_t pri_ch_idx,
                                               ((bw & 0xf) << 4))
                         << 16) |
                        (0x02u << 24);
-  if (!send_h2c_raw(msg, 0))
-    return false;
+  /* Stays if the send throws: the switch may be on its way (if not, the full path
+   * only waits in vain). */
   _fw_sw_pending = central;
+  try {
+    if (!send_h2c_raw(msg, 0)) {
+      _fw_sw_pending = 0;
+      return false;
+    }
+  } catch (const std::exception &e) {
+    _logger->warn("Jaguar2: fw channel switch to central {}: {} - full path",
+                  central, e.what());
+    return false;
+  }
   /* The firmware rewrites RF18 (and band/AGC state) under the sw caches. */
   _cw_primed = false;
   return true;

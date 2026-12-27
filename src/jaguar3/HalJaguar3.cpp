@@ -715,10 +715,16 @@ void HalJaguar3::config_tx_trim_8822c() {
   if (_variant != ChipVariant::C8822C)
     return;
   _device.phy_set_bb_reg(0x0a70, 0x3ff, 0x3ff);
-  const Trim8822c t = read_trim_8822c([this](uint16_t a) -> uint8_t {
+  bool read = true; /* a read that fails takes a second: only one of them */
+  const Trim8822c t = read_trim_8822c([this, &read](uint16_t a) -> uint8_t {
     uint8_t d = 0xFF;
-    return _device.efuse_OneByteRead(a, &d) ? d : 0xFF;
+    read = read && _device.efuse_OneByteRead(a, &d);
+    return read ? d : 0xFF;
   });
+  if (!read) {
+    _logger->warn("Jaguar3(8822c): the EFUSE does not answer, no TX trims");
+    return;
+  }
   for (int p = 0; p < 2; ++p) {
     auto rf = [this, p](uint8_t addr, uint32_t mask, uint32_t v) {
       _device.phy_set_bb_reg(

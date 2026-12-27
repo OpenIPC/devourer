@@ -27,6 +27,7 @@ struct FakeTransport final : ITransport {
   std::map<int, uint32_t> dw; /* by aligned address */
   std::map<int, uint8_t> efuse;
   std::map<uint32_t, uint32_t> table[2]; /* the gain-trim table per path */
+  int answers = 1000, reads = 0; /* EFUSE reads until it stops answering */
 
   bool is_usb() const override { return false; }
   uint32_t rf(int p, int a) { return dw[(p ? 0x4c00 : 0x3c00) + (a << 2)]; }
@@ -46,6 +47,8 @@ struct FakeTransport final : ITransport {
     d = (d & ~(0xFFu << s)) | static_cast<uint32_t>(v) << s;
     if (a == 0x33 && !(v & 0x80)) { /* EFUSE_CTRL: a read, done at once */
       const int at = static_cast<int>(d >> 8 & 0x3ff);
+      if (++reads > answers)
+        return true;
       d = (d & ~0xFFu) | (efuse.count(at) ? efuse[at] : 0xFFu) | 0x80000000u;
     }
     return true;
@@ -116,6 +119,16 @@ int main() {
     r.t->efuse = {{0x1d6, 0x02}, {0x1d5, 0x04}, {0x1d8, 0x04}};
     r.run(ChipVariant::C8822C);
     expect(r.t->rf(1, 0x60) == 0x54abc, "a missing 5 GHz bias");
+  }
+  {
+    Rig r; /* an EFUSE that stops half way: no trim, and one wait for it */
+    r.t->efuse = {{0x1d4, 0x21}, {0x1ee, 0x43}, {0x1d6, 0x02}, {0x1d8, 0x04}};
+    r.t->answers = 2;
+    r.run(ChipVariant::C8822C);
+    expect(r.t->reads == 3, "no read after the first that failed");
+    expect(r.t->table[0].empty() && r.t->table[1].empty() &&
+               r.t->rf(0, 0x60) == 0x55abc && r.t->rf(1, 0x60) == 0x55abc,
+           "no trim from an EFUSE that does not answer");
   }
   {
     Rig r;

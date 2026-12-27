@@ -102,10 +102,8 @@ std::string printable(const uint8_t *p, size_t n) {
 }
 
 constexpr size_t kReplyHead = 36; /* mt76_connac2_mcu_rxd */
-constexpr uint8_t CMD_TARGET_ADDRESS_LEN = 0x01, CMD_FW_START = 0x02,
-                  CMD_NIC_POWER_CTRL = 0x04,
-                  CMD_PATCH_START = 0x05, CMD_PATCH_FINISH = 0x07,
-                  CMD_PATCH_SEM = 0x10;
+constexpr uint8_t CMD_NIC_POWER_CTRL = 0x04, CMD_PATCH_START = 0x05,
+                  CMD_PATCH_FINISH = 0x07, CMD_PATCH_SEM = 0x10;
 constexpr uint8_t EXT_CHANNEL_SWITCH = 0x08, EXT_EFUSE_BUFFER_MODE = 0x21,
                   EXT_THERMAL_CTRL = 0x2c, EXT_PROTECT_CTRL = 0x3e,
                   EXT_MAC_INIT_CTRL = 0x46, EXT_SET_RX_PATH = 0x4e;

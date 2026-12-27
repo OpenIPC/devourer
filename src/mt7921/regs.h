@@ -100,8 +100,10 @@ constexpr uint32_t MT_MDP_DCR1_MAX_RX_LEN = GENMASK(15, 3);
  * over: 0 for an image that ends in its checksum word, anything for plain data. */
 constexpr uint32_t MT_PDA_ADDR = 0x54000800, MT_PDA_LEN = 0x54000804;
 constexpr uint32_t MT_PDA_STATUS = 0x54000808, MT_PDA_STATUS_DONE = 0x25,
-                   MT_PDA_STATUS_ARMED = 0x04; /* else the bytes missing, from bit 8 */
+                   MT_PDA_STATUS_ARMED = 0x04; /* or never used; else from bit 8 the bytes missing */
 constexpr uint32_t MT_PDA_ERROR = 0x54000814;
+/* The ROM's commands to arm it and to start what it loaded */
+constexpr uint8_t CMD_TARGET_ADDRESS_LEN = 0x01, CMD_FW_START = 0x02;
 /* The chip's own side of the DMA; bit 2: it takes what the host sends. */
 constexpr uint32_t MT_MCU_DMA0_GLO_CFG = 0x54000208, MT_MCU_DMA0_FROM_HOST = BIT(2);
 constexpr uint32_t MT_WTBL_UPDATE = 0x820d4230;

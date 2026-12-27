@@ -19,6 +19,7 @@
 #include "mt7921/regs.h"
 
 using namespace mt7921;
+static constexpr uint8_t CMD_PATCH_SEM_ = 0x10;
 
 static int g_fail = 0;
 #define CHECK(x) \
@@ -36,6 +37,7 @@ struct Card final : PcieBus {
   bool answers = true;
   /* The loader: armed, the bytes it still expects, what came, times armed while busy */
   bool armed = false, stuck = false;
+  bool fresh = false; /* never used, which it says as if it were armed */
   uint32_t left = 0, consumed = 0;
   std::vector<uint8_t> memory;
   int rearmed = 0;
@@ -112,8 +114,10 @@ struct Card final : PcieBus {
       return dma;
     if (a == _fwdl.regs + REG_DMA)
       return consumed;
+    if (a == _cmd.regs + REG_DMA)
+      return reg[_cmd.regs + REG_CPU];
     if (a == MT_PDA_STATUS && !reg.count(a))
-      return armed ? uint32_t{MT_PDA_STATUS_ARMED} : left ? left << 8 | 0x20 : 0x25;
+      return armed || fresh ? uint32_t{MT_PDA_STATUS_ARMED} : left ? left << 8 | 0x20 : 0x25;
     if (a == MT_WFSYS_SW_RST_B && now_us() < up_at)
       return reg[a] & ~WFSYS_SW_INIT_DONE;
     if (a == MT_CONN_ON_MISC) /* the ROM's MCU, idle a while after a reset */
@@ -156,6 +160,21 @@ struct Card final : PcieBus {
       if (last) part = 0, sent++;
       dma = (dma + 1) % _rx_event.n;
     }
+  }
+  /* The ROM's command `cid` in the ring, and its answer in the event ring, or none. */
+  void told(uint8_t cid, uint8_t seq, bool answered) {
+    uint8_t m[76] = {};
+    m[36] = cid, m[39] = seq;
+    CHECK(PcieBus::send_command(m, sizeof m));
+    if (!answered) return;
+    event(seq);
+  }
+  void event(uint8_t seq, uint32_t type = PKT_RX_EVENT) {
+    uint8_t *p = _rx_event.buf + size_t{dma} * _rx_event.buf_size;
+    const uint32_t w = PREP(RXD0_PKT_TYPE, type);
+    memcpy(p, &w, 4);
+    p[29] = seq;
+    dma = (dma + 1) % _rx_event.n;
   }
   /* The other process's copy of this object is as old as the fork. */
   void as_forked() {
@@ -294,6 +313,41 @@ static void loads() {
   CHECK(!c.rearmed && c.finish_load(0) == 0);
   CHECK(!c.load(0, d.data(), 100) && !c.load(0, d.data(), 0) && !c.load(0, nullptr, 128) &&
         !c.load(0, d.data(), c.max_load() + 128));
+  /* Not armed by anybody: it is left alone. */
+  for (int k = 0; k < 4; k++) {
+    Card f;
+    f.fresh = true;
+    if (k > 0) f.told(CMD_PATCH_SEM_, 4, true);
+    if (k > 1) f.told(CMD_TARGET_ADDRESS_LEN, 5, false);
+    if (k > 2) f.event(5, PKT_TXRX_NOTIFY); /* not an answer */
+    const size_t n = f.order.size();
+    CHECK(f.finish_load(0x02044000) == 0 && f.order.size() == n);
+  }
+  for (int after : {0, 1, 5}) { /* By the ROM, which has said so, and perhaps more since. */
+    Card f;
+    f.told(CMD_PATCH_SEM_, 4, true);
+    f.told(CMD_TARGET_ADDRESS_LEN, 5, true);
+    for (int k = 0; k < after; k++) f.event(0);
+    f.armed = true;
+    f.as_forked();
+    CHECK(f.finish_load(0x02044000) == 128 && !f.left && !f.armed);
+  }
+  { /* A program runs, and was sent a command of its own since: the host may have armed it. */
+    Card f;
+    f.wr(MT_PDA_ADDR, 0);
+    f.wr(MT_PDA_LEN, 128);
+    CHECK(f.send_firmware(d.data(), 128));
+    f.told(0x77, 3, true);
+    f.wr(MT_PDA_ADDR, 0);
+    f.wr(MT_PDA_LEN, 8192);
+    CHECK(f.finish_load(0) == 128 && !f.left && !f.armed);
+  }
+  { /* Before anything was loaded, by a program started some other way */
+    Card f;
+    f.told(CMD_FW_START, 7, false);
+    f.wr(MT_PDA_ADDR, 0);
+    CHECK(f.finish_load(0) == 128 && !f.armed);
+  }
   /* Told to expect 8 KiB, given none, half, or all of it but the last word. */
   for (uint32_t given : {0u, 4096u, 8188u}) {
     c.wr(MT_PDA_ADDR, 0x02044000);

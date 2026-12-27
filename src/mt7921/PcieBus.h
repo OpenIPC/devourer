@@ -93,7 +93,8 @@ public:
   bool take_over_events();
   /* The loader waits for the rest of a transfer even through a reset, and then no driver
    * gets a command through. Sends what is missing, as zeros. The bytes that were, or -1:
-   * it can't, or, before the first download after start(), there is nothing to finish.
+   * it can't. Whether the loader was armed at all it sees from the last command, for its
+   * status is the same before its first download: armed then, it takes 32 bytes and hangs.
    * `spare`: where 128 bytes may go if it was armed and had no data yet. */
   int finish_load(uint32_t spare);
   /* End what start() began, however far it got. False: the chip doesn't answer. It is
@@ -142,6 +143,7 @@ private:
   void rom_idle();
   bool out_of_reset();
   bool loader_idle(int ms);
+  bool loader_told();
   bool wfsys_reset();
   bool push(Ring &r, const uint8_t *buf, size_t len);
   int poll_ring(Ring &r, const RxFn &fn);

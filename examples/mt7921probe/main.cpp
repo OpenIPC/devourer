@@ -18,9 +18,10 @@
  * on the card through the boot ROM and checks what it answers, what the host loads into
  * its memory and every word it streams back (--count 0: until a signal). A second
  * process with the same card waits beside it and puts the card in order if it dies.
- * --kill makes it die, after so many milliseconds or at a point: rom (ready), loading
- * (the loader armed by the ROM, without data), loaded, armed or half (a transfer of the
- * host's without data, or half sent), stream, stop (in the reset).
+ * --kill makes it die, after so many milliseconds or at a point: rom (ready), unarmed
+ * (about to load), loading (the loader armed by the ROM, without data), loaded, armed
+ * or half (a transfer of the host's without data, or half sent), stream, stop (in the
+ * reset).
  * Then everything runs once more.
  *
  * It stops when the chip reports more than --max-power (half dBm, default 26 =
@@ -79,7 +80,7 @@ struct Args {
 int usage() {
   fprintf(stderr,
           "usage: mt7921probe --bdf B rom|program [--count BLOCKS] [--events N]\n"
-          "  [--kill rom|loading|loaded|armed|half|stream|stop|MS] [--corrupt]\n"
+          "  [--kill rom|unarmed|loading|loaded|armed|half|stream|stop|MS] [--corrupt]\n"
           "       mt7921probe --bdf B --fw DIR id|rx|tx|hop [--channel N] [--6g]\n"
           "  [--bw 20|40|80|160] [--seconds N] [--rates R,R..] [--count N]\n"
           "  [--len N] [--gap-us N] [--power N] [--spe N] [--queue N]\n"
@@ -120,7 +121,7 @@ bool parse(int argc, char **argv, Args &a) {
     else if (s == "--phase0") a.phase0 = n;
     else return false;
   }
-  const bool known = a.kill == "rom" || a.kill == "loading" ||
+  const bool known = a.kill == "rom" || a.kill == "unarmed" || a.kill == "loading" ||
                      a.kill == "loaded" || a.kill == "armed" ||
                      a.kill == "half" || a.kill == "stream" || a.kill == "stop";
   if (a.cmd == "rom" || a.cmd == "program")
@@ -520,6 +521,7 @@ bool run_program(ProbeBus &bus, Chip &chip, const Args &a, const std::string &ki
   bus.wr(kMailbox + kMbNonce, nonce);
   const int64_t t = now_us();
   stage(kLoading);
+  die_at("unarmed", kill);
   bus.die_loading = kill == "loading" && !g_stop;
   if (!chip.load_program(entry, kProgram, sizeof kProgram)) return false;
   die_at("loaded", kill);
@@ -564,8 +566,6 @@ bool clean_up(PcieBus &bus) {
       }
     }
     missing = bus.finish_load(kData);
-    /* Before its first download the loader says nothing that finish_load() knows. */
-    if (at == kLoading && missing < 0) missing = 0;
   }
   bool ok = at == kOpened || bus.halt();
   /* A start or a stop that was cut off: once more, undisturbed. */

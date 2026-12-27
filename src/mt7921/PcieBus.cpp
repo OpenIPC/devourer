@@ -351,6 +351,7 @@ bool PcieBus::start() {
   program(_tx, false);
   program(_fwdl, false);
   program(_cmd, false);
+  memset(_cmd.buf, 0, size_t{_cmd.n} * _cmd.buf_size); /* loader_told() looks there */
   program(_rx_event, true);
   program(_rx_data, true);
   program(_rx_wa, true);
@@ -536,11 +537,41 @@ bool PcieBus::load(uint32_t addr, const uint8_t *data, size_t len) {
   return loader_idle(500);
 }
 
+/* Has anybody armed the loader since start()? Yes if it has taken data, or a program was
+ * started: a host may arm it then. Else only the ROM can, and has if it answered the
+ * command to. The memory of both rings is shared with the process that sent it. */
+bool PcieBus::loader_told() {
+  const uint32_t cpu = rr(_cmd.regs + REG_CPU) % _cmd.n;
+  const uint8_t *m = _cmd.buf + size_t{(cpu + _cmd.n - 1) % _cmd.n} * _cmd.buf_size;
+  if (rr(_fwdl.regs + REG_DMA) || m[36] == CMD_FW_START)
+    return true;
+  if (m[36] != CMD_TARGET_ADDRESS_LEN)
+    return false;
+  for (const int64_t end = now_us() + 100000;;) {
+    const bool late = now_us() > end;
+    /* Not only the last: another event may follow. 14 back at most, for the numbers
+     * repeat after 15; the ring began at 0 and can't have gone round by then. */
+    const uint32_t dma = rr(_rx_event.regs + REG_DMA) % _rx_event.n;
+    for (uint32_t k = 1; k <= std::min(dma, 14u); k++) {
+      const uint8_t *p = _rx_event.buf + size_t{dma - k} * _rx_event.buf_size;
+      uint32_t rxd0;
+      memcpy(&rxd0, p, 4);
+      if (GET(RXD0_PKT_TYPE, rxd0) == PKT_RX_EVENT && p[29] == m[39])
+        return true;
+    }
+    if (late)
+      return false;
+    sleep_us(100);
+  }
+}
+
 int PcieBus::finish_load(uint32_t spare) {
   if (!out_of_reset())
     return -1;
   if (loader_idle(2))
     return 0; /* and the direction stays as the program has it */
+  if (rr(MT_PDA_STATUS) == MT_PDA_STATUS_ARMED && !loader_told())
+    return 0;
   wr(MT_MCU_DMA0_GLO_CFG, rr(MT_MCU_DMA0_GLO_CFG) | MT_MCU_DMA0_FROM_HOST);
   const uint32_t cpu = rr(_fwdl.regs + REG_CPU);
   if (!wait(_fwdl.regs + REG_DMA, ~0u, cpu, 300))

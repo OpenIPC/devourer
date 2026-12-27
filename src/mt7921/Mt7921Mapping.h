@@ -11,6 +11,7 @@
 #include "RadiotapTxFlags.h" /* pulls ieee80211_radiotap.h in as C */
 #include "RxPacket.h"
 #include "TxMode.h"
+#include "TxReport.h"
 #include "mt7921/Chip.h"
 #include "mt7921/regs.h"
 
@@ -96,11 +97,27 @@ inline bool rate_from_tx_mode(const devourer::TxMode &m, Rate &r) {
   return rate_valid(r);
 }
 
+/* TxOptions::tag: a counter in the low byte, then the rate, then these. */
+constexpr uint32_t kTagGroup = BIT(16), kTagReport = BIT(17);
+
+/* What the 802.11 header itself says about an ACK: none is sent for a group
+ * address, for QoS data with another ack policy than Normal, or for Action No Ack.
+ * `f`: a frame that Chip::header_len takes. */
+inline bool header_wants_ack(const uint8_t *f) {
+  const uint32_t type = f[0] >> 2 & 3, sub = f[0] >> 4;
+  if (f[4] & 1)
+    return false;
+  if (type == 2 && (sub & 8))
+    return !(f[(f[1] & 3) == 3 ? 30 : 24] & 0x60);
+  return !(type == 0 && sub == 14);
+}
+
 struct TxRequest {
   Rate rate;             /* valid when has_rate */
   bool has_rate = false; /* false: the caller's default applies */
   int power_db = 0;      /* DBM_TX_POWER: a delta, 0 when absent */
   uint32_t mhz = 0;      /* CHANNEL's frequency, 0 when absent */
+  bool no_ack = false;   /* TX_FLAGS: don't wait for one */
 };
 
 /* The radiotap header in front of an injected frame. Returns its length, or 0
@@ -136,6 +153,9 @@ inline size_t parse_radiotap(const uint8_t *p, size_t len, TxRequest &out) {
       continue;
     case IEEE80211_RADIOTAP_DBM_TX_POWER:
       out.power_db = static_cast<int8_t>(a[0]);
+      continue;
+    case IEEE80211_RADIOTAP_TX_FLAGS:
+      out.no_ack = a[0] & IEEE80211_RADIOTAP_F_TX_NOACK;
       continue;
     case IEEE80211_RADIOTAP_MCS: {
       const devourer::RadiotapMcsField f = devourer::decode_radiotap_mcs_field(a);
@@ -215,6 +235,33 @@ inline int power_steps(int session_steps, int frame_db) {
   return s > 0 ? 0 : s < kPowerStepsMin ? kPowerStepsMin : s;
 }
 
+/* tx.be_aifs_us in whole slots, rounded up: 16 us + 0..15 x 9, 151 us at most. */
+constexpr uint32_t be_aifsn(int us) {
+  const int n = us <= 16 ? 0 : (us - 16 + 8) / 9;
+  return static_cast<uint32_t>(n > 15 ? 15 : n);
+}
+/* tx.be_cw as a window that exists (2^n - 1), rounded down. */
+constexpr uint32_t be_window(int cw) {
+  uint32_t w = 0;
+  while (w < 1023 && 2 * w + 1 <= static_cast<uint32_t>(cw))
+    w = 2 * w + 1;
+  return w;
+}
+
+/* What the chip says of a frame it gives back. The frame's DESC_RATE is the final
+ * rate too: a retry goes out at the frame's own. */
+inline devourer::TxReport to_report(const TxDone &d) {
+  devourer::TxReport r;
+  r.valid = true;
+  r.bmc = d.tag & kTagGroup;
+  r.state = d.status ? 1 : 0;
+  const uint32_t again = d.attempts ? d.attempts - 1 : 0;
+  r.data_retries = static_cast<uint8_t>(again > 255 ? 255 : again);
+  r.final_rate = static_cast<uint8_t>(d.tag >> 8);
+  r.sw_define = static_cast<uint8_t>(d.tag);
+  return r;
+}
+
 /* ---- receive ----------------------------------------------------------- */
 
 inline uint8_t rssi_to_raw(int dbm) { /* rx_pkt_attrib: dBm + 110 */
@@ -224,7 +271,7 @@ inline uint8_t rssi_to_raw(int dbm) { /* rx_pkt_attrib: dBm + 110 */
 
 /* DESC_RATE numbering up to VHT; HE as the 9-bit AX code Kestrel reports
  * (0x180 | (nss-1) << 4 | mcs). 0 for what names no rate. */
-inline uint16_t desc_rate(const RxFrame &f) {
+template <class F> uint16_t desc_rate(const F &f) { /* RxFrame or Rate */
   switch (f.mode) {
   case PHY_CCK:
     return static_cast<uint16_t>(f.idx & 3);

@@ -94,9 +94,9 @@ register access, sync transfers, the async rings):
 
 A third is PCIe and shares nothing with those two: **MT7921 / MT7922**
 (`src/mt7921/`, `DEVOURER_MT7921`, Linux/vfio): 2T2R 11ax, TX and RX at
-20/40/80 MHz, no ACK or retransmission. It opens by PCI address
-(`WiFiDriver::CreateRadioMt7921`; `DEVOURER_PCIE_BDF` in the demos) and does not
-use `PcieTransport` or need `DEVOURER_PCIE`. `docs/mt7921.md`.
+20/40/80 MHz, a hardware ACK responder, retransmission and TX reports. It opens
+by PCI address (`WiFiDriver::CreateRadioMt7921`; `DEVOURER_PCIE_BDF` in the demos)
+and does not use `PcieTransport` or need `DEVOURER_PCIE`. `docs/mt7921.md`.
 
 Naming traps: **RTL8821AU is Jaguar1** (not Jaguar2, despite the Jaguar2
 RTL8821C's similar name); RTL8822**B**U (Jaguar2) ≠ RTL8822**C**U (Jaguar3);

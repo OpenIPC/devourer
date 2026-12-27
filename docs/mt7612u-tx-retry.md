@@ -266,7 +266,7 @@ retry limit says. `build_stream_radiotap(mode)` sets NOACK - correct for the
 broadcast FPV downlink, where nothing ACKs.
 `build_stream_radiotap(mode, /*no_ack=*/false)` builds the same header with
 NOACK clear, for unicast to a peer that ACKs. Group-addressed frames must keep
-NOACK. Only the MT7612U reads the bit (`src/RadiotapBuilder.h`).
+NOACK. Only the MediaTek backends read the bit (`src/RadiotapBuilder.h`).
 
 What the difference is worth, measured with the MT7612U sending unicast data
 to an RTL8812CU peer operating as an AP that ACKs (ch36, 6M, 2 Mbit/s, 30 s,

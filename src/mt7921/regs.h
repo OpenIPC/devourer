@@ -105,12 +105,16 @@ constexpr uint32_t MT_DMA_DCR0_RXD_G5_EN = BIT(23);
 constexpr uint32_t MT_WTBLOFF_TOP_RSCR = 0x820e9008;
 constexpr uint32_t MT_MIB_SCR1 = 0x820ed004;
 
+/* TX-free event, one word per frame */
+constexpr uint32_t TX_FREE_COUNT = GENMASK(12, 0); /* times sent */
+constexpr uint32_t TX_FREE_STATUS = GENMASK(14, 13);
+
 /* TXD */
 constexpr uint32_t TXD0_Q_IDX = GENMASK(31, 25);
 constexpr uint32_t TXD0_PKT_FMT = GENMASK(24, 23);
 constexpr uint32_t TXD0_TX_BYTES = GENMASK(15, 0);
 constexpr uint32_t TX_TYPE_CT = 0, TX_TYPE_SF = 1, TX_TYPE_CMD = 2;
-constexpr uint32_t LMAC_ALTX0 = 0x10;
+constexpr uint32_t LMAC_BE = 1, LMAC_ALTX0 = 0x10; /* best effort; management */
 constexpr uint32_t MCU_PORT_RX_Q0 = 0x20;
 constexpr uint32_t TXD1_LONG_FORMAT = BIT(31);
 constexpr uint32_t TXD1_HDR_FORMAT = GENMASK(17, 16);
@@ -128,6 +132,7 @@ constexpr uint32_t TXD3_SN_VALID = BIT(31);
 constexpr uint32_t TXD3_BA_DISABLE = BIT(28);
 constexpr uint32_t TXD3_SEQ = GENMASK(27, 16);
 constexpr uint32_t TXD3_REM_TX_COUNT = GENMASK(15, 11);
+constexpr uint32_t TX_TRIES_MAX = 30; /* of REM_TX_COUNT; mt76 sends 31 with beacons only */
 constexpr uint32_t TXD3_NO_ACK = BIT(0);
 constexpr uint32_t TXD5_TX_STATUS_HOST = BIT(10);
 constexpr uint32_t TXD5_PID = GENMASK(7, 0);

@@ -1854,6 +1854,10 @@ if(DEVOURER_MT7921)
     add_executable(Mt7921CoreSelftest tests/mt7921_core_selftest.cpp)
     target_link_libraries(Mt7921CoreSelftest PRIVATE devourer)
     add_test(NAME mt7921_core COMMAND Mt7921CoreSelftest)
+    # The radio class on a modelled chip: peers, address, reports, waits.
+    add_executable(Mt7921RadioSelftest tests/mt7921_radio_selftest.cpp)
+    target_link_libraries(Mt7921RadioSelftest PRIVATE devourer)
+    add_test(NAME mt7921_radio COMMAND Mt7921RadioSelftest)
 endif()
 
 # Headless guard for the adapter-health classifier + EFUSE-stability probe

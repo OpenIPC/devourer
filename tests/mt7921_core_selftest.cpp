@@ -25,7 +25,7 @@ static int g_fail = 0;
 
 /* Records what the core sends and answers every command. */
 struct FakeBus final : Bus {
-  uint32_t txd[8] = {};
+  uint32_t txd[8] = {}, tag = 0; /* tag: without the core's own bits */
   int left = 0;
   uint8_t temp = 0;   /* in every answer that isn't unified */
   bool twice = false; /* each answer again at once, with another value */
@@ -59,11 +59,18 @@ struct FakeBus final : Bus {
     return true;
   }
   bool send_firmware(const uint8_t *, size_t) override { return true; }
-  bool send_frame(const uint32_t t[8], const uint8_t *, size_t) override {
+  bool send_frame(const uint32_t t[8], const uint8_t *, size_t, uint32_t g) override {
     memcpy(txd, t, 32);
+    tag = g & 0x0fffffff;
+    if (hold)
+      held.push_back(g);
+    else if (on_tx_done)
+      on_tx_done({g, 0, 1});
     return true;
   }
-  size_t frames_in_flight() const override { return 0; }
+  bool hold = false;          /* frames stay in flight */
+  std::vector<uint32_t> held; /* their tags */
+  size_t frames_in_flight() const override { return held.size(); }
   int poll(const RxFn &fn) override {
     if (rx.empty()) return 0;
     std::vector<uint8_t> p = rx;
@@ -245,7 +252,8 @@ static std::string zeros(size_t n) { return std::string(2 * n, '0'); }
 static void commands() {
   FakeBus bus;
   Chip chip(bus);
-  CHECK(chip.monitor(149, 80, false));
+  CHECK(!chip.is_own(chip.mac()));
+  CHECK(chip.monitor(149, 80, false) && chip.is_own(chip.mac()));
   CHECK(bus.sent.size() == 9);
   SAME(cmd(bus, 0, false), "ed4e:9595000203000000000001" + zeros(65));
   SAME(cmd(bus, 1, true), "01:00000000" "00000c00" "01" "00" + zeros(6));
@@ -375,10 +383,184 @@ static void refusals() {
   }
 }
 
+/* Frames that want an ACK: the descriptor, and the peer's table entry before it. */
+static void acknowledged() {
+  static constexpr uint8_t STA_REC = 0x03, DEV_INFO = 0x01;
+  FakeBus bus;
+  Chip chip(bus);
+  std::vector<uint8_t> f(100, 0);
+  f[0] = 0x08;
+  f[4] = 0x02; f[9] = 0x11; /* unicast, to ...:11 */
+  TxOptions o;
+  const uint32_t *t = bus.txd;
+  const auto entry = [&] { return GET(TXD1_WLAN_IDX, t[1]); };
+
+  /* Without: nothing sent to the firmware, and the bit that stops RTS and retries. */
+  CHECK(chip.send(f.data(), f.size(), o) && bus.sent.empty() && entry() == 0);
+  CHECK((t[2] & TXD2_MULTICAST) && (t[3] & TXD3_NO_ACK) &&
+        GET(TXD3_REM_TX_COUNT, t[3]) == 1);
+
+  o.ack = true;
+  o.tries = 8;
+  o.tag = 77;
+  CHECK(chip.send(f.data(), f.size(), o) && bus.tag == 77);
+  CHECK(!(t[2] & TXD2_MULTICAST) && !(t[3] & TXD3_NO_ACK) && (t[2] & TXD2_FIX_RATE) &&
+        GET(TXD3_REM_TX_COUNT, t[3]) == 8 && entry() == 1);
+  CHECK(bus.sent.size() == 1 && bus.sent[0][34] == STA_REC);
+  /* The peer's address, in the station record and in the table entry inside it. */
+  if (!bus.sent.empty() && bus.sent[0].size() == 48 + 108) {
+    const uint8_t *q = &bus.sent[0][48];
+    CHECK(q[1] == 1 && q[2] == 3 && !memcmp(q + 8 + 12, &f[4], 6));
+    CHECK(q[8 + 20] == 0x19 && q[8 + 20 + 21] == 2); /* HE, 16 us extension */
+    CHECK(q[56] == 0x0d && q[58] == 52 && q[60] == 1 && q[61] == 1 && q[62] == 3);
+    CHECK(q[68] == 0 && q[70] == 20 && !memcmp(q + 72, &f[4], 6) && q[78] == 0);
+  } else {
+    CHECK(!"the peer record has another size");
+  }
+  /* mt76's sta_req_hdr, sta_rec_basic, sta_rec_he_v2 and sta_rec_wtbl with
+   * wtbl_generic, wtbl_rx and wtbl_hdr_trans in it. */
+  SAME(cmd(bus, 0, true),
+       "03:0001030001000000"
+       "0000140001000100" "02010100" "020000000011" "0300"
+       "19001c00" "000000000000" "0420000000000000008000" "02" "faffffffffff"
+       "0d003400" "01010300" "00000000"
+       "00001400" "020000000011" "000000010000" "0100" "0000"
+       "01000c00" "0000010100000000"
+       "06000800" "00010100");
+  CHECK(chip.send(f.data(), f.size(), o) && bus.sent.size() == 1); /* known now */
+  f[4] = 0x01; /* a group address is never acknowledged */
+  CHECK(chip.send(f.data(), f.size(), o) && bus.sent.size() == 1 && entry() == 0);
+  CHECK((t[2] & TXD2_MULTICAST) && (t[3] & TXD3_NO_ACK));
+  f[4] = 0x02;
+  /* Eight peers fit; the ninth takes the place of the one unused the longest. */
+  for (uint8_t i = 2; i <= 8; i++) {
+    f[9] = i;
+    CHECK(chip.send(f.data(), f.size(), o) && entry() == i);
+  }
+  f[9] = 0x11;
+  CHECK(chip.send(f.data(), f.size(), o) && entry() == 1 && bus.sent.size() == 8);
+  f[9] = 0x99;
+  CHECK(chip.send(f.data(), f.size(), o) && entry() == 2 && bus.sent.size() == 9);
+  f[9] = 3;
+  CHECK(chip.send(f.data(), f.size(), o) && entry() == 3 && bus.sent.size() == 9);
+  /* An entry that frames in flight name is not replaced: 4, the longest unused, is
+   * passed over for 5. */
+  using P = Chip::PeerState;
+  uint32_t told = 0;
+  chip.on_tx_done = [&](const TxDone &d) { told = d.tag; };
+  bus.hold = true;
+  f[9] = 4;
+  CHECK(chip.send(f.data(), f.size(), o) && entry() == 4);
+  for (uint8_t i : {5, 6, 7, 8, 0x11, 0x99, 3}) {
+    f[9] = i;
+    CHECK(chip.add_peer(&f[4]) == P::Ready);
+  }
+  f[9] = 0x77;
+  CHECK(chip.add_peer(&f[4]) == P::Ready && bus.sent.size() == 10);
+  CHECK(chip.send(f.data(), f.size(), o) && entry() == 5);
+  /* All eight in flight: a ninth waits, a known one goes on. */
+  for (uint8_t i : {6, 7, 8, 0x11, 0x99, 3}) {
+    f[9] = i;
+    CHECK(chip.send(f.data(), f.size(), o));
+  }
+  f[9] = 0x66;
+  CHECK(chip.add_peer(&f[4]) == P::Busy && !chip.send(f.data(), f.size(), o));
+  CHECK(bus.sent.size() == 10);
+  f[9] = 3;
+  CHECK(chip.send(f.data(), f.size(), o) && entry() == 3);
+  bus.on_tx_done({bus.held[1], 0, 1}); /* the one to 0x77 */
+  CHECK(told == 77);                   /* the caller's tag, without the entry */
+  f[9] = 0x66;
+  CHECK(chip.add_peer(&f[4]) == P::Ready && chip.send(f.data(), f.size(), o) &&
+        entry() == 5);
+  for (uint32_t g : std::vector<uint32_t>(bus.held.begin() + 2, bus.held.end()))
+    bus.on_tx_done({g, 0, 1});
+  bus.on_tx_done({bus.held[0], 0, 1});
+  bus.held.clear();
+  bus.hold = false;
+  /* A refused one is not remembered. */
+  bus.fail = STA_REC;
+  f[9] = 0x55;
+  CHECK(chip.add_peer(&f[4]) == P::Refused && !chip.send(f.data(), f.size(), o));
+  bus.fail = 0;
+  CHECK(chip.add_peer(&f[4]) == P::Ready && chip.send(f.data(), f.size(), o));
+
+  /* The address the chip answers for; a refusal keeps the old one. */
+  const uint8_t a[6] = {2, 1, 2, 3, 4, 5}, b[6] = {2, 9, 9, 9, 9, 9};
+  bus.sent.clear();
+  CHECK(chip.set_address(a) && chip.is_own(a));
+  CHECK(bus.sent.size() == 1 && bus.sent[0][34] == DEV_INFO &&
+        !memcmp(&bus.sent[0][48 + 10], a, 6));
+  /* A bring-up goes back to the card's own, none on this one. */
+  CHECK(chip.monitor(149, 20, false) && chip.is_own(chip.mac()) && !chip.is_own(a));
+  CHECK(chip.set_address(a));
+  bus.fail = DEV_INFO;
+  CHECK(!chip.set_address(b) && chip.is_own(a));
+  bus.fail = 0;
+
+  /* Which headers want one. */
+  uint8_t h[32] = {0x08, 0, 0, 0, 2};
+  CHECK(header_wants_ack(h));
+  h[0] = 0x88; /* QoS data, ack policy Normal, then No Ack */
+  CHECK(header_wants_ack(h));
+  h[24] = 0x20;
+  CHECK(!header_wants_ack(h));
+  h[1] = 3; /* four addresses: the QoS field is six bytes further on */
+  CHECK(header_wants_ack(h));
+  h[30] = 0x20;
+  CHECK(!header_wants_ack(h));
+  h[0] = 0xd0, h[1] = 0; /* Action, Action No Ack */
+  CHECK(header_wants_ack(h));
+  h[0] = 0xe0;
+  CHECK(!header_wants_ack(h));
+  h[0] = 0x08, h[4] = 1;
+  CHECK(!header_wants_ack(h));
+
+  /* BE is entry 0 of four, in slots. */
+  bus.sent.clear();
+  CHECK(chip.set_be_access(5, 15, 15) && bus.sent.size() == 1);
+  if (bus.sent.size() == 1 && bus.sent[0].size() == 64 + 44) {
+    const uint8_t *q = &bus.sent[0][64];
+    CHECK(q[0] == 15 && q[2] == 15 && q[4] == 0 && q[6] == 5);
+    SAME(cmd(bus, 0, false), "1d00:"
+         "0f000f00000005000000" "0f00ff03000007000000"
+         "07000f005e0002000000" "030007002f0002000000" "00010000");
+  } else {
+    CHECK(!"the access command has another size");
+  }
+
+  static const struct { int us; uint32_t n; } fs[] = {
+      {0, 0}, {16, 0}, {17, 1}, {25, 1}, {26, 2}, {43, 3}, {61, 5}, {151, 15}, {255, 15}};
+  for (const auto &x : fs)
+    CHECK(be_aifsn(x.us) == x.n);
+  static const struct { int cw; uint32_t w; } ws[] = {
+      {0, 0}, {1, 1}, {2, 1}, {3, 3}, {14, 7}, {15, 15}, {1023, 1023}, {5000, 1023}};
+  for (const auto &x : ws)
+    CHECK(be_window(x.cw) == x.w);
+
+  devourer::TxReport r = to_report({0x0f23, 0, 1});
+  CHECK(r.valid && r.state == 0 && !r.bmc && r.data_retries == 0 &&
+        r.final_rate == 0x0f && r.sw_define == 0x23);
+  r = to_report({kTagGroup | kTagReport, 1, 8});
+  CHECK(r.state == 1 && r.bmc && r.data_retries == 7);
+  CHECK(to_report({0, 0, 0}).data_retries == 0 &&
+        to_report({0, 1, 0x1fff}).data_retries == 255);
+
+  /* The NOACK flag, as build_stream_radiotap sets it. */
+  for (bool no_ack : {false, true}) {
+    std::vector<uint8_t> p = devourer::build_stream_radiotap(
+        devourer::parse_tx_mode_str("MCS3"), no_ack);
+    p.resize(p.size() + 24);
+    TxRequest q;
+    CHECK(parse_radiotap(p.data(), p.size(), q) && q.no_ack == no_ack);
+  }
+}
+
 int main() {
   refusals();
   commands();
   descriptors();
+  acknowledged();
   translations();
   Rate r;
   CHECK(parse_rate("6M", r) && r.mode == PHY_OFDM && r.idx == 11);

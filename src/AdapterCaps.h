@@ -49,7 +49,10 @@ enum class ChipGeneration : uint8_t {
   /* MediaTek mt76x0 MAC (MT7610U / MT7630U / MT7650U, 1T1R 11ac USB). Same
    * vendor-request and in-band MCU plane as Mt7612u, different PHY, RF and
    * firmware; a separate backend (src/mt76x0u). */
-  Mt76x0u
+  Mt76x0u,
+  /* MediaTek Connac2 (MT7921 / MT7922, 2T2R 802.11ax). Command and descriptor
+   * formats share nothing with the two above (src/mt7921). */
+  Mt7921
 };
 
 inline const char *generation_name(ChipGeneration g) {
@@ -68,6 +71,8 @@ inline const char *generation_name(ChipGeneration g) {
     return "mt7612u";
   case ChipGeneration::Mt76x0u:
     return "mt76x0u";
+  case ChipGeneration::Mt7921:
+    return "mt7921";
   default:
     return "unknown";
   }
@@ -106,10 +111,12 @@ inline uint8_t bw_mask_for_generation(ChipGeneration g) {
   /* MT76x0U: 20/40 only. The silicon does 80 MHz too (mt76x0/phy.c handles
    * NL80211_CHAN_WIDTH_80), but the backend ports 20/40 and refuses 80; like
    * the RTL8733B arm, the mask is what devourer serves, not the datasheet. */
+  /* MT7921/MT7922: 20/40/80. The MT7922 also does 160 MHz; not ported. */
   return g == ChipGeneration::Rtl8733b ? (kBw10 | kBw20 | kBw40)
          : g == ChipGeneration::Jaguar1  ? ac
          : g == ChipGeneration::Mt7612u  ? ac
          : g == ChipGeneration::Mt76x0u  ? (kBw20 | kBw40)
+         : g == ChipGeneration::Mt7921   ? ac
          : g == ChipGeneration::Unknown ? 0
                                         : (ac | kBw5 | kBw10);
 }

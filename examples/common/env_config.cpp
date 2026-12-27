@@ -245,6 +245,10 @@ devourer::DeviceConfig devourer_config_from_env() {
   if (const char *e = env_str("DEVOURER_MT76X0U_TUNE_TWICE"))
     cfg.mt76x0u.tune_twice = std::strcmp(e, "1") == 0;
 
+  /* ---- MediaTek MT7921 / MT7922 ---- */
+  if (const char *e = env_str("DEVOURER_MT7921_FW_DIR"))
+    cfg.mt7921.firmware_dir = std::string(e);
+
   /* ---- tuning ---- */
   /* Defaults ON, so this reads the negation: only an explicit 0 disables it. */
   if (const char *e = env_str("DEVOURER_TEARDOWN_POWER_DOWN"))

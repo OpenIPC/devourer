@@ -849,6 +849,14 @@ int main(int argc, char **argv) {
 
   WiFiDriver wifi_driver{logger};
   std::unique_ptr<IRadio> owned_device;
+#if defined(DEVOURER_HAVE_MT7921)
+  if (pcie_bdf)
+    owned_device = wifi_driver.CreateRadioMt7921(pcie_bdf,
+                                                 devourer_config_from_env());
+#endif
+  if (owned_device) {
+    /* a MediaTek card: it opens itself at InitWrite */
+  } else
 #if defined(DEVOURER_HAVE_PCIE)
   if (pcie_bdf) {
     auto transport = devourer::PcieTransport::Open(
@@ -864,7 +872,8 @@ int main(int argc, char **argv) {
 #endif
   {
     if (pcie_bdf) {
-      logger->error("DEVOURER_PCIE_BDF set but this build has DEVOURER_PCIE=OFF");
+      logger->error("DEVOURER_PCIE_BDF: no such card, or no driver for it in "
+                    "this build (DEVOURER_PCIE is OFF)");
       return 1;
     }
     owned_device = wifi_driver.CreateRadio(handle, nullptr, usb_lock,
@@ -1474,6 +1483,7 @@ int main(int argc, char **argv) {
   size_t stdin_max = 4096;
   long stdin_bodies = 0;
   bool stdin_done = false, stdin_truncated = false;
+  bool hop_failed = false;
   if (stdin_src) {
     /* Each of these either writes into the caller's body or replays one, and
      * a silently duplicated FEC shard is worse to a decoder than a lost one. */
@@ -2382,27 +2392,35 @@ int main(int argc, char **argv) {
       }
       auto sw0 = std::chrono::steady_clock::now();
       const char *mode = nullptr;
-      if (hop_radiotap) {
-        /* Library retunes from the CHANNEL field on the next send_packet; the
-         * 802.11 body is beacon_frame past its 10-byte radiotap. */
-        tx_buf = build_frame_with_channel(devourer::chan_to_freq(ch),
-                                          beacon_frame + 10,
-                                          sizeof(beacon_frame) - 10);
-        mode = "radiotap";
-      }
-      else if (hop_fast) {
-        /* IRadio virtual: every generation implements the lean fast path
-         * (cached RF18 write + on-change constants, with the internal
-         * band-change fallback to the full set). */
-        rtlDevice->FastRetune(static_cast<uint8_t>(ch),
-                              /*cache_rf=*/hop_fast != 2);
-        mode = "fast";
-      }
-      else {
-        rtlDevice->SetMonitorChannel(SelectedChannel{
-            .Channel = static_cast<uint8_t>(ch),
-            .ChannelOffset = init_offset,
-            .ChannelWidth = init_width});
+      try {
+        if (hop_radiotap) {
+          /* Library retunes from the CHANNEL field on the next send_packet; the
+           * 802.11 body is beacon_frame past its 10-byte radiotap. */
+          tx_buf = build_frame_with_channel(devourer::chan_to_freq(ch),
+                                            beacon_frame + 10,
+                                            sizeof(beacon_frame) - 10);
+          mode = "radiotap";
+        }
+        else if (hop_fast) {
+          /* IRadio virtual: every generation implements the lean fast path
+           * (cached RF18 write + on-change constants, with the internal
+           * band-change fallback to the full set). */
+          rtlDevice->FastRetune(static_cast<uint8_t>(ch),
+                                /*cache_rf=*/hop_fast != 2);
+          mode = "fast";
+        }
+        else {
+          rtlDevice->SetMonitorChannel(SelectedChannel{
+              .Channel = static_cast<uint8_t>(ch),
+              .ChannelOffset = init_offset,
+              .ChannelWidth = init_width});
+        }
+      } catch (const std::exception &e) {
+        /* A backend may refuse a channel by exception (one that does not exist
+         * at this width): leave through the ordinary teardown below. */
+        logger->error("hop to channel {} failed: {}", ch, e.what());
+        hop_failed = true;
+        break;
       }
       long long switch_us =
           std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2863,7 +2881,7 @@ int main(int argc, char **argv) {
   session.close();
   /* A truncated caller stream is a producer fault, and a harness that scored
    * the run as if it had ended cleanly would be scoring a short measurement. */
-  if (sta_failed)
+  if (sta_failed || hop_failed)
     return 1;
   return stdin_truncated ? 2 : 0;
 }

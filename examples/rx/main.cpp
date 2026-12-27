@@ -1501,12 +1501,21 @@ int main(int argc, char **argv) {
    * unwinds whatever has been adopted so far. */
   devourer::DeviceSession session{logger};
 
-#if defined(DEVOURER_HAVE_PCIE)
+#if defined(DEVOURER_HAVE_PCIE) || defined(DEVOURER_HAVE_MT7921)
   /* DEVOURER_PCIE_BDF=0000:01:00.0 — drive a PCIe adapter (RTL8821CE) through
    * the vfio transport instead of libusb. The device must be bound to vfio-pci
    * (tests/pcie_vfio_bind.sh). Minimal RX flow: transport -> factory -> Init;
    * the USB-side pollers/sweep extras are not wired on this branch (yet). */
   if (const char *bdf = std::getenv("DEVOURER_PCIE_BDF")) {
+    WiFiDriver wifi_driver(logger);
+    std::unique_ptr<IRadio> owned_device;
+#if defined(DEVOURER_HAVE_MT7921)
+    /* A MediaTek card opens itself, at Init. */
+    owned_device =
+        wifi_driver.CreateRadioMt7921(bdf, devourer_config_from_env());
+#endif
+#if defined(DEVOURER_HAVE_PCIE)
+    if (!owned_device) {
     devourer::PcieTransport::Config pcfg = pcie_config_from_env();
     if (const char *pp = std::getenv("DEVOURER_PCIE_RX_POLL_US"))
       pcfg.rx_poll_us = std::atoi(pp);
@@ -1520,9 +1529,10 @@ int main(int argc, char **argv) {
     devourer::Ev(*g_ev, "init.timing")
         .f("stage", "demo.open_device")
         .f("ms", ms_since_start());
-    WiFiDriver wifi_driver(logger);
-    auto owned_device = wifi_driver.CreateRadioPcie(
+    owned_device = wifi_driver.CreateRadioPcie(
         std::move(transport), devourer_config_from_env());
+    }
+#endif
     if (!owned_device) {
       logger->error("No driver for this PCIe chip in this build — exiting");
       return 1;
@@ -1619,7 +1629,7 @@ int main(int argc, char **argv) {
     emit_txhit_final();
     return 0;
   }
-#endif /* DEVOURER_HAVE_PCIE */
+#endif /* DEVOURER_HAVE_PCIE || DEVOURER_HAVE_MT7921 */
 
   if (termux_mode) {
     logger->info("Termux/Android mode: wrapping USB fd {}", termux_fd);
@@ -2809,12 +2819,19 @@ int main(int argc, char **argv) {
   uint8_t rx_band = 0;
   if (const char *b = std::getenv("DEVOURER_BAND"))
     rx_band = static_cast<uint8_t>(std::atoi(b));
-  rtlDevice->Init(packetProcessor, SelectedChannel{
-                                       .Channel = static_cast<uint8_t>(channel),
-                                       .ChannelOffset = ch_offset,
-                                       .ChannelWidth = width,
-                                       .Band = rx_band,
-                                   });
+  try {
+    rtlDevice->Init(packetProcessor, SelectedChannel{
+                                         .Channel = static_cast<uint8_t>(channel),
+                                         .ChannelOffset = ch_offset,
+                                         .ChannelWidth = width,
+                                         .Band = rx_band,
+                                     });
+  } catch (const std::exception &e) {
+    /* A backend may end a bring-up that was asked to stop with an exception. */
+    if (!g_devourer_should_stop)
+      throw;
+    logger->info("stopped during bring-up: {}", e.what());
+  }
   stop_background_emitters.Run();
   if (la_thread.joinable())
     la_thread.join();

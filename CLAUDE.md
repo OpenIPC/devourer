@@ -5,7 +5,8 @@ code in this repository. It holds **cross-cutting** facts only. Deep subtree
 facts live in nested `CLAUDE.md` files, auto-loaded when working there:
 `src/{jaguar1,jaguar2,jaguar3,kestrel,rtl8733b}/` for per-generation registers,
 descriptors and per-chip mechanisms; `src/{mt7612u,mt76x0u,mt76usb}/` for the
-MediaTek backends and the USB transport they share; `src/hopset/` for keyed FHSS and the
+MediaTek USB backends and the transport they share; `src/mt7921/` for the
+MediaTek PCIe one; `src/hopset/` for keyed FHSS and the
 adaptive hopset; `src/chanmig/` for channel migration; `src/sensing/` for the
 device-touching survey executor; `src/sta/` for the device-free 802.11
 station core. Add new facts to the
@@ -90,6 +91,12 @@ register access, sync transfers, the async rings):
 - **MT76x0U** (`src/mt76x0u/`, `DEVOURER_MT76X0U`): MT7610U / MT7630U /
   MT7650U, 1T1R 11ac, **receive-only** (monitor capture), 20/40 MHz.
   `docs/mt76x0u.md`.
+
+A third is PCIe and shares nothing with those two: **MT7921 / MT7922**
+(`src/mt7921/`, `DEVOURER_MT7921`, Linux/vfio): 2T2R 11ax, TX and RX at
+20/40/80 MHz, no ACK or retransmission. It opens by PCI address
+(`WiFiDriver::CreateRadioMt7921`; `DEVOURER_PCIE_BDF` in the demos) and does not
+use `PcieTransport` or need `DEVOURER_PCIE`. `docs/mt7921.md`.
 
 Naming traps: **RTL8821AU is Jaguar1** (not Jaguar2, despite the Jaguar2
 RTL8821C's similar name); RTL8822**B**U (Jaguar2) ≠ RTL8822**C**U (Jaguar3);

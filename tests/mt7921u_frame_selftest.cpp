@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "mt7921u/mt7921u.h"
+#include "internal.h"
 
 static int failed;
 static void check(bool ok, const char *what)

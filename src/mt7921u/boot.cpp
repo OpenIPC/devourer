@@ -1,18 +1,23 @@
-/* SPDX-License-Identifier: BSD-3-Clause-Clear */
+/* SPDX-License-Identifier: BSD-3-Clause-Clear AND MIT */
 /*
  * MT7921AU: from whatever state the adapter is in to a program of the caller's.
  *
  * After mt76 (Linux drivers/net/wireless/mediatek/mt76: mt792x_usb.c,
  * mt7921/usb.c, mt76_connac_mcu.c), Copyright (C) 2022 MediaTek Inc. and
- * Lorenzo Bianconi. That a program other than the vendor's can be started this
- * way, and which parts of the sequence that takes, is from BirriaSDR
- * (https://github.com/luigifcruz/BirriaSDR), Copyright (c) 2026 Luigi C.
+ * Lorenzo Bianconi.
+ *
+ * Adapted from BirriaSDR's src/chips/mt7921_boot.c
+ * (https://github.com/luigifcruz/BirriaSDR), Copyright (c) 2026 Luigi C., MIT:
+ * LICENSE-birriasdr. That a program other than the vendor's can be started this
+ * way, which parts of mt76's sequence that takes and in what order, and the
+ * download check through the PDA registers are from there.
  */
 #include <chrono>
+#include <new>
 #include <string.h>
 #include <vector>
 
-#include "mt7921u.h"
+#include "internal.h"
 
 namespace {
 
@@ -40,14 +45,17 @@ constexpr uint32_t MT_DMASHDL = 0x7c026000;
 constexpr uint32_t MT_WFDMA_HOST_CONFIG = 0x7c027030; /* [6] events on EP 4 IN */
 constexpr uint32_t MT_CONN_ON_MISC = 0x7c0600f0;      /* [2:0] the ROM's state */
 constexpr uint32_t MT_WFDMA_DUMMY_CR = 0x54000120;
-constexpr uint32_t MT_PDA_STATUS = 0x54000808;        /* 0x25: all of a download arrived */
-constexpr uint32_t MT_PDA_ERROR = 0x54000814;
-constexpr uint32_t MT_ROM_EMI_CTL = 0x0041f23c;
+constexpr uint32_t MT_SWDEF_MODE = 0x0041f23c;        /* 0: MT_SWDEF_NORMAL_MODE */
+
+/* Not in mt76: BirriaSDR's, the names ours */
+constexpr uint32_t PDA_STATUS = 0x54000808;           /* 0x25: all of a download arrived */
+constexpr uint32_t PDA_ERROR = 0x54000814;            /* not 0: its checksum is wrong */
 
 /* mt76_connac_mcu.h */
 constexpr uint8_t kCmdDownload = 0x01, kCmdStart = 0x02, kCmdPower = 0x04;
 constexpr uint8_t kCmdPatchSem = 0x10, kCmdScatter = 0xee;
-constexpr uint8_t kPatchNotLoaded = 2, kPatchReleased = 3;
+/* PATCH_NOT_DL_SEM_FAIL, PATCH_IS_DL, PATCH_NOT_DL_SEM_SUCCESS, PATCH_REL_SEM_SUCCESS */
+constexpr int kPatchSemBusy = 0, kPatchLoaded = 1, kPatchSemTaken = 2, kPatchReleased = 3;
 constexpr uint32_t kDlNeedRsp = 1u << 31;
 
 using Clock = std::chrono::steady_clock;
@@ -154,8 +162,11 @@ int drain(struct mt7921u_dev *d)
 	for (int i = 0; i < 64; i++) {
 		int got = 0;
 		const int rc = mt76usb_bulk(d, d->ep_in, b.data(), static_cast<int>(b.size()), &got, 10);
+		/* (on some hosts an idle endpoint's timeout reports a full buffer: mt76usb_rx_flush) */
+		if (rc == LIBUSB_ERROR_TIMEOUT && (got <= 0 || got == static_cast<int>(b.size())))
+			return 0;
 		if (rc == LIBUSB_ERROR_TIMEOUT)
-			return 0; /* (on some hosts an idle endpoint's timeout reports a full buffer: mt76usb_rx_flush) */
+			continue;
 		if (rc && rc != LIBUSB_ERROR_OVERFLOW)
 			return MT7921U_EIO;
 	}
@@ -176,11 +187,11 @@ int rom_cmd(struct mt7921u_dev *d, uint8_t cmd, const uint8_t *data, size_t n, i
 	std::vector<uint8_t> r(4096);
 	for (const auto end = Clock::now() + std::chrono::seconds(3); Clock::now() < end;) {
 		int got = 0;
+		memset(r.data(), 0, 36); /* (a timeout can claim bytes that did not come: drain()) */
 		const int rc = mt76usb_bulk(d, d->ep_in, r.data(), static_cast<int>(r.size()), &got, 500);
-		if (rc == LIBUSB_ERROR_TIMEOUT)
-			continue;
-		if (rc)
+		if (rc && rc != LIBUSB_ERROR_TIMEOUT)
 			return MT7921U_EIO;
+		/* an answer can land just as the read is cancelled: it is here then, and nowhere else */
 		if (got > 0 && mt7921u_reply(r.data(), static_cast<size_t>(got), d->seq, status))
 			return 0;
 	}
@@ -192,11 +203,17 @@ int rom_cmd(struct mt7921u_dev *d, uint8_t cmd, const uint8_t *data, size_t n, i
 int rom_is_unpatched(struct mt7921u_dev *d)
 {
 	uint8_t get[4] = {1, 0, 0, 0}, release[4] = {0, 0, 0, 0};
-	int status = 0;
-	if (const int rc = rom_cmd(d, kCmdPatchSem, get, 4, &status))
-		return rc;
-	if (status != kPatchNotLoaded)
+	int status = kPatchSemBusy;
+	for (int i = 0; i < 10 && status == kPatchSemBusy; i++) {
+		if (i)
+			mt76usb_usleep(10000);
+		if (const int rc = rom_cmd(d, kCmdPatchSem, get, 4, &status))
+			return rc;
+	}
+	if (status == kPatchLoaded)
 		return MT7921U_EPATCHED;
+	if (status != kPatchSemTaken)
+		return MT7921U_EPROTO;
 	if (const int rc = rom_cmd(d, kCmdPatchSem, release, 4, &status))
 		return rc;
 	return status == kPatchReleased ? 0 : MT7921U_EPROTO;
@@ -242,9 +259,12 @@ const char *mt7921u_strerror(int err)
 	case 0: return "ok";
 	case MT7921U_EIO: return "USB transfer failed";
 	case MT7921U_ETIMEDOUT: return "the chip did not answer in time";
-	case MT7921U_EPROTO: return "the chip's boot ROM refused a command";
+	case MT7921U_EPROTO: return "the chip's boot ROM refused a command or the program";
 	case MT7921U_EPATCHED: return "a vendor ROM patch is still in the chip: unplug the adapter and plug it back in";
 	case MT7921U_ENODEV: return "not an MT7921AU";
+	case MT7921U_EINVAL: return "invalid argument";
+	case MT7921U_EBUSY: return "the adapter's Wi-Fi interface is in use";
+	case MT7921U_ENOMEM: return "out of memory";
 	}
 	return "unknown error";
 }
@@ -275,13 +295,13 @@ int mt7921u_poll(struct mt7921u_dev *d, uint32_t a, uint32_t mask, uint32_t val,
 
 /* mt76u_set_endpoints: the roles go by the order of the descriptors in the
  * ff/ff/ff interface (Bluetooth is on others). */
-int mt7921u_adopt(struct mt7921u_dev *d)
+static int find_interface(struct mt7921u_dev *d, int *found)
 {
 	struct libusb_config_descriptor *c = nullptr;
 	if (libusb_get_active_config_descriptor(libusb_get_device(d->h), &c) || !c)
 		return MT7921U_EIO;
-	int found = -1;
-	for (int i = 0; i < c->bNumInterfaces && found < 0; i++) {
+	*found = -1;
+	for (int i = 0; i < c->bNumInterfaces && *found < 0; i++) {
 		if (c->interface[i].num_altsetting < 1)
 			continue;
 		const struct libusb_interface_descriptor &a = c->interface[i].altsetting[0];
@@ -304,34 +324,59 @@ int mt7921u_adopt(struct mt7921u_dev *d)
 			}
 		}
 		if (ni == 2 && no == 6) {
-			found = a.bInterfaceNumber;
+			*found = a.bInterfaceNumber;
 			d->ep_in = in[0], d->ep_cmd = out[0], d->ep_fwdl = out[1];
 		}
 	}
 	libusb_free_config_descriptor(c);
-	if (found < 0)
-		return MT7921U_ENODEV;
-	if (libusb_claim_interface(d->h, found))
-		return MT7921U_EIO;
+	return *found < 0 ? MT7921U_ENODEV : 0;
+}
+
+int mt7921u_adopt(void *ctx, void *h, struct mt7921u_dev **dev)
+{
+	if (!h || !dev)
+		return MT7921U_EINVAL;
+	struct mt7921u_dev *d = new (std::nothrow) mt7921u_dev;
+	if (!d)
+		return MT7921U_ENOMEM;
+	d->ctx = static_cast<libusb_context *>(ctx);
+	d->h = static_cast<libusb_device_handle *>(h);
+	int found = -1;
+	if (const int rc = find_interface(d, &found)) {
+		delete d;
+		return rc;
+	}
+	(void)libusb_set_auto_detach_kernel_driver(d->h, 1); /* (not supported everywhere: the claim tells) */
+	if (const int rc = libusb_claim_interface(d->h, found)) {
+		delete d;
+		return rc == LIBUSB_ERROR_BUSY ? MT7921U_EBUSY : MT7921U_EIO;
+	}
 	d->interface_number = found;
 	mt76usb_state_init(d);
 	uint32_t id = 0;
 	int rc = mt7921u_rr(d, MT_HW_CHIPID, &id);
 	if (!rc && (id & 0xffff) != 0x7961)
 		rc = MT7921U_ENODEV;
-	if (rc)
+	if (rc) {
 		mt7921u_release(d);
-	return rc;
+		return rc;
+	}
+	*dev = d;
+	return 0;
 }
 
-void mt7921u_release(struct mt7921u_dev *d)
+int mt7921u_release(struct mt7921u_dev *d)
 {
-	if (d->interface_number < 0)
-		return;
+	if (!d)
+		return 0;
 	libusb_release_interface(d->h, d->interface_number);
-	d->interface_number = -1;
 	mt76usb_state_destroy(d);
+	const int stranded = d->transfers_stranded != 0;
+	delete d; /* (an abandoned transfer's callback does not touch it: src/mt76usb/usb.cpp) */
+	return stranded;
 }
+
+uint8_t mt7921u_ep_in(const struct mt7921u_dev *d) { return d->ep_in; }
 
 /* mt792xu_wfsys_reset */
 int mt7921u_reset(struct mt7921u_dev *d)
@@ -371,7 +416,7 @@ int mt7921u_rom_up(struct mt7921u_dev *d)
 		return rc;
 	if (const int rc = dma_init(d))
 		return rc;
-	if (const int rc = mt7921u_wr(d, MT_ROM_EMI_CTL, 0))
+	if (const int rc = mt7921u_wr(d, MT_SWDEF_MODE, 0))
 		return rc;
 	if (const int rc = mt7921u_rmw(d, MT_UDMA_TX_QSEL, 0, 1u << 3))
 		return rc;
@@ -387,7 +432,9 @@ int mt7921u_rom_up(struct mt7921u_dev *d)
 
 int mt7921u_load(struct mt7921u_dev *d, uint32_t entry, const uint8_t *image, size_t size)
 {
-	if (const int rc = mt7921u_wr(d, MT_PDA_STATUS, 1u << 31))
+	if (!image || !size || static_cast<uint64_t>(size) > UINT32_MAX)
+		return MT7921U_EINVAL;
+	if (const int rc = mt7921u_wr(d, PDA_STATUS, 1u << 31))
 		return rc;
 	uint8_t dl[12];
 	put32(dl, entry), put32(dl + 4, static_cast<uint32_t>(size)), put32(dl + 8, kDlNeedRsp);
@@ -402,10 +449,10 @@ int mt7921u_load(struct mt7921u_dev *d, uint32_t entry, const uint8_t *image, si
 			return rc;
 		at += n;
 	}
-	if (mt7921u_poll(d, MT_PDA_STATUS, ~0u, 0x25, 100))
-		return MT7921U_EPROTO;
+	if (const int rc = mt7921u_poll(d, PDA_STATUS, ~0u, 0x25, 100))
+		return rc == MT7921U_ETIMEDOUT ? MT7921U_EPROTO : rc; /* (it did not take all of it) */
 	uint32_t err = 0;
-	if (const int rc = mt7921u_rr(d, MT_PDA_ERROR, &err))
+	if (const int rc = mt7921u_rr(d, PDA_ERROR, &err))
 		return rc;
 	return err ? MT7921U_EPROTO : 0;
 }

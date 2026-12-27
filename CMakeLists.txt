@@ -387,8 +387,8 @@ if(DEVOURER_JAGUAR2_8821C)
 endif()
 
 # --- MediaTek USB transport (shared) ---
-# The USB transport both MediaTek backends share (src/mt76usb): compiled once
-# when either is on.
+# The USB transport the MediaTek subtrees share (src/mt76usb): compiled once
+# when any of them is on.
 if(DEVOURER_MT7612U OR DEVOURER_MT76X0U OR DEVOURER_MT7921U)
     target_sources(devourer PRIVATE
         src/mt76usb/usb.cpp
@@ -399,7 +399,10 @@ endif()
 # --- MediaTek MT7921AU (MT7961): the boot ROM only ---
 # Loads a program of the caller's; no vendor firmware, no Wi-Fi, not an IRadio.
 if(DEVOURER_MT7921U)
-    target_sources(devourer PRIVATE src/mt7921u/boot.cpp src/mt7921u/mt7921u.h)
+    target_sources(devourer PRIVATE src/mt7921u/boot.cpp src/mt7921u/internal.h
+        src/mt7921u/include/mt7921u/mt7921u.h)
+    set_source_files_properties(src/mt7921u/boot.cpp PROPERTIES
+        INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u/include)
     target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_MT7921U=1)
 endif()
 
@@ -812,6 +815,15 @@ if(DEVOURER_MT76X0U)
     target_include_directories(mt76x0u_recover PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src/mt76x0u
         ${CMAKE_CURRENT_SOURCE_DIR}/src/mt76x0u/include)
+endif()
+
+# mt7921uprobe — src/mt7921u on an adapter: adopt, ROM up, and optionally load
+# and start a program (examples/mt7921uprobe/main.cpp). C API only.
+if(DEVOURER_MT7921U)
+    add_executable(mt7921uprobe examples/mt7921uprobe/main.cpp)
+    target_link_libraries(mt7921uprobe PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(mt7921uprobe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u/include)
 endif()
 
 # reglat — register round-trip latency microbench (USB ctrl-xfer vs PCIe MMIO).
@@ -1232,11 +1244,19 @@ if(DEVOURER_MT7612U)
     set_tests_properties(mt7612u_rx_ring PROPERTIES TIMEOUT 10)
 endif()
 
-# The MT7921AU's ROM commands, byte for byte.
+# The MT7921AU's ROM commands, byte for byte, and the whole start-up against a
+# scripted chip.
 if(DEVOURER_MT7921U)
-    add_executable(Mt7921uFrameSelftest tests/mt7921u_frame_selftest.cpp)
-    target_link_libraries(Mt7921uFrameSelftest PRIVATE devourer PkgConfig::libusb)
-    add_test(NAME mt7921u_frame COMMAND Mt7921uFrameSelftest)
+    foreach(_t Frame Wire)
+        string(TOLOWER ${_t} _l)
+        add_executable(Mt7921u${_t}Selftest tests/mt7921u_${_l}_selftest.cpp)
+        target_link_libraries(Mt7921u${_t}Selftest PRIVATE devourer PkgConfig::libusb)
+        target_include_directories(Mt7921u${_t}Selftest PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u/include)
+        add_test(NAME mt7921u_${_l} COMMAND Mt7921u${_t}Selftest)
+        set_tests_properties(mt7921u_${_l} PROPERTIES TIMEOUT 30)
+    endforeach()
 endif()
 
 # The MT76x0U RX ring's completion bookkeeping, through the same kind of test

@@ -18,7 +18,7 @@ using namespace mt7921;
 namespace {
 
 constexpr size_t kRxQueue = 2048;       /* frames; ~40 ms at 50,000 a second */
-constexpr int64_t kSendWaitUs = 100000; /* then the chip is not sending */
+constexpr int64_t kSendWaitUs = 100000; /* for a free slot, then the send fails */
 constexpr int64_t kDrainUs = 200000;    /* Stop() waits this long for them */
 constexpr int kLostReads = 3;           /* chip ids of all ones in a row */
 constexpr int kStarts = 3;              /* mt76 starts over up to 10 times */
@@ -158,6 +158,22 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
 
 void Mt7921Radio::tune(SelectedChannel c, bool first) {
   const uint32_t mhz = width_mhz(c);
+  if (_lost.load())
+    throw std::runtime_error("MT7921: the card no longer answers; Stop() first");
+  /* What is queued belongs to the old channel, and the chip would send it on the
+   * new one. Wait as long as it gets shorter; a channel too busy to send on must
+   * not hold the radio there. */
+  size_t left = _bus ? _bus->frames_in_flight() : 0;
+  for (int64_t end = now_us() + kSendWaitUs; left && now_us() < end;) {
+    if (!_chip->pump())
+      sleep_us(50);
+    if (const size_t n = _bus->frames_in_flight(); n < left) {
+      left = n;
+      end = now_us() + kSendWaitUs;
+    }
+  }
+  if (left)
+    _logger->warn("MT7921: channel changed with {} frames still queued", left);
   /* ChannelOffset, the Realtek convention: 1 = the primary is the lower half. */
   const int ht40 = c.ChannelOffset == 1 ? 1 : c.ChannelOffset == 2 ? -1 : 0;
   const bool ok = first ? _chip->monitor(c.Channel, mhz, false, ht40)
@@ -227,8 +243,9 @@ void Mt7921Radio::Init(Action_ParsedRadioPacket packetProcessor,
 
 void Mt7921Radio::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
   /* Before the wait for _mu: a stop during that wait is for this loop. */
-  if (!_rx_active.load())
-    _rx_stop = false;
+  if (_rx_active.load())
+    throw std::runtime_error("MT7921: the RX loop is already running");
+  _rx_stop = false;
   run_rx(std::move(packetProcessor));
 }
 
@@ -331,7 +348,7 @@ bool Mt7921Radio::send_packet(const uint8_t *packet, size_t length) {
       _tx_stats.failed++;
       _tx_stats.last_was_timeout = true;
       _tx_stats.last_error_rc = -7; /* LIBUSB_ERROR_TIMEOUT, as elsewhere */
-      _logger->warn("MT7921: the chip took no frame for {} ms",
+      _logger->warn("MT7921: no room for a frame within {} ms",
                     kSendWaitUs / 1000);
       return false;
     }
@@ -486,8 +503,10 @@ void Mt7921Radio::Stop() {
       break;
   }
   _pump_stop = true;
+  _waiting.fetch_add(1); /* for the pump: a busy sender has to let it in */
   if (_pump.joinable())
     _pump.join(); /* takes _mu: not under it */
+  _waiting.fetch_sub(1);
   auto lock = lock_chip();
   StopRxLoop(); /* one that started since; a later one finds no chip */
   _chip.reset();

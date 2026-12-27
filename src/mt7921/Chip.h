@@ -82,7 +82,8 @@ public:
   /* Channel change on a running monitor: the switch, then the sniffer's own
    * channel. */
   bool retune(uint32_t channel, uint32_t bw_mhz, bool band6, int ht40 = 0) {
-    return set_channel(channel, bw_mhz, band6, ht40) && sniffer_channel();
+    return set_channel(channel, bw_mhz, band6, ht40) &&
+           (_tuned = sniffer_channel());
   }
   /* `ht40`: which side the second 20 MHz is on, +1 above or -1 below. Only
    * 2.4 GHz has the choice; elsewhere the channel plan fixes it. 0 = pick. */

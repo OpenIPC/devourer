@@ -17,7 +17,7 @@ Port of the kernel's mt76. Measurements, limits and open problems:
   is sometimes never answered.
 - **A TX status of "ok" is not reception.** Without the station record of
   `Chip::injection_peer` an MT7921 sends HE with no packet extension, an MT7922
-  loses it at most frame lengths, and every status still says "ok".
+  loses it at many frame lengths, and every status still says "ok".
 - **Temperature:** the only limit is mt76's own `DowngradeTxStreamTemp 105 115`.
   `mt7921probe --max-temp` is for the bench; don't move it here.
 - **For a USB bus,** `src/mt76usb/`'s control and bulk transfers fit; its register

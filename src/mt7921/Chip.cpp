@@ -319,10 +319,11 @@ void Chip::packet(const uint8_t *p, size_t len) {
     frame(p, len);
     break;
   case PKT_RX_EVENT:
-    if (len >= 33 && _want_seq >= 0 && p[29] == _want_seq &&
+    if (len >= 33 && _want_seq >= 0 && _reply.empty() && p[29] == _want_seq &&
         !(p[30] & BIT(2)) && !unsolicited(p[28]) &&
         /* A unified command's answer names it; what doesn't is another event
-         * with the same number, and the answer is still to come (as in mt76). */
+         * with the same number, and the answer is still to come. mt76 checks the
+         * same for all but the sniffer commands; both chips name those too. */
         (_want_cid < 0 || (len >= kReplyHead + 8 && p[kReplyHead] == _want_cid)))
       _reply.assign(p, p + len);
     break;
@@ -634,7 +635,7 @@ bool Chip::sniffer_channel() {
   q[13] = _ch < _center ? 1 : _ch > _center ? 3 : 0;
   q[14] = static_cast<uint8_t>(_center);
   q[16] = keep_bad_fcs ? 0 : 1; /* drop frames with a bad FCS */
-  return _tuned = uni(UNI_SNIFFER, q, sizeof q, "sniffer channel");
+  return uni(UNI_SNIFFER, q, sizeof q, "sniffer channel");
 }
 
 /* The centre channel, or 0 for a channel or width that does not exist: the
@@ -687,7 +688,7 @@ bool Chip::set_channel(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
 /* Station-table entry 0, which every injected frame uses: a broadcast peer that
  * takes HE. What matters is pkt_ext, the packet extension at the end of an HE
  * frame: 2 = 16 us, mt76's value for every peer. Without this record an MT7921
- * sends none, and an MT7922 then loses most HE rates at most frame lengths
+ * sends none, and an MT7922 then loses most HE rates at many frame lengths
  * (docs/mt7921.md). */
 bool Chip::injection_peer() {
   struct __attribute__((packed)) {
@@ -729,6 +730,7 @@ bool Chip::injection_peer() {
 }
 
 bool Chip::monitor(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
+  _tuned = false;
   _ch = _center = ch;
   _band6 = band6;
   if (!channel_command(EXT_SET_RX_PATH))
@@ -774,7 +776,7 @@ bool Chip::monitor(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
   memcpy(filt + 8, &fif, 4);
   command(CE, CE_SET_RX_FILTER, filt, sizeof filt, false);
 
-  return set_channel(ch, mhz, band6, ht40) && sniffer_channel();
+  return retune(ch, mhz, band6, ht40);
 }
 
 int Chip::temperature() {

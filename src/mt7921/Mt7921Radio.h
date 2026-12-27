@@ -16,6 +16,10 @@
 #include "mt7921/Chip.h"
 #include "mt7921/Mt7921PciIds.h"
 
+namespace mt7921 {
+struct TxRequest; /* Mt7921Mapping.h */
+}
+
 /* The MediaTek MT7921 / MT7922 (Connac2, 802.11ax, 2x2) behind IRadio, over
  * PCIe. Derives from IRadio, not IRtlRadio: there is no Realtek register plane.
  *
@@ -29,10 +33,6 @@
  * Not ported, and falling through to IRadio's defaults: hardware ACK and
  * retransmission (every frame is sent once, without asking for an ACK), A-MPDU,
  * beacons, TSF access, TX reports. Measurements and limits: docs/mt7921.md. */
-namespace mt7921 {
-struct TxRequest;
-}
-
 class Mt7921Radio : public IRadio {
 public:
   Mt7921Radio(std::string bdf, mt7921::PciChip chip, Logger_t logger,
@@ -44,11 +44,15 @@ public:
   void InitWrite(SelectedChannel channel) override;
   void StartRxLoop(Action_ParsedRadioPacket packetProcessor) override;
   void StopRxLoop() override;
+  /* Frames already handed over go out on the old channel first, so this takes as
+   * long as they do (up to 256), and others wait for the radio meanwhile. Only if
+   * none leaves for 100 ms, on a channel too busy to send on, are they left to the
+   * new one, with a warning. Throws if the channel is not set. */
   void SetMonitorChannel(SelectedChannel channel) override;
   SelectedChannel GetSelectedChannel() override;
   /* False: refused (not up; a malformed header; a rate, frame type or channel
-   * that can't be sent), which is logged and not counted in GetTxStats(), or the
-   * chip took no frame for 100 ms, which is counted. A radiotap CHANNEL other
+   * that can't be sent), which is logged and not counted in GetTxStats(), or there
+   * was no room for it for 100 ms, which is counted. A radiotap CHANNEL other
    * than the current one is refused: per-frame hopping is not ported. True:
    * handed over, which says nothing about reception. */
   bool send_packet(const uint8_t *packet, size_t length) override;

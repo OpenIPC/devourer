@@ -3,6 +3,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,6 +13,7 @@
 #include "mt7921/Chip.h"
 #include "mt7921/Mt7921Mapping.h"
 #include "mt7921/Mt7921PciIds.h"
+#include "mt7921/Mt7921Radio.h"
 #include "mt7921/PcieBus.h"
 #include "mt7921/regs.h"
 
@@ -24,11 +27,14 @@ static int g_fail = 0;
 struct FakeBus final : Bus {
   uint32_t txd[8] = {};
   int left = 0;
+  uint8_t temp = 0;   /* in every answer that isn't unified */
+  bool twice = false; /* each answer again at once, with another value */
   std::vector<uint8_t> rx;
   std::vector<std::vector<uint8_t>> sent;
   uint8_t eid = 0; /* of the answers */
   uint8_t fail = 0; /* the unified command that gets a status of 1 */
-  int strays = 0;   /* before each answer: events with its number, not its id */
+  int refuse = -1;  /* the EXT command the queue doesn't take */
+  int strays = 0;   /* 3: before each answer, three events that are not it */
   uint32_t rr(uint32_t) override { return 0; }
   void wr(uint32_t, uint32_t) override {}
   bool start() override { return true; }
@@ -36,12 +42,15 @@ struct FakeBus final : Bus {
   void after_firmware() override {}
   void stop() override {}
   bool send_command(const uint8_t *p, size_t n) override {
+    if (p[43] != 7 && p[36] == 0xed && p[41] == refuse)
+      return false;
     sent.emplace_back(p, p + n);
     rx.assign(48, 0);
     const uint32_t rxd0 = PREP(RXD0_PKT_TYPE, PKT_RX_EVENT) | 48;
     memcpy(rx.data(), &rxd0, 4);
     rx[28] = eid;
     rx[29] = p[39];
+    if (p[43] != 7) rx[40] = temp;
     if (p[43] == 7) { /* unified: its id, then a status */
       rx[36] = p[34];
       rx[40] = p[34] == fail;
@@ -60,13 +69,18 @@ struct FakeBus final : Bus {
     std::vector<uint8_t> p = rx;
     if (left) {
       left--;
-      p[36] ^= 0x55;
-      p[40] = 1;
-      if (left % 2) p.resize(40);
+      p[40] = 1; /* taken for the answer, any of them would fail the command */
+      if (left == 2) p[36] ^= 0x55; /* names another command */
+      if (left == 1) p.resize(40);  /* too short for a status */
+      if (left == 0) p[29] ^= 0x01; /* another number */
     } else {
       rx.clear();
     }
     fn(p.data(), p.size());
+    if (twice) {
+      p[40] ^= 0x7f;
+      fn(p.data(), p.size());
+    }
     return 1;
   }
 };
@@ -256,7 +270,7 @@ static void commands() {
 
   /* Events with an answer's number that name no or another command are passed
    * over; a status in the answer fails the command. */
-  bus.strays = 2;
+  bus.strays = 3;
   CHECK(chip.monitor(149, 80, false) && chip.tuned());
   bus.strays = 0;
   /* A channel that doesn't exist changes nothing. One the firmware only half took
@@ -267,9 +281,20 @@ static void commands() {
   CHECK(!chip.retune(150, 20, false) && !chip.tuned());
   bus.fail = 0;
   CHECK(chip.retune(36, 20, false) && chip.tuned());
+  bus.refuse = 0x08; /* the switch itself */
+  CHECK(!chip.retune(149, 20, false) && !chip.tuned());
+  CHECK(chip.retune_sniffer() && !chip.tuned()); /* not enough */
+  bus.refuse = -1;
+  CHECK(chip.retune(36, 20, false) && chip.tuned());
   bus.fail = 0x03;
-  CHECK(!chip.monitor(149, 80, false));
+  CHECK(!chip.monitor(149, 80, false) && !chip.tuned());
   bus.fail = 0;
+  /* The first answer counts. */
+  bus.temp = 55;
+  CHECK(chip.temperature() == 55);
+  bus.twice = true;
+  CHECK(chip.temperature() == 55);
+  bus.twice = false;
 
   /* An event of another kind does not answer, whatever its number. */
   bus.eid = 0x0d;
@@ -325,7 +350,28 @@ static void descriptors() {
   CHECK(chip.send(f.data(), f.size(), o) && GET(TXD1_HDR_INFO, t[1]) == 15);
 }
 
+/* What isn't supported is refused before a card or its firmware is looked for. */
+static void refusals() {
+  Mt7921Radio r("ffff:ff:1f.7", PciChip::Mt7922, std::make_shared<Logger>(), {});
+  static const struct { uint8_t band; ChannelWidth_t bw; const char *want; } x[] = {
+      {6, CHANNEL_WIDTH_20, "6 GHz"}, {0, CHANNEL_WIDTH_160, "20, 40 and 80"}};
+  for (const auto &c : x) {
+    SelectedChannel ch{};
+    ch.Channel = 37;
+    ch.Band = c.band;
+    ch.ChannelWidth = c.bw;
+    std::string why;
+    try {
+      r.InitWrite(ch);
+    } catch (const std::exception &e) {
+      why = e.what();
+    }
+    CHECK(why.find(c.want) != std::string::npos);
+  }
+}
+
 int main() {
+  refusals();
   commands();
   descriptors();
   translations();

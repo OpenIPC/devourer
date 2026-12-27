@@ -309,7 +309,7 @@ public:
    * and acknowledges. A station's own unicast (management, EAPOL, data) must
    * request an ACK in its radiotap - build_stream_radiotap(mode, false),
    * the no_ack argument; the default stream radiotap is NOACK, which only the
-   * MT7612U reads (RadiotapBuilder.h) - and the Realtek hardware retransmits
+   * MediaTek backends read (RadiotapBuilder.h) - and the Realtek hardware retransmits
    * an unacknowledged unicast frame DeviceConfig::tx.retry_limit times,
    * whatever that flag says, with a default of 0. A station
    * session sets a nonzero limit explicitly; left at the default it sends
@@ -704,7 +704,8 @@ public:
   /* Per-frame CCX TX reports (TxReport.h, DeviceConfig tx.report) handed to
    * the caller as they decode, in addition to the `tx.report` event. The sink
    * runs on whichever thread drains C2H for this generation (the RX worker,
-   * or Jaguar3's coex thread), so it must be cheap and thread-safe; set it
+   * Jaguar3's coex thread, or the MT7921's pump thread, where it may not call
+   * Stop()), so it must be cheap and thread-safe; set it
    * before the RX/coex path starts. On the HalMAC dies a report's sw_define
    * is the tag IRtlRadio::NextTxReportTag() gave the frame, which is how a
    * caller joins a report to the frame it sent. An empty function clears it. */
@@ -841,12 +842,17 @@ protected:
       sink = _tx_report_sink;
       ++_tx_report_inflight;
     }
+    struct Done { /* also when the sink throws: SetTxReportSink waits for it */
+      IRadio &r;
+      ~Done() {
+        {
+          std::lock_guard<std::mutex> lk(r._tx_report_sink_mu);
+          --r._tx_report_inflight;
+        }
+        r._tx_report_sink_cv.notify_all();
+      }
+    } done{*this};
     sink(r);
-    {
-      std::lock_guard<std::mutex> lk(_tx_report_sink_mu);
-      --_tx_report_inflight;
-    }
-    _tx_report_sink_cv.notify_all();
   }
 
 private:

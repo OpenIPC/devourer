@@ -162,30 +162,13 @@ int drain(struct mt7921u_dev *d)
 	return MT7921U_ETIMEDOUT;
 }
 
-/* One command to the ROM (mt7921_mcu_fill_message's envelope: SDIO/USB header,
- * TXD, connac2 MCU header). status: wait for the answer. */
+/* One command to the ROM. status: wait for the answer. */
 int rom_cmd(struct mt7921u_dev *d, uint8_t cmd, const uint8_t *data, size_t n, int *status)
 {
-	const bool scatter = cmd == kCmdScatter;
-	const size_t head = scatter ? 0 : 64, body = head + n;
-	std::vector<uint8_t> f(((4 + body + 3) & ~size_t{3}) + 4);
 	d->seq = static_cast<uint8_t>(d->seq % 15 + 1);
-	put32(&f[0], static_cast<uint32_t>(body));
-	if (!scatter) {
-		uint8_t *h = &f[4];
-		put32(h, static_cast<uint32_t>(body) | 0x41000000); /* TXD0: a command, to the MCU's queue */
-		put32(h + 4, 0x80010000);
-		h[32] = static_cast<uint8_t>(body - 32);
-		h[33] = static_cast<uint8_t>((body - 32) >> 8);
-		h[35] = 0x80; /* pq_id */
-		h[36] = cmd;
-		h[37] = 0xa0; /* MCU_PKT_ID */
-		h[38] = 3;    /* neither query nor set */
-		h[39] = d->seq;
-	}
-	memcpy(&f[4 + head], data, n);
+	std::vector<uint8_t> f = mt7921u_frame(cmd, d->seq, data, n);
 	int sent = 0;
-	if (mt76usb_bulk(d, scatter ? d->ep_fwdl : d->ep_cmd, f.data(), static_cast<int>(f.size()), &sent, 3000) ||
+	if (mt76usb_bulk(d, cmd == kCmdScatter ? d->ep_fwdl : d->ep_cmd, f.data(), static_cast<int>(f.size()), &sent, 3000) ||
 	    sent != static_cast<int>(f.size()))
 		return MT7921U_EIO;
 	if (!status)
@@ -198,10 +181,8 @@ int rom_cmd(struct mt7921u_dev *d, uint8_t cmd, const uint8_t *data, size_t n, i
 			continue;
 		if (rc)
 			return MT7921U_EIO;
-		if (got >= 36 && le32(&r[0]) >> 27 == 7 && r[29] == d->seq) { /* an event, this command's */
-			*status = r[32];
+		if (got > 0 && mt7921u_reply(r.data(), static_cast<size_t>(got), d->seq, status))
 			return 0;
-		}
 	}
 	return MT7921U_ETIMEDOUT;
 }
@@ -223,6 +204,38 @@ int rom_is_unpatched(struct mt7921u_dev *d)
 
 } // namespace
 
+/* mt7921_mcu_fill_message's envelope: SDIO/USB header, TXD, connac2 MCU header.
+ * A piece of a download has the first alone. */
+std::vector<uint8_t> mt7921u_frame(uint8_t cmd, uint8_t seq, const uint8_t *data, size_t n)
+{
+	const size_t head = cmd == kCmdScatter ? 0 : 64, body = head + n;
+	std::vector<uint8_t> f(((4 + body + 3) & ~size_t{3}) + 4);
+	put32(&f[0], static_cast<uint32_t>(body));
+	if (head) {
+		uint8_t *h = &f[4];
+		put32(h, static_cast<uint32_t>(body) | 0x41000000); /* TXD0: a command, to the MCU's queue */
+		put32(h + 4, 0x80010000);
+		h[32] = static_cast<uint8_t>(body - 32);
+		h[33] = static_cast<uint8_t>((body - 32) >> 8);
+		h[35] = 0x80; /* pq_id */
+		h[36] = cmd;
+		h[37] = 0xa0; /* MCU_PKT_ID */
+		h[38] = 3;    /* neither query nor set */
+		h[39] = seq;
+	}
+	if (n)
+		memcpy(&f[4 + head], data, n);
+	return f;
+}
+
+bool mt7921u_reply(const uint8_t *r, size_t n, uint8_t seq, int *status)
+{
+	if (n < 36 || le32(r) >> 27 != 7 || r[29] != seq) /* RXD0 [31:27]: an event */
+		return false;
+	*status = r[32];
+	return true;
+}
+
 const char *mt7921u_strerror(int err)
 {
 	switch (err) {
@@ -230,7 +243,7 @@ const char *mt7921u_strerror(int err)
 	case MT7921U_EIO: return "USB transfer failed";
 	case MT7921U_ETIMEDOUT: return "the chip did not answer in time";
 	case MT7921U_EPROTO: return "the chip's boot ROM refused a command";
-	case MT7921U_EPATCHED: return "the Wi-Fi driver's firmware is still in the chip: unplug the adapter and plug it back in";
+	case MT7921U_EPATCHED: return "a vendor ROM patch is still in the chip: unplug the adapter and plug it back in";
 	case MT7921U_ENODEV: return "not an MT7921AU";
 	}
 	return "unknown error";

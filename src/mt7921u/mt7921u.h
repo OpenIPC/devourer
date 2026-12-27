@@ -17,6 +17,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <vector>
 
 #include "../mt76usb/mt76usb.h"
 
@@ -27,7 +28,7 @@ enum mt7921u_error {
 	MT7921U_EIO = -1,       /* a transfer failed */
 	MT7921U_ETIMEDOUT = -2, /* the chip did not get there */
 	MT7921U_EPROTO = -3,    /* the ROM refused a command */
-	MT7921U_EPATCHED = -4,  /* a vendor ROM patch is loaded: only removing power clears it */
+	MT7921U_EPATCHED = -4,  /* a vendor ROM patch is still loaded after the reset */
 	MT7921U_ENODEV = -5,    /* not an MT7961, or not its USB interface */
 };
 
@@ -59,6 +60,10 @@ int mt7921u_reset(struct mt7921u_dev *d);
 int mt7921u_rom_up(struct mt7921u_dev *d);
 /* The image to `entry`, its checksum verified by the chip. */
 int mt7921u_load(struct mt7921u_dev *d, uint32_t entry, const uint8_t *image, size_t size);
+/* The byte layout, for tests: a command to the ROM as it goes out, and whether r
+ * is the ROM's answer to command seq (then its status byte). Pure. */
+std::vector<uint8_t> mt7921u_frame(uint8_t cmd, uint8_t seq, const uint8_t *data, size_t n);
+bool mt7921u_reply(const uint8_t *r, size_t n, uint8_t seq, int *status);
 /* The ROM jumps there. Whether the program runs is the caller's to find out. */
 int mt7921u_start(struct mt7921u_dev *d, uint32_t entry);
 

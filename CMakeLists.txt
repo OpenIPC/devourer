@@ -1232,6 +1232,13 @@ if(DEVOURER_MT7612U)
     set_tests_properties(mt7612u_rx_ring PROPERTIES TIMEOUT 10)
 endif()
 
+# The MT7921AU's ROM commands, byte for byte.
+if(DEVOURER_MT7921U)
+    add_executable(Mt7921uFrameSelftest tests/mt7921u_frame_selftest.cpp)
+    target_link_libraries(Mt7921uFrameSelftest PRIVATE devourer PkgConfig::libusb)
+    add_test(NAME mt7921u_frame COMMAND Mt7921uFrameSelftest)
+endif()
+
 # The MT76x0U RX ring's completion bookkeeping, through the same kind of test
 # hook: raw delivery outside the ring lock, empty/error/cancelled accounting,
 # and a stranded slot that must touch nothing.

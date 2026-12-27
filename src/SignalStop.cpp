@@ -2,7 +2,7 @@
 
 #include <csignal>
 
-volatile bool g_devourer_should_stop = false;
+std::atomic<bool> g_devourer_should_stop{false};
 
 static void devourer_stop_handler(int /*sig*/) { g_devourer_should_stop = true; }
 

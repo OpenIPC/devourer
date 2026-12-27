@@ -1,4 +1,5 @@
 #include "HalJaguar3.h"
+#include "Trim8822c.h"
 #include "TxPwrPg8822c.h"
 #include "RxFilter.h"
 #include "InitTimer.h"
@@ -176,6 +177,8 @@ void HalJaguar3::rtw_hal_init(SelectedChannel channel) {
    * bring-up (rtw_read iostream error, seen on 8822EU). */
   retry_cal(_logger, "DACK", [this] { _cal->dac_calibrate(); });
   timer.stage("dack");
+  config_tx_trim_8822c();          /* efuse gain trim + PA bias, rtw88's slot */
+  timer.stage("tx_trim");
   bf_init();                       /* rtl8822c_phy_bf_init (rtl8822c_halinit.c) */
   monitor_rx_cfg();                /* devourer monitor-mode RX enable */
   enable_tx_path();                /* enable OFDM/CCK TX block (gates on-air TX) */
@@ -213,7 +216,19 @@ void HalJaguar3::enable_tx_path() {
   _device.phy_set_bb_reg(0x1c80, 0x3F000000, 0x22);
   _device.phy_set_bb_reg(0x1c90, 0x00008000, 0x0);
   _device.phy_set_bb_reg(0x1cd0, 0x70000000, 0x7);
+  config_tx_path_8822c();
   _logger->info("Jaguar3: TX path enabled (OFDM/CCK block + AGC/path bits)");
+}
+
+/* phydm_config_ofdm_tx_path_8822c: two streams, STBC included, on both
+ * antennas, one stream on path A. The BB table leaves all OFDM on path A, right
+ * for a one-antenna part, but marked "do not config this with STBC" by the
+ * vendor. The 8822E's map is in config_channel_8822e. */
+void HalJaguar3::config_tx_path_8822c() {
+  if (_variant != ChipVariant::C8822C || !_ver.rf_2t2r)
+    return;
+  _device.phy_set_bb_reg(0x0820, 0xff, 0x31);
+  _device.phy_set_bb_reg(0x1e2c, 0xffff, 0x0400);
 }
 
 /* Port of _dpk_force_bypass_8822e (halrf_dpk_8822e.c): put the DPK gain block in
@@ -690,6 +705,50 @@ void HalJaguar3::config_pa_bias_8822e() {
   rf60(0x4c00, 0x000f0000, pg5b & 0xf); /* 5G s1 -> RF_B */
   _logger->info("Jaguar3(8822e): PA bias applied (2G A=0x{:x} B=0x{:x}; 5G A=0x{:x} B=0x{:x})",
                 pg2a & 0xf, pg2b & 0xf, pg5a & 0xf, pg5b & 0xf);
+}
+
+/* 8822C: this chip's own TX trims (Trim8822c.h), after the RF tables and DACK as
+ * in rtw8822c_rf_init: the gain trim into the RF's table behind 0xee[19] (index
+ * 0x33, value 0x3f), the PA bias into RF 0x60. Also turns the pre-distorter off
+ * for the lowest rates (0xa70), as rtw88 does. No-op for the 8822E. */
+void HalJaguar3::config_tx_trim_8822c() {
+  if (_variant != ChipVariant::C8822C)
+    return;
+  _device.phy_set_bb_reg(0x0a70, 0x3ff, 0x3ff);
+  bool read = true; /* a read that fails takes a second: only one of them */
+  const Trim8822c t = read_trim_8822c([this, &read](uint16_t a) -> uint8_t {
+    uint8_t d = 0xFF;
+    read = read && _device.efuse_OneByteRead(a, &d);
+    return read ? d : 0xFF;
+  });
+  if (!read) {
+    _logger->warn("Jaguar3(8822c): the EFUSE does not answer, no TX trims");
+    return;
+  }
+  for (int p = 0; p < 2; ++p) {
+    auto rf = [this, p](uint8_t addr, uint32_t mask, uint32_t v) {
+      _device.phy_set_bb_reg(
+          static_cast<uint16_t>((p ? 0x4c00 : 0x3c00) + (addr << 2)), mask, v);
+    };
+    if (t.has_gain) {
+      rf(0xee, 1u << 19, 1);
+      for (uint32_t i = 0; i < 15; ++i) {
+        rf(0x33, 0xfffff, i);
+        rf(0x3f, 0xfffff, t.gain[p][kTrimGroup8822c[i]]);
+      }
+      rf(0xee, 1u << 19, 0);
+    }
+    if (t.has_bias_2g[p])
+      rf(0x60, 0x0000f000, t.bias_2g[p]);
+    if (t.has_bias_5g[p])
+      rf(0x60, 0x000f0000, t.bias_5g[p]);
+    const uint8_t *g = t.gain[p];
+    _logger->info("Jaguar3(8822c): TX trim path {}: gain {} {} {} / {} {} {} {} "
+                  "{}{}, PA bias {}/{}{}",
+                  p ? "B" : "A", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7],
+                  t.has_gain ? "" : " (not programmed)", t.bias_2g[p],
+                  t.bias_5g[p], t.has_bias_5g[p] ? "" : " (not programmed)");
+  }
 }
 
 bool HalJaguar3::probe_efuse_map(uint8_t *map, size_t len) {

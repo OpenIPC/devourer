@@ -13,7 +13,8 @@
  *   - the frame envelope: PCIe hands over a pointer to the payload (packet
  *     format CT, 32-byte TXD), USB carries it inline (format SF, 64-byte TXD).
  *
- * Single-threaded by contract: Mt7921Radio serialises. */
+ * Single-threaded by contract: Mt7921Radio serialises. (PcieBus::poll_events() says
+ * what may run beside it.) */
 
 #include <cstddef>
 #include <cstdint>
@@ -75,6 +76,8 @@ public:
   bool wait(uint32_t addr, uint32_t mask, uint32_t want, int timeout_ms);
 };
 
+/* Orders memory the device reads against the register write that follows. */
+void dma_barrier();
 int64_t now_us();
 void sleep_us(int64_t us);
 void log(char level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

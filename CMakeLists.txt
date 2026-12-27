@@ -1900,6 +1900,13 @@ target_link_libraries(LinkHealthSelftest PRIVATE devourer)
 
 add_test(NAME link_health_classify COMMAND LinkHealthSelftest)
 
+# A program on an MT7921 whose process died: going on in its place, on a made-up card.
+if(DEVOURER_MT7921)
+    add_executable(Mt7921TakeoverSelftest tests/mt7921_takeover_selftest.cpp)
+    target_link_libraries(Mt7921TakeoverSelftest PRIVATE devourer)
+    add_test(NAME mt7921_takeover COMMAND Mt7921TakeoverSelftest)
+endif()
+
 # Headless guard for the MT7921 core (src/mt7921): rate and radiotap parsing, the
 # transmit descriptor, received-frame parsing on truncated input, BAR0 windows.
 if(DEVOURER_MT7921)

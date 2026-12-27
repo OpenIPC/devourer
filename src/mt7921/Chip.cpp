@@ -7,6 +7,7 @@
 #include "Chip.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstdarg>
 #include <cstdio>
@@ -34,9 +35,12 @@ int64_t now_us() {
   return int64_t{t.tv_sec} * 1000000 + t.tv_nsec / 1000;
 }
 void sleep_us(int64_t us) {
-  struct timespec t = {static_cast<time_t>(us / 1000000),
-                       static_cast<long>(us % 1000000) * 1000};
-  nanosleep(&t, nullptr);
+  /* To its end, whatever signals come: a reset that is cut short can cost the card. */
+  const int64_t end = now_us() + us;
+  const struct timespec t = {static_cast<time_t>(end / 1000000),
+                             static_cast<long>(end % 1000000) * 1000};
+  while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {
+  }
 }
 void log(char level, const char *fmt, ...) {
   char line[512];
@@ -57,9 +61,10 @@ void set_log(std::function<void(char, const char *)> fn) {
 bool Bus::wait(uint32_t addr, uint32_t mask, uint32_t want, int timeout_ms) {
   const int64_t end = now_us() + int64_t{timeout_ms} * 1000;
   for (;;) {
+    const bool late = now_us() > end; /* before the look: this thread may have slept */
     if ((rr(addr) & mask) == want)
       return true;
-    if (now_us() > end)
+    if (late)
       return false;
     sleep_us(500);
   }
@@ -98,6 +103,7 @@ std::string printable(const uint8_t *p, size_t n) {
 
 constexpr size_t kReplyHead = 36; /* mt76_connac2_mcu_rxd */
 constexpr uint8_t CMD_TARGET_ADDRESS_LEN = 0x01, CMD_FW_START = 0x02,
+                  CMD_NIC_POWER_CTRL = 0x04,
                   CMD_PATCH_START = 0x05, CMD_PATCH_FINISH = 0x07,
                   CMD_PATCH_SEM = 0x10;
 constexpr uint8_t EXT_CHANNEL_SWITCH = 0x08, EXT_EFUSE_BUFFER_MODE = 0x21,
@@ -545,6 +551,64 @@ bool Chip::load_firmware(const std::string &dir) {
   /* mt76's thermal protection, with its low and high thresholds (105, 115 C): the
    * firmware then reduces the TX streams by itself. The only temperature limit here. */
   return capabilities() && chip_config("DowngradeTxStreamTemp 105 115");
+}
+
+bool Chip::rom_ready() {
+  _bus.wr(MT_SWDEF_MODE, 0);
+  if (!_bus.before_firmware())
+    return false;
+  const uint8_t restart[4] = {1, 0, 0, 0}; /* mt76_connac_mcu_restart */
+  if (!command(CMD, CMD_NIC_POWER_CTRL, restart, sizeof restart, false))
+    return false;
+  if (!_bus.wait(MT_CONN_ON_MISC, MT_TOP_MISC_FW_STATE, MT_TOP_MISC2_FW_PWR_ON,
+                 1000)) {
+    log('E', "the boot ROM is not ready (0x%08x)", _bus.rr(MT_CONN_ON_MISC));
+    return false;
+  }
+  /* The vendor's ROM patch would still hook ROM functions the program calls. */
+  std::vector<uint8_t> r;
+  uint32_t op = 1;
+  for (int i = 0; i < 10; i++) { /* 0: taken, by nobody we know of; ask again */
+    if (i) sleep_us(10000);
+    if (!command(CMD, CMD_PATCH_SEM, &op, 4, true, &r))
+      return false;
+    if (r[32])
+      break;
+  }
+  if (r[32] != 2) {
+    log('E', r[32] == 1 ? "a ROM patch is loaded" : "the patch semaphore is not given (%u)",
+        r[32]);
+    return false;
+  }
+  op = 0;
+  if (!command(CMD, CMD_PATCH_SEM, &op, 4, true, &r) || r[32] != 3) {
+    log('E', "patch semaphore not released");
+    return false;
+  }
+  return true;
+}
+
+bool Chip::load_program(uint32_t entry, const uint8_t *image, size_t size) {
+  /* (At two addresses download() sends the vendor's ROM patch.) */
+  if (!image || !size || size % 4 || size > 1u << 20 || entry == 0x200000 ||
+      entry == 0x900000) {
+    log('E', "program: %zu bytes at 0x%x are not an image", size, entry);
+    return false;
+  }
+  _bus.wr(MT_PDA_STATUS, BIT(31));
+  if (!download(entry, static_cast<uint32_t>(size), DL_NEED_RSP, image))
+    return false;
+  if (_bus.wait(MT_PDA_STATUS, ~0u, MT_PDA_STATUS_DONE, 100) &&
+      !_bus.rr(MT_PDA_ERROR))
+    return true;
+  log('E', "program download: status %08x error %08x", _bus.rr(MT_PDA_STATUS),
+      _bus.rr(MT_PDA_ERROR));
+  return false;
+}
+
+bool Chip::start_program(uint32_t entry) {
+  const uint32_t req[2] = {1, entry};
+  return command(CMD, CMD_FW_START, req, sizeof req, false);
 }
 
 bool Chip::chip_config(const char *text) {

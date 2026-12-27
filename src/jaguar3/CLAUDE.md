@@ -222,6 +222,30 @@ that shape on either die. Note the 2SS consequence on the 2T2R C: the caller
 struct describes the 1SS ladder only, so MCS8..15 stay at the reference while
 MCS0..7 carries the caller's shape.
 
+**8822C TX trims and antenna map.** Applied at every bring-up; the 8822E has its
+own (`config_pa_bias_8822e`, `config_channel_8822e`).
+
+- `Trim8822c.h`: gain trim and PA bias of the chip, from the end of the physical
+  EFUSE. The packed logical map does not hold them.
+- `config_tx_path_8822c`: the BB table sends both streams of an STBC frame from
+  path A. Two streams go to both antennas now, one stream stays on path A.
+- `get_cfir` left `0x1b20[31:30]` at 3 after the IQK, where rtw88 has 0. No
+  effect measured on its own.
+
+Measured on one RTL8822CE, MCS7 with STBC, 20 MHz, each frame once, medians of
+two receivers. Share received at the default index / 1.5 dB / 3 dB over it:
+
+| | before | after |
+|---|---|---|
+| ch161 | 91, 97 / 89, 96 / 0, 3 % | 89, 96 / 87, 95 / 83, 92 % |
+| ch36 | 98, 90 / 76, 70 / 0, 0 % | 98, 92 / 97, 91 / 57, 77 % |
+| ch48 | 97, 91 / 1, 3 / 0, 0 % | 97, 86 / 94, 79 / 77, 53 % |
+
+An STBC frame is stronger at the same index: 5 and 8 dB as received on ch36, 10
+and 7 on ch48, 3 and 1 on ch161. An RTL8812CU (one receiver) kept 95 % or more
+before and after on ch36, ch48 and ch161 up to 4.5 dB over the default; at 6 dB
+over it, ch161 went from 62 to 80 %. Its frames got 5 to 12 dB stronger.
+
 `GetTxPowerState` reads the references back from the chip (`hw_readback=true`),
 but the diff half is the software copy — `0x3a00` is not read back.
 

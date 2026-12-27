@@ -495,6 +495,7 @@ if(DEVOURER_JAGUAR3)
         src/jaguar3/ChipVariant.h
         src/jaguar3/RtlJaguar3Device.cpp src/jaguar3/RtlJaguar3Device.h
         src/jaguar3/HalJaguar3.cpp src/jaguar3/HalJaguar3.h
+        src/jaguar3/Trim8822c.h
         src/jaguar3/TxPwrPg8822c.h
         src/jaguar3/HalmacJaguar3Fw.cpp src/jaguar3/HalmacJaguar3Fw.h
         src/jaguar3/HalmacJaguar3MacInit.cpp src/jaguar3/HalmacJaguar3MacInit.h
@@ -2094,6 +2095,13 @@ if(DEVOURER_JAGUAR3_8822C)
     target_link_libraries(Jaguar3TxPower8822cSelftest PRIVATE devourer PkgConfig::libusb)
     target_include_directories(Jaguar3TxPower8822cSelftest PRIVATE src)
     add_test(NAME jaguar3_txpower_8822c COMMAND Jaguar3TxPower8822cSelftest)
+
+    # RTL8822C: the TX trims, from the physical EFUSE to the RF registers, and
+    # the TX antenna map.
+    add_executable(Jaguar3Trim8822cSelftest tests/jaguar3_trim_8822c_selftest.cpp)
+    target_link_libraries(Jaguar3Trim8822cSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(Jaguar3Trim8822cSelftest PRIVATE src)
+    add_test(NAME jaguar3_trim_8822c COMMAND Jaguar3Trim8822cSelftest)
 endif()
 
 # The H2C mailboxes of both generations on a fake transport: a box the firmware

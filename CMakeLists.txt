@@ -69,6 +69,7 @@ option(DEVOURER_MT7612U       "MediaTek MT7612U / MT7662U (2T2R 11ac USB)"      
 # factory's MediaTek id gate stays unconditional: with this OFF an MT76x0U
 # adapter is refused by name.
 option(DEVOURER_MT76X0U       "MediaTek MT7610U / MT7630U / MT7650U (1T1R 11ac USB, receive-only)" OFF)
+option(DEVOURER_MT7921U      "MediaTek MT7921AU: load a program through its boot ROM (raw IQ, no Wi-Fi)" OFF)
 
 # Compile-time diagnostics floor (src/logger.h). Calls below the floor —
 # including their argument expressions at DVR_TRACE/DVR_DEBUG sites — compile
@@ -388,11 +389,18 @@ endif()
 # --- MediaTek USB transport (shared) ---
 # The USB transport both MediaTek backends share (src/mt76usb): compiled once
 # when either is on.
-if(DEVOURER_MT7612U OR DEVOURER_MT76X0U)
+if(DEVOURER_MT7612U OR DEVOURER_MT76X0U OR DEVOURER_MT7921U)
     target_sources(devourer PRIVATE
         src/mt76usb/usb.cpp
         src/mt76usb/ring.cpp
         src/mt76usb/mt76usb.h)
+endif()
+
+# --- MediaTek MT7921AU (MT7961): the boot ROM only ---
+# Loads a program of the caller's; no vendor firmware, no Wi-Fi, not an IRadio.
+if(DEVOURER_MT7921U)
+    target_sources(devourer PRIVATE src/mt7921u/boot.cpp src/mt7921u/mt7921u.h)
+    target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_MT7921U=1)
 endif()
 
 # --- MediaTek MT7612U (MT7662 MAC) ---

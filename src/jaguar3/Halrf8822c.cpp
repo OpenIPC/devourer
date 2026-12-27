@@ -280,8 +280,8 @@ void Halrf8822c::get_cfir(uint8_t idx, uint8_t path) {
         static_cast<uint16_t>((tmp & 0x0fff0000) >> 16);
     _iqk.iqk_cfir_imag[0][path][idx][i] = static_cast<uint16_t>(tmp & 0x0fff);
   }
-  /* Back from readback to normal use, as the vendor's function ends. Left at 3,
-   * where rtw88 on the same card has 0, after the TX coefficients. */
+  /* Back from readback to normal use, as the vendor's function ends; rtw88 has
+   * 0 here too. */
   bb_set(0x1b20, (1u << 31) | (1u << 30), 0x0);
 }
 

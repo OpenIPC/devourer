@@ -12,10 +12,9 @@
 #include <system_error>
 #include <vector>
 
+#include "SignalStop.h"
 #include "TxPower.h"
 #include "mt7612u/Mt7612uMapping.h"
-
-extern volatile bool g_devourer_should_stop;
 
 namespace {
 

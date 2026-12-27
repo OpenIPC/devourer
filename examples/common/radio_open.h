@@ -1,6 +1,7 @@
 // radio_open.h — open the radio a bench tool names in its environment, over
 // USB or PCIe, so one probe binary serves both transports:
-//   DEVOURER_PCIE_BDF=0000:05:00.0 -> vfio PCIe (DEVOURER_PCIE=ON builds; the
+//   DEVOURER_PCIE_BDF=0000:05:00.0 -> vfio PCIe (DEVOURER_PCIE=ON builds, or
+//                                     DEVOURER_MT7921=ON for an MT7921/22; the
 //                                     device bound by tests/pcie_vfio_bind.sh)
 //   otherwise                      -> USB by DEVOURER_VID / DEVOURER_PID, with
 //                                     the tool's own defaults.
@@ -36,8 +37,12 @@ inline OpenedRadio open_radio_from_env(const std::shared_ptr<Logger> &logger,
                                        uint16_t def_vid, uint16_t def_pid) {
   OpenedRadio r;
   if (const char *bdf = std::getenv("DEVOURER_PCIE_BDF")) {
-#if defined(DEVOURER_HAVE_PCIE)
     r.label = std::string("pcie ") + bdf;
+#if defined(DEVOURER_HAVE_MT7921)
+    r.dev = WiFiDriver(logger).CreateRadioMt7921(bdf, devourer_config_from_env());
+    if (r.dev) return r;
+#endif
+#if defined(DEVOURER_HAVE_PCIE)
     auto t = devourer::PcieTransport::Open(bdf, logger, pcie_config_from_env());
     if (!t) {
       fprintf(stderr, "pcie open failed for %s (vfio-bound?)\n", bdf);

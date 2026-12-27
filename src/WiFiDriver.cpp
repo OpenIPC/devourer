@@ -40,6 +40,10 @@
 #if defined(DEVOURER_HAVE_MT76X0U)
 #include "mt76x0u/Mt76x0uRadio.h"
 #endif
+#if defined(DEVOURER_HAVE_MT7921)
+#include "mt7921/Mt7921PciIds.h"
+#include "mt7921/Mt7921Radio.h"
+#endif
 
 namespace {
 
@@ -510,3 +514,16 @@ std::unique_ptr<IRadio> WiFiDriver::CreateRadioPcie(
   return nullptr;
 }
 #endif /* DEVOURER_HAVE_PCIE */
+
+#if defined(DEVOURER_HAVE_MT7921)
+std::unique_ptr<IRadio>
+WiFiDriver::CreateRadioMt7921(const std::string &bdf,
+                              const devourer::DeviceConfig &cfg) {
+  const mt7921::PciChip chip = mt7921::pci_chip_at(bdf);
+  if (chip == mt7921::PciChip::None)
+    return nullptr;
+  _logger->info("Creating Mt7921Radio over PCIe ({}; {})", bdf,
+                chip == mt7921::PciChip::Mt7922 ? "MT7922" : "MT7921");
+  return std::make_unique<Mt7921Radio>(bdf, chip, _logger, cfg);
+}
+#endif /* DEVOURER_HAVE_MT7921 */

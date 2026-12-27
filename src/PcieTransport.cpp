@@ -604,6 +604,10 @@ bool PcieTransport::setup_config_space() {
     _logger->error("PcieTransport: config space reads 0xFFFF — link down?");
     return false;
   }
+  if (vid != 0x10ec) {
+    _logger->error("PcieTransport: {:04x}:{:04x} is not a Realtek card", vid, did);
+    return false;
+  }
   _pci_vid = vid;
   _pci_did = did;
   _logger->info("PcieTransport: PCI device {:04x}:{:04x}", vid, did);

@@ -524,7 +524,8 @@ int main() {
 #endif
   {
     if (pcie_bdf) {
-      logger->error("DEVOURER_PCIE_BDF set but this build has DEVOURER_PCIE=OFF");
+      logger->error("DEVOURER_PCIE_BDF: no such card, or no driver for it in "
+                    "this build (DEVOURER_PCIE is OFF)");
       return 1;
     }
     std::shared_ptr<devourer::UsbDeviceLock> lock;

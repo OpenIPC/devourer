@@ -19,6 +19,9 @@ namespace devourer {
  * (signed) is the heat signal — positive means the chip is running hotter
  * than calibration. `valid` is false when no baseline of either kind is
  * available, in which case only `raw` is meaningful. */
+/* On the MT7921 / MT7922 `raw` and `baseline` ARE degrees C, `baseline` being the
+ * session's first reading; `delta` is in steps of 2 C, to mean about what it
+ * means above. */
 struct ThermalStatus {
   uint8_t raw = 0;
   uint8_t baseline = 0xFF;

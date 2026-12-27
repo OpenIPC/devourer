@@ -115,6 +115,7 @@ Bandwidth cells are devourer's measured on-air TX throughput (Mbps, HT MCS7,
 | **RTL8852CE** (11ax, PCIe)    | 2T2R + BT         | —             | —             | —                | —          | M.2 2230 module (`10ec:c852`); rides the 8852C code path over vfio-pci. Monitor RX + TX injection on-air validated on 5 and 6 GHz against a USB 8852C witness ([cells](tests/pcie_8852ce_onair.sh)); not benchmarked |
 | **RTL8852CU** (11ax)          | 2T2R + BT         | —             | —             | —                | —          | "8852" branding of the same 8852C die; rides the 8832CU code path. Not benchmarked. 5/10 and 160 MHz capable; HE ER SU + DCM extended range |
 | **MT7612U** (MediaTek)        | 2T2R              | ‖             | ‖             | —                | —          | Alfa AWUS036ACM / Aukey USBAC1200 (`0e8d:7612`) and 15 OEM ids; MediaTek, opt-in with `-DDEVOURER_MT7612U=ON`. 20/40/80 MHz; no 5/10 MHz, no fast retune. [Measured record](docs/mt7612u.md) |
+| **MT7921E / MT7922E** (MediaTek, 11ax, PCIe) | 2T2R + BT | —   | —             | —                | —          | `14c3:7961`, `14c3:0616`; Linux/vfio, opt-in with `-DDEVOURER_MT7921=ON`. 20/40/80 MHz RX and raw TX on 2.4 and 5 GHz, HE included; the MT7922 also receives on 6 GHz; no ACK or retransmission. [Measured record](docs/mt7921.md) |
 | **MT7610U** (MediaTek)        | 1T1R              | RX only       | RX only       | RX only          | —                | `0e8d:7610` (MT7630U/MT7650U ids routed, untested); receive-only monitor backend, opt-in with `-DDEVOURER_MT76X0U=ON`. 20/40 MHz; no 80 MHz, no 5/10 MHz, no fast retune; VHT RX not yet demonstrated. [Measured record](docs/mt76x0u.md) |
 
 `†` = works on-air but the reading varies run-to-run (bracketed = best clean
@@ -179,6 +180,16 @@ usbipd; a full channel set costs ~105 ms (two passes, the default) and there
 is no fast retune. It cannot decode 2-stream or 802.11ax frames with any
 driver, and VHT reception is not yet demonstrated. [The measured
 record](docs/mt76x0u.md).
+
+The **MT7921E / MT7922E** backend (`src/mt7921/`, `-DDEVOURER_MT7921=ON`) is
+802.11ax over PCIe, through vfio-pci on Linux. It receives in monitor mode and
+injects legacy, HT, VHT and HE frames at a rate chosen per frame. Every frame is
+sent once: ACK, retransmission and aggregation are not ported. Firmware is
+not included: take it from linux-firmware, decompressed
+(`DeviceConfig.mt7921.firmware_dir`). The card's network interface is gone while
+devourer uses it, and transmit starts at the firmware's own full power, with no
+regulatory limit.
+[The measured record](docs/mt7921.md).
 
 > Heads up — some Realtek sticks ship in "ZeroCD" mode and first enumerate as
 > a USB flash drive holding a Windows installer (`0bda:1a2b` is the canonical

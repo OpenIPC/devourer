@@ -5,7 +5,8 @@ code in this repository. It holds **cross-cutting** facts only. Deep subtree
 facts live in nested `CLAUDE.md` files, auto-loaded when working there:
 `src/{jaguar1,jaguar2,jaguar3,kestrel,rtl8733b}/` for per-generation registers,
 descriptors and per-chip mechanisms; `src/{mt7612u,mt76x0u,mt76usb}/` for the
-MediaTek backends and the USB transport they share; `src/hopset/` for keyed FHSS and the
+MediaTek USB backends and the transport they share; `src/mt7921/` for the
+MediaTek PCIe one; `src/hopset/` for keyed FHSS and the
 adaptive hopset; `src/chanmig/` for channel migration; `src/sensing/` for the
 device-touching survey executor; `src/sta/` for the device-free 802.11
 station core. Add new facts to the
@@ -90,6 +91,12 @@ register access, sync transfers, the async rings):
 - **MT76x0U** (`src/mt76x0u/`, `DEVOURER_MT76X0U`): MT7610U / MT7630U /
   MT7650U, 1T1R 11ac, **receive-only** (monitor capture), 20/40 MHz.
   `docs/mt76x0u.md`.
+
+A third is PCIe and shares nothing with those two: **MT7921 / MT7922**
+(`src/mt7921/`, `DEVOURER_MT7921`, Linux/vfio): 2T2R 11ax, TX and RX at
+20/40/80 MHz, no ACK or retransmission. It opens by PCI address
+(`WiFiDriver::CreateRadioMt7921`; `DEVOURER_PCIE_BDF` in the demos) and does not
+use `PcieTransport` or need `DEVOURER_PCIE`. `docs/mt7921.md`.
 
 `src/mt7921u/` (`DEVOURER_MT7921U`) is not a Wi-Fi backend: it only loads a
 caller's program into an MT7921AU through its boot ROM. `docs/mt7921u.md`.
@@ -365,14 +372,16 @@ those are the ones listed below.
 - `DEVOURER_USB_DEBUG=1` — libusb DEBUG log level (~7 MB / 15 s, has filled
   `/tmp` mid-capture; adds 0.5–0.8 s to init).
 - `DEVOURER_THERMAL_POLL_MS=N` — emit `thermal` events from the RF 0x42 meter,
-  on every generation (the poller rides `IRadio::GetThermalStatus`).
-  `raw` is 0..63 thermal units (~1.5–2 °C each, **not** absolute °C); `delta`
-  = raw − EFUSE baseline. **Telemetry only**: the poller emits and warns
+  on every generation (the poller rides `IRadio::GetThermalStatus`). `raw` is
+  0..63 thermal units (~1.5–2 °C each, **not** absolute °C); `delta` = raw −
+  EFUSE baseline. **Telemetry only**: the poller emits and warns
   (`DEVOURER_THERMAL_WARN_DELTA`, default 15) and never stops RX; no HAL gates
-  its send path on the meter. A rising delta is *suggestive*, not a validated
-  degradation predictor — `docs/warm-tx-degradation.md` has delivery scattered
-  63–83% with no relation to the meter, and inside one uninterrupted session
-  the meter stays pinned while delivery drifts.
+  its send path on the meter. On the MT7921/MT7922 `raw` is °C and `delta` is
+  in 2 °C steps above the session's first reading, so 15 warns at +30 °C. A
+  rising delta is *suggestive*, not a validated degradation predictor —
+  `docs/warm-tx-degradation.md` has delivery scattered 63–83% with no relation
+  to the meter, and inside one uninterrupted session the meter stays pinned
+  while delivery drifts.
 - `DEVOURER_STA_IDENTITY=<own|self>,<bssid>` (rxdemo; txdemo with
   `DEVOURER_TX_WITH_RX=thread`) — call `IRadio::SetStationIdentity` once the
   RX loop is up, `DEVOURER_STA_CLEAR_AFTER_MS=N` to clear it later; `sta.arm`

@@ -57,6 +57,8 @@ public:
   void efuse_pwr_cut_8822e(bool on);     /* bracket every read range */
   uint8_t efuse_phys_read_8822e(uint16_t addr); /* one byte; pwr-cut must be on */
   void config_pa_bias_8822e();           /* efuse PA-bias trim -> RF 0x60 (kfree) */
+  void config_tx_path_8822c();           /* streams to antennas */
+  void config_tx_trim_8822c();           /* efuse gain trim, PA bias (Trim8822c.h) */
 
   /* Read the efuse-calibrated 5 GHz BW40 base TXAGC index for `channel` on each
    * RF path (the per-channel calibration the kernel programs; devourer otherwise

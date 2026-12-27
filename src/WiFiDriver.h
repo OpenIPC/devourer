@@ -2,6 +2,7 @@
 #define WIFI_DRIVER_H
 
 #include <memory>
+#include <string>
 
 #include "DeviceConfig.h"
 #include "IRadio.h"
@@ -54,6 +55,18 @@ public:
   std::unique_ptr<IRadio>
   CreateRadioPcie(std::shared_ptr<devourer::PcieTransport> transport,
                       const devourer::DeviceConfig &cfg = {});
+#endif
+
+#if defined(DEVOURER_HAVE_MT7921)
+  /* MediaTek MT7921 / MT7922 over PCIe (DEVOURER_MT7921=ON, Linux/vfio only).
+   * By address, not by transport: PcieTransport is the Realtek one (BAR2, a
+   * Realtek ring engine), so this backend opens vfio itself, at Init/InitWrite,
+   * and lets go of it at Stop. The card must be bound to vfio-pci by then
+   * (tests/pcie_vfio_bind.sh). nullptr when the card at `bdf` is something else:
+   * a caller asks here first and then goes to CreateRadioPcie. */
+  std::unique_ptr<IRadio>
+  CreateRadioMt7921(const std::string &bdf,
+                    const devourer::DeviceConfig &cfg = {});
 #endif
 };
 

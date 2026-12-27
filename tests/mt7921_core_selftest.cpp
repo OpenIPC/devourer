@@ -352,10 +352,15 @@ static void descriptors() {
 
 /* What isn't supported is refused before a card or its firmware is looked for. */
 static void refusals() {
-  Mt7921Radio r("ffff:ff:1f.7", PciChip::Mt7922, std::make_shared<Logger>(), {});
-  static const struct { uint8_t band; ChannelWidth_t bw; const char *want; } x[] = {
-      {6, CHANNEL_WIDTH_20, "6 GHz"}, {0, CHANNEL_WIDTH_160, "20, 40 and 80"}};
+  devourer::DeviceConfig cfg;
+  cfg.mt7921.firmware_dir = "/nonexistent";
+  static const struct {
+    PciChip chip; uint8_t band; ChannelWidth_t bw; const char *want;
+  } x[] = {{PciChip::Mt7921, 6, CHANNEL_WIDTH_20, "no 6 GHz"},
+           {PciChip::Mt7922, 6, CHANNEL_WIDTH_160, "20, 40 and 80"},
+           {PciChip::Mt7922, 0, CHANNEL_WIDTH_160, "20, 40 and 80"}};
   for (const auto &c : x) {
+    Mt7921Radio r("ffff:ff:1f.7", c.chip, std::make_shared<Logger>(), cfg);
     SelectedChannel ch{};
     ch.Channel = 37;
     ch.Band = c.band;

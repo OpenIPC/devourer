@@ -47,11 +47,10 @@ std::string firmware_dir(const devourer::DeviceConfig &cfg, PciChip chip) {
       "mt7921.firmware_dir (demos: DEVOURER_MT7921_FW_DIR)");
 }
 
-/* The channel's width in MHz. Throws for what is not ported. */
-uint32_t width_mhz(const SelectedChannel &c) {
-  /* The MT7922 tunes there, but no frame has been heard yet (docs/mt7921.md). */
-  if (c.Band == 6)
-    throw std::runtime_error("MT7921: 6 GHz is not supported");
+/* The channel's width in MHz. Throws for what the chip has not or is not ported. */
+uint32_t width_mhz(const SelectedChannel &c, PciChip chip) {
+  if (c.Band == 6 && chip != PciChip::Mt7922)
+    throw std::runtime_error("MT7921: this chip has no 6 GHz");
   switch (c.ChannelWidth) {
   case CHANNEL_WIDTH_20: return 20;
   case CHANNEL_WIDTH_40: return 40;
@@ -95,7 +94,7 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
     tune(channel, false);
     return;
   }
-  width_mhz(channel); /* before the card is touched */
+  width_mhz(channel, _pci); /* before the card is touched */
   Logger_t logger = _logger;
   set_log([logger](char level, const char *text) {
     if (level == 'E')
@@ -157,7 +156,10 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
 }
 
 void Mt7921Radio::tune(SelectedChannel c, bool first) {
-  const uint32_t mhz = width_mhz(c);
+  const uint32_t mhz = width_mhz(c, _pci);
+  const bool g6 = c.Band == 6;
+  if (g6 && !_chip->has_6ghz())
+    throw std::runtime_error("MT7921: this card has no 6 GHz");
   if (_lost.load())
     throw std::runtime_error("MT7921: the card no longer answers; Stop() first");
   /* What is queued belongs to the old channel, and the chip would send it on the
@@ -176,8 +178,8 @@ void Mt7921Radio::tune(SelectedChannel c, bool first) {
     _logger->warn("MT7921: channel changed with {} frames still queued", left);
   /* ChannelOffset, the Realtek convention: 1 = the primary is the lower half. */
   const int ht40 = c.ChannelOffset == 1 ? 1 : c.ChannelOffset == 2 ? -1 : 0;
-  const bool ok = first ? _chip->monitor(c.Channel, mhz, false, ht40)
-                        : _chip->retune(c.Channel, mhz, false, ht40);
+  const bool ok = first ? _chip->monitor(c.Channel, mhz, g6, ht40)
+                        : _chip->retune(c.Channel, mhz, g6, ht40);
   if (!ok)
     throw std::runtime_error("MT7921: channel " + std::to_string(c.Channel) +
                              " at " + std::to_string(mhz) + " MHz not set");
@@ -309,6 +311,8 @@ const char *Mt7921Radio::unsendable(const TxRequest &rq) const {
     return "the radio is not up";
   if (!_chip->tuned())
     return "the last channel change failed, so the channel is not known";
+  if (_channel.Band == 6) /* the MT7922 soon takes no more frames there */
+    return "on 6 GHz this radio only receives";
   if (rq.mhz && rq.mhz != channel_mhz(_channel.Channel, false))
     return "its radiotap CHANNEL is not the current channel, and per-frame "
            "hopping is not ported";

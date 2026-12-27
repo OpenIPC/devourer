@@ -32,7 +32,8 @@ struct TxRequest; /* Mt7921Mapping.h */
  *
  * Not ported, and falling through to IRadio's defaults: hardware ACK and
  * retransmission (every frame is sent once, without asking for an ACK), A-MPDU,
- * beacons, TSF access, TX reports. Measurements and limits: docs/mt7921.md. */
+ * beacons, TSF access, TX reports. On 6 GHz the MT7922 only receives.
+ * Measurements and limits: docs/mt7921.md. */
 class Mt7921Radio : public IRadio {
 public:
   Mt7921Radio(std::string bdf, mt7921::PciChip chip, Logger_t logger,

@@ -70,6 +70,12 @@ option(DEVOURER_MT7612U       "MediaTek MT7612U / MT7662U (2T2R 11ac USB)"      
 # adapter is refused by name.
 option(DEVOURER_MT76X0U       "MediaTek MT7610U / MT7630U / MT7650U (1T1R 11ac USB, receive-only)" OFF)
 
+# MediaTek MT7921 / MT7922 (Connac2, 2T2R 802.11ax) over vfio-pci. Compiles
+# src/mt7921 into libdevourer with Mt7921Radio, and builds its bench tool
+# mt7921probe. Linux-only, and independent of DEVOURER_PCIE, which is the Realtek
+# transport. OFF by default; it counts as chip support below.
+option(DEVOURER_MT7921        "MediaTek MT7921E / MT7922E (2T2R 11ax PCIe via vfio-pci, Linux)" OFF)
+
 # Compile-time diagnostics floor (src/logger.h). Calls below the floor —
 # including their argument expressions at DVR_TRACE/DVR_DEBUG sites — compile
 # to nothing. Empty (the default) keeps the NDEBUG-derived behavior: release
@@ -114,12 +120,14 @@ if(NOT DEVOURER_JAGUAR1 AND NOT DEVOURER_JAGUAR2 AND NOT DEVOURER_JAGUAR3
    AND NOT DEVOURER_8733B
    AND NOT DEVOURER_KESTREL
    AND NOT DEVOURER_MT7612U
-   AND NOT DEVOURER_MT76X0U)
+   AND NOT DEVOURER_MT76X0U
+   AND NOT DEVOURER_MT7921)
     message(FATAL_ERROR
         "No chip support selected. Enable at least one of DEVOURER_JAGUAR1 / "
         "DEVOURER_JAGUAR2_8822B / DEVOURER_JAGUAR2_8821C / DEVOURER_JAGUAR3_8822C "
         "/ DEVOURER_JAGUAR3_8822E / DEVOURER_8733B / DEVOURER_KESTREL_8852B "
-        "/ DEVOURER_KESTREL_8852C / DEVOURER_MT7612U / DEVOURER_MT76X0U.")
+        "/ DEVOURER_KESTREL_8852C / DEVOURER_MT7612U / DEVOURER_MT76X0U "
+        "/ DEVOURER_MT7921.")
 endif()
 if(DEVOURER_PCIE)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -471,6 +479,20 @@ if(DEVOURER_MT76X0U)
     target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_MT76X0U=1)
 endif()
 
+# --- MediaTek MT7921 / MT7922 (Connac2), PCIe ---
+if(DEVOURER_MT7921)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "DEVOURER_MT7921=ON requires Linux (vfio-pci).")
+    endif()
+    target_sources(devourer PRIVATE
+        src/mt7921/Chip.cpp src/mt7921/Chip.h
+        src/mt7921/PcieBus.cpp src/mt7921/PcieBus.h
+        src/mt7921/Mt7921Radio.cpp src/mt7921/Mt7921Radio.h
+        src/mt7921/Mt7921Mapping.h src/mt7921/Mt7921PciIds.h
+        src/mt7921/Bus.h src/mt7921/regs.h)
+    target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_MT7921=1)
+endif()
+
 # --- PCIe transport (vfio-pci; see src/PcieTransport.h) ---
 if(DEVOURER_PCIE)
     target_sources(devourer PRIVATE
@@ -692,6 +714,13 @@ if(DEVOURER_PCIE)
     )
     target_link_libraries(pcieprobe PUBLIC devourer)
     target_include_directories(pcieprobe PRIVATE examples/common)
+endif()
+
+# mt7921probe — staged bring-up, monitor and fixed-rate transmit on the MT7921
+# core directly, without Mt7921Radio.
+if(DEVOURER_MT7921)
+    add_executable(mt7921probe examples/mt7921probe/main.cpp)
+    target_link_libraries(mt7921probe PRIVATE devourer)
 endif()
 
 # kestrel_tbtt_probe — bench probe for the AX beacon TBTT vs port-TSF semantics
@@ -1818,6 +1847,14 @@ add_executable(LinkHealthSelftest
 target_link_libraries(LinkHealthSelftest PRIVATE devourer)
 
 add_test(NAME link_health_classify COMMAND LinkHealthSelftest)
+
+# Headless guard for the MT7921 core (src/mt7921): rate and radiotap parsing, the
+# transmit descriptor, received-frame parsing on truncated input, BAR0 windows.
+if(DEVOURER_MT7921)
+    add_executable(Mt7921CoreSelftest tests/mt7921_core_selftest.cpp)
+    target_link_libraries(Mt7921CoreSelftest PRIVATE devourer)
+    add_test(NAME mt7921_core COMMAND Mt7921CoreSelftest)
+endif()
 
 # Headless guard for the adapter-health classifier + EFUSE-stability probe
 # loop (src/AdapterHealth.h) — the verdict mapping behind examples/doctor,

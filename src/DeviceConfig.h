@@ -850,6 +850,16 @@ struct DeviceConfig {
      * single-pass tunes (docs/mt76x0u.md). */
     bool tune_twice = false;
   } mt76x0u;
+
+  /* ---- MediaTek MT7921 / MT7922 (DEVOURER_MT7921 builds) --------------- */
+  struct Mt7921 {
+    /* env: DEVOURER_MT7921_FW_DIR — directory holding linux-firmware's
+     * WIFI_RAM_CODE_MT7961_1.bin and WIFI_MT7961_patch_mcu_1_2_hdr.bin (MT7921)
+     * or WIFI_RAM_CODE_MT7922_1.bin and WIFI_MT7922_patch_mcu_1_1_hdr.bin
+     * (MT7922), decompressed. Unset = search /lib/firmware/mediatek then
+     * ./firmware. A path for the same reasons as mt7612u.firmware_dir. */
+    std::optional<std::string> firmware_dir;
+  } mt7921;
 };
 
 /* A DeviceConfig::Tx::response_rates the backends do not write: set, but

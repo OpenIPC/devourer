@@ -67,6 +67,10 @@ int main() {
   expect("gen name mt7612u",
          std::string_view(generation_name(ChipGeneration::Mt7612u)) ==
              "mt7612u");
+  expect("mt7921 bw = 20/40/80, no narrowband and no 160",
+         bw_mask_for_generation(ChipGeneration::Mt7921) == ac);
+  expect("gen name mt7921",
+         std::string_view(generation_name(ChipGeneration::Mt7921)) == "mt7921");
   expect("gen name mt76x0u",
          std::string_view(generation_name(ChipGeneration::Mt76x0u)) ==
              "mt76x0u");

@@ -1,0 +1,492 @@
+/* Headless checks of the MT7921 core: rate and radiotap parsing, the transmit
+ * descriptor it builds, received frames, and BAR0's register windows. */
+
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "RadiotapBuilder.h"
+#include "mt7921/Chip.h"
+#include "mt7921/Mt7921Mapping.h"
+#include "mt7921/Mt7921PciIds.h"
+#include "mt7921/Mt7921Radio.h"
+#include "mt7921/PcieBus.h"
+#include "mt7921/regs.h"
+
+using namespace mt7921;
+
+static int g_fail = 0;
+#define CHECK(x) \
+  do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); g_fail++; } } while (0)
+
+/* Records what the core sends and answers every command. */
+struct FakeBus final : Bus {
+  uint32_t txd[8] = {};
+  int left = 0;
+  uint8_t temp = 0;   /* in every answer that isn't unified */
+  bool twice = false; /* each answer again at once, with another value */
+  std::vector<uint8_t> rx;
+  std::vector<std::vector<uint8_t>> sent;
+  uint8_t eid = 0; /* of the answers */
+  uint8_t fail = 0; /* the unified command that gets a status of 1 */
+  int refuse = -1;  /* the EXT command the queue doesn't take */
+  int strays = 0;   /* 3: before each answer, three events that are not it */
+  uint32_t rr(uint32_t) override { return 0; }
+  void wr(uint32_t, uint32_t) override {}
+  bool start() override { return true; }
+  bool before_firmware() override { return true; }
+  void after_firmware() override {}
+  void stop() override {}
+  bool send_command(const uint8_t *p, size_t n) override {
+    if (p[43] != 7 && p[36] == 0xed && p[41] == refuse)
+      return false;
+    sent.emplace_back(p, p + n);
+    rx.assign(48, 0);
+    const uint32_t rxd0 = PREP(RXD0_PKT_TYPE, PKT_RX_EVENT) | 48;
+    memcpy(rx.data(), &rxd0, 4);
+    rx[28] = eid;
+    rx[29] = p[39];
+    if (p[43] != 7) rx[40] = temp;
+    if (p[43] == 7) { /* unified: its id, then a status */
+      rx[36] = p[34];
+      rx[40] = p[34] == fail;
+    }
+    left = strays;
+    return true;
+  }
+  bool send_firmware(const uint8_t *, size_t) override { return true; }
+  bool send_frame(const uint32_t t[8], const uint8_t *, size_t) override {
+    memcpy(txd, t, 32);
+    return true;
+  }
+  size_t frames_in_flight() const override { return 0; }
+  int poll(const RxFn &fn) override {
+    if (rx.empty()) return 0;
+    std::vector<uint8_t> p = rx;
+    if (left) {
+      left--;
+      p[40] = 1; /* taken for the answer, any of them would fail the command */
+      if (left == 2) p[36] ^= 0x55; /* names another command */
+      if (left == 1) p.resize(40);  /* too short for a status */
+      if (left == 0) p[29] ^= 0x01; /* another number */
+    } else {
+      rx.clear();
+    }
+    fn(p.data(), p.size());
+    if (twice) {
+      p[40] ^= 0x7f;
+      fn(p.data(), p.size());
+    }
+    return 1;
+  }
+};
+
+static void put32(std::vector<uint8_t> &v, size_t o, uint32_t x) {
+  memcpy(&v[o], &x, 4);
+}
+
+static bool same(const Rate &a, const Rate &b) {
+  return a.mode == b.mode && a.idx == b.idx && a.nss == b.nss && a.bw == b.bw &&
+         a.gi == b.gi && a.ltf == b.ltf && a.ldpc == b.ldpc && a.stbc == b.stbc;
+}
+
+/* One spec through both ways a rate reaches the chip: the default TX mode, and
+ * the radiotap header the demos build from the same mode. */
+static void translations() {
+  static const struct { const char *spec, *want; } ok[] = {
+      {"6M", "6M"}, {"54M", "54M"}, {"MCS7", "MCS7"},
+      {"MCS15/40/SGI", "MCS15/40/SGI"}, {"MCS0/STBC", "MCS0/STBC"},
+      {"VHT2SS_MCS8/80/LDPC", "VHT8x2/80/LDPC"}, {"VHT1SS_MCS0", "VHT0x1"},
+      {"VHT1SS_MCS3/40/SGI", "VHT3x1/40/SGI"},
+      {"HE1SS_MCS0/LDPC", "HE0x1/LDPC"}, {"HE2SS_MCS7", "HE7x2"},
+      {"HE1SS_MCS11", "HE11x1/LDPC"}, {"HE1SS_MCS7/80", "HE7x1/80/LDPC"}};
+  for (const auto &c : ok) {
+    Rate want, mode;
+    TxRequest rq;
+    const devourer::TxMode m = devourer::parse_tx_mode_str(c.spec);
+    CHECK(parse_rate(c.want, want));
+    const bool good = rate_from_tx_mode(m, mode) && same(mode, want);
+    std::vector<uint8_t> p = devourer::build_stream_radiotap(m);
+    const size_t hdr = p.size();
+    p.resize(hdr + 24);
+    const bool good2 = parse_radiotap(p.data(), p.size(), rq) == hdr &&
+                       rq.has_rate && same(rq.rate, want);
+    if (!good || !good2)
+      printf("  %s: mode %d radiotap %d\n", c.spec, good, good2);
+    CHECK(good && good2);
+    /* Cut short: refused, and never read past the end. */
+    for (size_t n = 0; n <= hdr; n++) {
+      const std::vector<uint8_t> q(p.begin(), p.begin() + n);
+      CHECK(parse_radiotap(q.data(), q.size(), rq) == 0);
+    }
+  }
+  /* What a 2x2 card can't send is refused, not sent as something else. */
+  for (const char *bad : {"MCS16", "VHT3SS_MCS0", "VHT1SS_MCS0/160",
+                          "HE1SS_MCS0/ER", "HE1SS_MCS0/DCM", "MCS8/STBC"}) {
+    Rate r;
+    TxRequest rq;
+    const devourer::TxMode m = devourer::parse_tx_mode_str(bad);
+    CHECK(!rate_from_tx_mode(m, r));
+    std::vector<uint8_t> p = devourer::build_stream_radiotap(m);
+    p.resize(p.size() + 24);
+    CHECK(parse_radiotap(p.data(), p.size(), rq) == 0);
+  }
+  /* No rate: the header is fine and the caller's default applies. Power. */
+  const uint8_t plain[8 + 24] = {0, 0, 8, 0};
+  TxRequest rq;
+  CHECK(parse_radiotap(plain, sizeof plain, rq) == 8 && !rq.has_rate);
+  uint8_t pw[9 + 24] = {0, 0, 9, 0, 0, 4, 0, 0, 0xfa}; /* bit 10: -6 dB */
+  CHECK(parse_radiotap(pw, sizeof pw, rq) == 9 && rq.power_db == -6);
+  CHECK(power_steps(-4, -6) == -16 && power_steps(0, 5) == 0 &&
+        power_steps(-20, -20) == -32);
+
+  /* Received rates in the shared numbering. */
+  RxFrame f{};
+  static const struct { uint32_t mode, idx, nss; uint16_t want; } rx[] = {
+      {PHY_CCK, 3, 1, 3}, {PHY_OFDM, 11, 1, DESC_RATE6M},
+      {PHY_OFDM, 12, 1, DESC_RATE6M + 7}, {PHY_OFDM, 10, 1, DESC_RATE6M + 2},
+      {PHY_HT, 15, 2, DESC_RATEMCS0 + 15},
+      {PHY_VHT, 8, 2, DESC_RATEVHTSS1MCS0 + 18}, {PHY_HE_SU, 7, 2, 0x197},
+      {PHY_OFDM, 3, 1, 0}, {PHY_HT, 40, 1, 0}, {PHY_VHT, 10, 1, 0}};
+  for (const auto &x : rx) {
+    f.mode = x.mode; f.idx = x.idx; f.nss = x.nss;
+    CHECK(desc_rate(f) == x.want);
+  }
+  Rate r;
+  for (const auto &x : {std::pair<uint8_t, uint32_t>{2, 0}, {4, 1}, {11, 2}, {22, 3},
+                        {12, 11}, {18, 15}, {24, 10}, {36, 14}, {48, 9}, {72, 13},
+                        {96, 8}, {108, 12}}) {
+    CHECK(legacy_rate(x.first, r) && r.idx == x.second &&
+          r.mode == (x.first < 12 || x.first == 22 ? PHY_CCK : PHY_OFDM));
+  }
+  /* TxMode's six guard interval / training field codes; 4 is not an HE SU pair. */
+  static const struct { bool ok; uint32_t gi, ltf; } gl[] = {
+      {true, 2, 2}, {true, 0, 2}, {true, 1, 1}, {true, 0, 1}, {false, 0, 0}, {true, 0, 0}};
+  for (uint8_t i = 0; i < 6; i++) {
+    devourer::TxMode m = devourer::parse_tx_mode_str("HE1SS_MCS0");
+    m.he_gi_ltf = i;
+    const bool good = rate_from_tx_mode(m, r);
+    CHECK(good == gl[i].ok && (!good || (r.gi == gl[i].gi && r.ltf == gl[i].ltf)));
+  }
+  /* VHT bandwidth codes: a part of a channel is as wide as the part. */
+  static const uint8_t wide[] = {0, 1, 0, 0, 2, 1, 1, 0, 0, 0, 0};
+  std::vector<uint8_t> v =
+      devourer::build_stream_radiotap(devourer::parse_tx_mode_str("VHT1SS_MCS0"));
+  v.resize(v.size() + 24);
+  for (uint8_t i = 0; i < 12; i++) {
+    v[13] = i;
+    CHECK((parse_radiotap(v.data(), v.size(), rq) != 0) == (i < 11));
+    CHECK(i > 10 || rq.rate.bw == wide[i]);
+  }
+  /* CHANNEL is read, and a field the iterator can't step over is refused. */
+  uint8_t ch[12 + 24] = {0, 0, 12, 0, 8, 0, 0, 0, 0x71, 0x16, 0, 0};
+  CHECK(parse_radiotap(ch, sizeof ch, rq) == 12 && rq.mhz == 5745);
+  uint8_t b18[12 + 24] = {0, 0, 12, 0, 0, 0, 0x0c, 0};
+  CHECK(parse_radiotap(b18, sizeof b18, rq) == 0);
+
+  uint8_t d[32] = {0x88};
+  d[1] = 0x03; d[22] = 0x35; d[23] = 0x12; d[30] = 0x06; /* four addresses */
+  f.data = d; f.len = sizeof d; f.has_rate = true;
+  f.rssi[0] = -49; f.rssi[1] = -120;
+  rx_pkt_attrib a = to_attrib(f);
+  CHECK(a.seq_num == 0x123 && a.frag_num == 5 && a.qos && a.priority == 6);
+  CHECK(a.rssi[0] == 61 && a.rssi[1] == 0 && a.rssi[2] == 0 && !a.fcs_present);
+  f.fcs_err = true; f.tsf = 77; f.bw = 2; f.ldpc = f.stbc = true; f.gi = 1;
+  f.mode = PHY_VHT; f.idx = 3; f.nss = 1;
+  a = to_attrib(f);
+  CHECK(a.crc_err && a.tsfl == 77 && a.bw == 2 && a.ldpc && a.stbc && a.sgi);
+  CHECK(a.ppdu_type == 5 && a.pkt_len == 32);
+  f.mode = PHY_HE_SU;
+  CHECK(!to_attrib(f).sgi && to_attrib(f).ppdu_type == 7);
+  CHECK(ppdu_type(PHY_HE_EXT_SU) == 8 && ppdu_type(PHY_HE_MU) == 9 &&
+        ppdu_type(PHY_HE_TB) == 10 && ppdu_type(PHY_HT) == 3 &&
+        ppdu_type(PHY_OFDM) == 2 && ppdu_type(PHY_CCK) == 0);
+  d[0] = 0x94; /* a BlockAck: longer than a header, but it has no sequence */
+  CHECK(to_attrib(f).seq_num == 0 && !to_attrib(f).qos);
+  f.len = 10; /* an ACK */
+  a = to_attrib(f);
+  CHECK(a.seq_num == 0 && !a.qos && a.pkt_len == 10);
+
+  CHECK(pci_chip(0x14c3, 0x7961) == PciChip::Mt7921);
+  CHECK(pci_chip(0x14c3, 0x0616) == PciChip::Mt7922);
+  CHECK(pci_chip(0x0b48, 0x7922) == PciChip::Mt7922); /* another vendor's id */
+  CHECK(pci_chip(0x14c3, 0x7920) == PciChip::None); /* its own firmware */
+  CHECK(pci_chip(0x10ec, 0xc822) == PciChip::None);
+}
+
+static std::string hex(const uint8_t *p, size_t n) {
+  std::string s;
+  char b[3];
+  for (size_t i = 0; i < n; i++) {
+    snprintf(b, sizeof b, "%02x", p[i]);
+    s += b;
+  }
+  return s;
+}
+/* Command number `i`: its kind and id, and its payload. */
+static std::string cmd(const FakeBus &b, size_t i, bool uni) {
+  if (i >= b.sent.size()) return "none";
+  const std::vector<uint8_t> &m = b.sent[i];
+  const size_t head = uni ? 48 : 64;
+  return hex(&m[uni ? 34 : 36], 1) + (uni ? "" : hex(&m[41], 1)) + ":" +
+         hex(m.data() + head, m.size() - head);
+}
+#define SAME(got, want) \
+  do { const std::string g_ = (got), w_ = (want); if (g_ != w_) { \
+    printf("FAIL %s:%d\n  got  %s\n  want %s\n", __FILE__, __LINE__, g_.c_str(), \
+           w_.c_str()); g_fail++; } } while (0)
+static std::string zeros(size_t n) { return std::string(2 * n, '0'); }
+
+/* The commands behind monitor(), byte for byte. */
+static void commands() {
+  FakeBus bus;
+  Chip chip(bus);
+  CHECK(chip.monitor(149, 80, false));
+  CHECK(bus.sent.size() == 9);
+  SAME(cmd(bus, 0, false), "ed4e:9595000203000000000001" + zeros(65));
+  SAME(cmd(bus, 1, true), "01:00000000" "00000c00" "01" "00" + zeros(6));
+  SAME(cmd(bus, 2, true), "02:00000000" "00002000" "01000000" "02000100"
+                          "01" + zeros(19));
+  /* Station record: broadcast peer, HE, packet extension 2 (16 us). */
+  SAME(cmd(bus, 3, true),
+       "03:00000200010e0000"
+       "00001400" "20000100" "0200" "0000" "ffffffffffff" "0300"
+       "19001c00" "000000000000" "0420000000000000008000" "02"
+       "faffffffffff");
+  SAME(cmd(bus, 4, true), "24:000000000000080001000000");
+  CHECK(bus.sent[6][36] == 0x0a && hex(&bus.sent[6][72], 4) == "60000080");
+  SAME(cmd(bus, 7, false), "ed08:959b020202000000000001" + zeros(65));
+  SAME(cmd(bus, 8, true), "24:00000000" "01001000" "00000201" "9501" "9b00"
+                          "01000000");
+  bus.sent.clear();
+  chip.keep_bad_fcs = true;
+  CHECK(chip.monitor(36, 20, false));
+  CHECK(hex(&bus.sent[6][72], 4) == "64000080"); /* both switches */
+  CHECK(bus.sent[8][48 + 16] == 0);
+
+  /* Events with an answer's number that name no or another command are passed
+   * over; a status in the answer fails the command. */
+  bus.strays = 3;
+  CHECK(chip.monitor(149, 80, false) && chip.tuned());
+  bus.strays = 0;
+  /* A channel that doesn't exist changes nothing. One the firmware only half took
+   * leaves the chip on an unknown one, until a change works. */
+  CHECK(!chip.retune(150, 20, false) && chip.tuned());
+  bus.fail = 0x24;
+  CHECK(!chip.retune(36, 20, false) && !chip.tuned());
+  CHECK(!chip.retune(150, 20, false) && !chip.tuned());
+  bus.fail = 0;
+  CHECK(chip.retune(36, 20, false) && chip.tuned());
+  bus.refuse = 0x08; /* the switch itself */
+  CHECK(!chip.retune(149, 20, false) && !chip.tuned());
+  CHECK(chip.retune_sniffer() && !chip.tuned()); /* not enough */
+  bus.refuse = -1;
+  CHECK(chip.retune(36, 20, false) && chip.tuned());
+  bus.fail = 0x03;
+  CHECK(!chip.monitor(149, 80, false) && !chip.tuned());
+  bus.fail = 0;
+  /* The first answer counts. */
+  bus.temp = 55;
+  CHECK(chip.temperature() == 55);
+  bus.twice = true;
+  CHECK(chip.temperature() == 55);
+  bus.twice = false;
+
+  /* An event of another kind does not answer, whatever its number. */
+  bus.eid = 0x0d;
+  CHECK(chip.temperature() < -1000);
+
+  static const struct { uint32_t ch, bw; bool g6; int ht40; uint32_t want; } c[] = {
+      {1, 0, false, 0, 1},     {14, 0, false, 0, 14},   {1, 1, false, 0, 3},
+      {1, 1, false, -1, 0},    {5, 1, false, -1, 3},    {5, 1, false, 1, 7},
+      {13, 1, false, 0, 11},   {13, 1, false, 1, 0},    {14, 1, false, 0, 0},
+      {6, 2, false, 0, 0},     {0, 0, false, 0, 0},     {36, 1, false, 0, 38},
+      {40, 1, false, 0, 38},   {48, 2, false, 0, 42},   {100, 2, false, 0, 106},
+      {144, 2, false, 0, 138}, {149, 1, false, 0, 151}, {161, 2, false, 0, 155},
+      {165, 2, false, 0, 171}, {177, 1, false, 0, 175}, {16, 1, false, 0, 0},
+      {34, 2, false, 0, 0},    {68, 0, false, 0, 0},    {200, 0, false, 0, 0},
+      {1, 1, true, 0, 3},      {37, 2, true, 0, 39},    {229, 1, true, 0, 227},
+      {233, 0, true, 0, 233},  {233, 1, true, 0, 0},    {225, 2, true, 0, 0}};
+  for (const auto &x : c) {
+    const uint32_t got = Chip::center_channel(x.ch, x.bw, x.g6, x.ht40);
+    if (got != x.want) printf("  ch %u bw %u: %u\n", x.ch, x.bw, got);
+    CHECK(got == x.want);
+  }
+  CHECK(channel_mhz(6, false) == 2437 && channel_mhz(14, false) == 2484 &&
+        channel_mhz(149, false) == 5745 && channel_mhz(37, true) == 6135);
+}
+
+/* Whole descriptors: any field that moves shows. */
+static void descriptors() {
+  FakeBus bus;
+  Chip chip(bus);
+  std::vector<uint8_t> f(60, 0);
+  f[0] = 0x08; f[4] = 0xff; f[22] = 0x10; f[23] = 0x00;
+  static const struct { const char *rate, *want; } d[] = {
+      {"6M", "04004b00"}, {"MCS0/STBC/SGI", "04408024"},
+      {"HE7x2/LDPC", "04180706"}, {"HE0x1/LTF4/GI32", "04a00002"}};
+  for (const auto &x : d) {
+    TxOptions o;
+    CHECK(parse_rate(x.rate, o.rate));
+    CHECK(chip.send(f.data(), f.size(), o));
+    SAME(hex(reinterpret_cast<const uint8_t *>(bus.txd), 32),
+         "00000020" "00600280" "20240080" "01080190" "00000000" "00000000" +
+             std::string(x.want) + "00c00000");
+  }
+  const uint32_t *t = bus.txd;
+  TxOptions o;
+  /* First, middle and last fragment. */
+  static const struct { uint8_t fc1, frag; uint32_t want; } g[] = {
+      {0x04, 0, 1}, {0x04, 1, 2}, {0x00, 2, 3}, {0x00, 0, 0}};
+  for (const auto &x : g) {
+    f[1] = x.fc1; f[22] = static_cast<uint8_t>(0x10 | x.frag);
+    CHECK(chip.send(f.data(), f.size(), o) && GET(TXD2_FRAG, t[2]) == x.want);
+  }
+  f[0] = 0x88; f[1] = 0x80; /* QoS data with HT Control */
+  CHECK(chip.send(f.data(), f.size(), o) && GET(TXD1_HDR_INFO, t[1]) == 15);
+}
+
+/* What isn't supported is refused before a card or its firmware is looked for. */
+static void refusals() {
+  devourer::DeviceConfig cfg;
+  cfg.mt7921.firmware_dir = "/nonexistent";
+  static const struct {
+    PciChip chip; uint8_t band; ChannelWidth_t bw; const char *want;
+  } x[] = {{PciChip::Mt7921, 6, CHANNEL_WIDTH_20, "no 6 GHz"},
+           {PciChip::Mt7922, 6, CHANNEL_WIDTH_160, "20, 40 and 80"},
+           {PciChip::Mt7922, 0, CHANNEL_WIDTH_160, "20, 40 and 80"}};
+  for (const auto &c : x) {
+    Mt7921Radio r("ffff:ff:1f.7", c.chip, std::make_shared<Logger>(), cfg);
+    SelectedChannel ch{};
+    ch.Channel = 37;
+    ch.Band = c.band;
+    ch.ChannelWidth = c.bw;
+    std::string why;
+    try {
+      r.InitWrite(ch);
+    } catch (const std::exception &e) {
+      why = e.what();
+    }
+    CHECK(why.find(c.want) != std::string::npos);
+  }
+}
+
+int main() {
+  refusals();
+  commands();
+  descriptors();
+  translations();
+  Rate r;
+  CHECK(parse_rate("6M", r) && r.mode == PHY_OFDM && r.idx == 11);
+  CHECK(parse_rate("54M", r) && r.idx == 12);
+  CHECK(parse_rate("MCS15/40/SGI", r) && r.mode == PHY_HT && r.idx == 15 &&
+        r.nss == 2 && r.bw == 1 && r.gi == 1);
+  CHECK(parse_rate("VHT9x2/80/LDPC", r) && r.mode == PHY_VHT && r.nss == 2 &&
+        r.bw == 2 && r.ldpc);
+  CHECK(parse_rate("HE7x1", r) && r.mode == PHY_HE_SU && !r.ldpc);
+  CHECK(parse_rate("HE7x1/80", r) && r.ldpc); /* mandatory above 20 MHz */
+  CHECK(parse_rate("HE11x1", r) && r.ldpc);   /* and at MCS 10/11 */
+  for (const char *bad : {"", "MCS16", "VHT9", "VHT12x1", "HE1x3", "7M",
+                          "MCS7/25", "MCS8/STBC", "MCS7x"})
+    CHECK(!parse_rate(bad, r));
+
+  FakeBus bus;
+  Chip chip(bus);
+  std::vector<uint8_t> f(100, 0);
+  f[0] = 0x08;
+  f[4] = 0xff;
+  f[22] = 0x30; f[23] = 0x12; /* sequence 0x123 */
+  TxOptions o;
+  CHECK(parse_rate("VHT8x2/80/LDPC", o.rate));
+  o.power_offset = -4;
+  o.pid = 5;
+  CHECK(chip.send(f.data(), f.size(), o));
+  const uint32_t *t = bus.txd;
+  CHECK(GET(TXD0_Q_IDX, t[0]) == LMAC_ALTX0);
+  CHECK(GET(TXD1_HDR_INFO, t[1]) == 12 && (t[1] & TXD1_LONG_FORMAT));
+  CHECK((t[2] & TXD2_FIX_RATE) && (t[2] & TXD2_MULTICAST));
+  CHECK(GET(TXD2_FRAME_TYPE, t[2]) == 2 && GET(TXD2_SUB_TYPE, t[2]) == 0);
+  CHECK(GET(TXD2_POWER_OFFSET, t[2]) == 0x3c);
+  CHECK(GET(TXD3_SEQ, t[3]) == 0x123 && (t[3] & TXD3_SN_VALID));
+  CHECK((t[5] & 0xff) == 5 && (t[5] & TXD5_TX_STATUS_HOST));
+  const uint32_t rate = GET(TXD6_TX_RATE, t[6]);
+  CHECK(GET(RATE_MODE, rate) == PHY_VHT && GET(RATE_IDX, rate) == 8 &&
+        GET(RATE_NSS, rate) == 1);
+  CHECK(GET(TXD6_BW, t[6]) == 2 && (t[6] & TXD6_FIXED_BW) && (t[6] & TXD6_LDPC));
+  CHECK(GET(TXD7_SPE_IDX, t[7]) == 24);
+  CHECK(!chip.send(f.data(), 23, o));
+  f[0] = 0x88; f[1] = 0x03; /* QoS data, four addresses: a 32-byte header */
+  CHECK(chip.send(f.data(), f.size(), o) && GET(TXD1_HDR_INFO, t[1]) == 16);
+  CHECK(!chip.send(f.data(), 31, o));
+  /* What send_packet refuses at once, not after the wait for a free slot. */
+  CHECK(Chip::header_len(f.data(), 32) == 32 && !Chip::header_len(f.data(), 31));
+  f[1] = 0x80; /* QoS data with HT Control: 30 bytes */
+  CHECK(Chip::header_len(f.data(), 30) == 30 && !Chip::header_len(f.data(), 26));
+  f[0] = 0xd4; /* a control frame */
+  CHECK(!chip.send(f.data(), f.size(), o));
+
+  /* A received frame: groups 2 and 3, HT MCS 7, then 30 bytes. */
+  std::vector<uint8_t> p(24 + 8 + 8 + 30, 0);
+  put32(p, 0, PREP(RXD0_PKT_TYPE, PKT_NORMAL) | static_cast<uint32_t>(p.size()));
+  put32(p, 4, RXD1_GROUP_2 | RXD1_GROUP_3);
+  put32(p, 24, 0x12345678);
+  put32(p, 32, PREP(PRXV_TX_MODE, PHY_HT) | 7);
+  put32(p, 36, 0x0000787a); /* RCPI 122, 120 -> -49, -50 dBm */
+  p[40] = 0x80;
+  int got = 0;
+  chip.on_frame = [&](const RxFrame &x) {
+    got++;
+    CHECK(x.len == 30 && x.data[0] == 0x80 && x.tsf == 0x12345678);
+    CHECK(x.has_rate && x.mode == PHY_HT && x.idx == 7 && x.nss == 1);
+    CHECK(x.rssi[0] == -49 && x.rssi[1] == -50);
+  };
+  bus.rx = p;
+  chip.pump();
+  CHECK(got == 1);
+  /* All groups, padding, a bad FCS, STBC on two space-time streams; then
+   * extended range in half the channel. */
+  std::vector<uint8_t> q(24 + 16 + 16 + 8 + 8 + 72 + 2 + 30, 0);
+  put32(q, 0, PREP(RXD0_PKT_TYPE, PKT_NORMAL) | static_cast<uint32_t>(q.size()));
+  put32(q, 4, RXD1_GROUP_1 | RXD1_GROUP_2 | RXD1_GROUP_3 | RXD1_GROUP_4 |
+                  RXD1_GROUP_5 | RXD1_FCS_ERR);
+  put32(q, 8, PREP(RXD2_HDR_OFFSET, 1));
+  put32(q, 24 + 32, 99);
+  put32(q, 24 + 40, PREP(PRXV_TX_MODE, PHY_HT) | PREP(PRXV_NSTS, 1) |
+                        PREP(PRXV_HT_STBC, 1) | PRXV_HT_AD_CODE);
+  q[24 + 48 + 24] = 0x7a;
+  q[q.size() - 30] = 0x80;
+  chip.on_frame = [&](const RxFrame &x) {
+    got++;
+    CHECK(x.len == 30 && x.data[0] == 0x80 && x.tsf == 99 && x.fcs_err);
+    CHECK(x.nss == 1 && x.stbc && x.ldpc && x.rssi[0] == -49);
+  };
+  bus.rx = q;
+  chip.pump();
+  put32(q, 24 + 40, PREP(PRXV_TX_MODE, PHY_HE_EXT_SU) | PREP(PRXV_FRAME_MODE, 1) | 0x20);
+  chip.on_frame = [&](const RxFrame &x) { got++; CHECK(x.bw == 0 && x.idx == 0); };
+  bus.rx = q;
+  chip.pump();
+  CHECK(got == 3);
+  /* Cut anywhere, it must be refused or shortened, never read past. */
+  for (size_t n = 0; n < p.size(); n++) {
+    chip.on_frame = [&](const RxFrame &x) { CHECK(x.len <= n); };
+    bus.rx.assign(p.begin(), p.begin() + n);
+    chip.pump();
+  }
+
+  uint32_t off = 0;
+  CHECK(PcieBus::map_fixed(0x7c024208, off) && off == 0xd4208);
+  CHECK(PcieBus::map_fixed(0x7c0600f0, off) && off == 0xe00f0);
+  CHECK(PcieBus::map_fixed(0x0041f23c, off) && off == 0x9f23c);
+  CHECK(PcieBus::map_fixed(0x74030188, off) && off == 0x10188);
+  CHECK(PcieBus::map_fixed(0x820d4230, off) && off == 0x34230);
+  CHECK(!PcieBus::map_fixed(0x820e4400, off)); /* one past the window */
+  CHECK(!PcieBus::map_fixed(0x00000000, off));
+
+  printf(g_fail ? "%d check(s) failed\n" : "mt7921 core: ok\n", g_fail);
+  return g_fail ? 1 : 0;
+}

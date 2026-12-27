@@ -90,6 +90,9 @@ public:
   static uint32_t center_channel(uint32_t channel, uint32_t bw, bool band6,
                                  int ht40);
   bool retune_sniffer() { return sniffer_channel(); }
+  /* False from the start of a channel change until all of it has worked: after
+   * one that failed the firmware may be on either channel. */
+  bool tuned() const { return _tuned; }
   int temperature(); /* deg C, INT32_MIN if not answered */
 
   /* The 802.11 header's length; 0: a frame send() never takes. */
@@ -127,10 +130,10 @@ private:
   uint8_t _mac[6] = {};
   bool _has_6g = false;
   uint8_t _seq = 0;
-  int _want_seq = -1;
+  int _want_seq = -1, _want_cid = -1; /* -1: none; any */
   std::vector<uint8_t> _reply;
   uint32_t _ch = 36, _center = 36, _bw = 0;
-  bool _band6 = false;
+  bool _band6 = false, _tuned = false;
 };
 
 } /* namespace mt7921 */

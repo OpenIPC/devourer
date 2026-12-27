@@ -1522,7 +1522,8 @@ int main(int argc, char **argv) {
    * wall-clock deadline: frame-count conversion becomes wrong as soon as a
    * caller changes the inter-frame delay. DEVOURER_THERMAL_POLL_MS=0 disables
    * polling. DEVOURER_THERMAL_WARN_DELTA overrides the warn threshold (thermal
-   * units above the EFUSE baseline; default 15). */
+   * units above the EFUSE baseline; default 15. MT7921 / MT7922: steps of 2 C
+   * above the session's first reading, so 15 warns at +30 C). */
   long thermal_poll_ms = 0;
   if (const char *e = std::getenv("DEVOURER_THERMAL_POLL_MS")) {
     long ms = std::strtol(e, nullptr, 0);

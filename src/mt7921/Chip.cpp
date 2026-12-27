@@ -250,6 +250,7 @@ bool Chip::command(Kind kind, uint8_t cid, const void *data, size_t len,
   }
 
   _want_seq = wait ? _seq : -1;
+  _want_cid = kind == UNI ? cid : -1;
   _reply.clear();
   if (!_bus.send_command(m.data(), m.size())) {
     log('E', "command 0x%02x: the queue does not move", cid);
@@ -276,14 +277,10 @@ bool Chip::uni(uint8_t cid, const void *data, size_t len, const char *what) {
   std::vector<uint8_t> r;
   if (!command(UNI, cid, data, len, true, &r))
     return false;
-  if (r.size() >= kReplyHead + 8 && r[kReplyHead] == cid) {
-    const uint32_t status = le32(&r[kReplyHead + 4]);
-    if (status) {
-      log('E', "%s: firmware status 0x%x", what, status);
-      return false;
-    }
-  }
-  return true;
+  const uint32_t status = le32(&r[kReplyHead + 4]); /* packet() saw to the size */
+  if (status)
+    log('E', "%s: firmware status 0x%x", what, status);
+  return !status;
 }
 bool Chip::ext(uint8_t cid, const void *data, size_t len, const char *what) {
   if (command(EXT, cid, data, len, true))
@@ -323,7 +320,10 @@ void Chip::packet(const uint8_t *p, size_t len) {
     break;
   case PKT_RX_EVENT:
     if (len >= 33 && _want_seq >= 0 && p[29] == _want_seq &&
-        !(p[30] & BIT(2)) && !unsolicited(p[28]))
+        !(p[30] & BIT(2)) && !unsolicited(p[28]) &&
+        /* A unified command's answer names it; what doesn't is another event
+         * with the same number, and the answer is still to come (as in mt76). */
+        (_want_cid < 0 || (len >= kReplyHead + 8 && p[kReplyHead] == _want_cid)))
       _reply.assign(p, p + len);
     break;
   case PKT_TXS:
@@ -634,7 +634,7 @@ bool Chip::sniffer_channel() {
   q[13] = _ch < _center ? 1 : _ch > _center ? 3 : 0;
   q[14] = static_cast<uint8_t>(_center);
   q[16] = keep_bad_fcs ? 0 : 1; /* drop frames with a bad FCS */
-  return uni(UNI_SNIFFER, q, sizeof q, "sniffer channel");
+  return _tuned = uni(UNI_SNIFFER, q, sizeof q, "sniffer channel");
 }
 
 /* The centre channel, or 0 for a channel or width that does not exist: the
@@ -667,6 +667,7 @@ bool Chip::set_channel(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
     log('E', "there is no channel %u with %u MHz", ch, mhz);
     return false;
   }
+  _tuned = false;
   _ch = ch;
   _bw = bw;
   _center = center;

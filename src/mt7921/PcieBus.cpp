@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "Mt7921PciIds.h"
 #include "regs.h"
 
 namespace mt7921 {
@@ -155,8 +156,8 @@ bool PcieBus::open() {
   _cfg_off = reg.offset;
   uint16_t vid = 0;
   if (!cfg_rw(0, &vid, 2, false) || !cfg_rw(2, &_did, 2, false) ||
-      vid != 0x14c3) {
-    log('E', "pcie: %04x:%04x is not a MediaTek part", vid, _did);
+      pci_chip(vid, _did) == PciChip::None) {
+    log('E', "pcie: %04x:%04x is not an MT7921 or MT7922", vid, _did);
     return false;
   }
   /* Memory on, bus mastering off until the rings exist. ASPM off. */

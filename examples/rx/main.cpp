@@ -318,7 +318,8 @@ static const uint32_t g_qd_poll_ms = []() -> uint32_t {
 /* DEVOURER_THERMAL_POLL_MS=N: periodic snapshot of the chip thermal meter
  * (RF[A][0x42][15:10]), one `thermal` event per interval. Works on every
  * generation. 0 = disabled. DEVOURER_THERMAL_WARN_DELTA overrides the warn
- * threshold (thermal units above the EFUSE baseline; default 15).
+ * threshold (thermal units above the EFUSE baseline; default 15). MT7921 / MT7922:
+ * steps of 2 C above the session's first reading, so 15 warns at +30 C.
  *
  * Telemetry only: the meter is a PA-bias tracking index, not a calibrated °C
  * sensor, and docs/warm-tx-degradation.md shows it is not a validated

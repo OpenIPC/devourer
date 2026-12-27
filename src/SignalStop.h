@@ -13,6 +13,7 @@
  * this flag lets devourer do the same. Written by the handler and by any thread,
  * polled by the loops: an atomic is safe for both where it is lock-free, which a
  * bool is on every target with byte-wide or wider compare-and-swap. */
+static_assert(std::atomic<bool>::is_always_lock_free);
 extern std::atomic<bool> g_devourer_should_stop;
 
 /* Install SIGINT + SIGTERM handlers that set g_devourer_should_stop. Idempotent;

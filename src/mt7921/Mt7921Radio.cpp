@@ -20,6 +20,7 @@ namespace {
 constexpr size_t kRxQueue = 2048;       /* frames; ~40 ms at 50,000 a second */
 constexpr int64_t kSendWaitUs = 100000; /* then the chip is not sending */
 constexpr int64_t kDrainUs = 200000;    /* Stop() waits this long for them */
+constexpr int kLostReads = 3;           /* chip ids of all ones in a row */
 constexpr int kStarts = 3;              /* mt76 starts over up to 10 times */
 
 /* linux-firmware's files, decompressed. A directory counts if it holds the
@@ -44,6 +45,20 @@ std::string firmware_dir(const devourer::DeviceConfig &cfg, PciChip chip) {
       ". linux-firmware ships it compressed on most distributions: decompress "
       "it and its WIFI_*_patch_mcu file and set DeviceConfig "
       "mt7921.firmware_dir (demos: DEVOURER_MT7921_FW_DIR)");
+}
+
+/* The channel's width in MHz. Throws for what is not ported. */
+uint32_t width_mhz(const SelectedChannel &c) {
+  /* The MT7922 tunes there, but no frame has been heard yet (docs/mt7921.md). */
+  if (c.Band == 6)
+    throw std::runtime_error("MT7921: 6 GHz is not supported");
+  switch (c.ChannelWidth) {
+  case CHANNEL_WIDTH_20: return 20;
+  case CHANNEL_WIDTH_40: return 40;
+  case CHANNEL_WIDTH_80: return 80;
+  default:
+    throw std::runtime_error("MT7921: only 20, 40 and 80 MHz are ported");
+  }
 }
 
 } // namespace
@@ -80,6 +95,7 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
     tune(channel, false);
     return;
   }
+  width_mhz(channel); /* before the card is touched */
   Logger_t logger = _logger;
   set_log([logger](char level, const char *text) {
     if (level == 'E')
@@ -123,9 +139,8 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
   char mac[18];
   std::snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1],
                 m[2], m[3], m[4], m[5]);
-  _logger->info("MT7921 up: chip {:04x} rev {:02x} MAC {} 6 GHz: {}",
-                chip->chip_id(), chip->revision(), mac,
-                chip->has_6ghz() ? "yes" : "no");
+  _logger->info("MT7921 up: chip {:04x} rev {:02x} MAC {}", chip->chip_id(),
+                chip->revision(), mac);
   _bus = std::move(pcie);
   _chip = std::move(chip);
   _temp_known = false;
@@ -142,21 +157,11 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
 }
 
 void Mt7921Radio::tune(SelectedChannel c, bool first) {
-  uint32_t mhz;
-  switch (c.ChannelWidth) {
-  case CHANNEL_WIDTH_20: mhz = 20; break;
-  case CHANNEL_WIDTH_40: mhz = 40; break;
-  case CHANNEL_WIDTH_80: mhz = 80; break;
-  default:
-    throw std::runtime_error("MT7921: only 20, 40 and 80 MHz are ported");
-  }
-  const bool g6 = c.Band == 6;
-  if (g6 && !_chip->has_6ghz())
-    throw std::runtime_error("MT7921: this card has no 6 GHz");
+  const uint32_t mhz = width_mhz(c);
   /* ChannelOffset, the Realtek convention: 1 = the primary is the lower half. */
   const int ht40 = c.ChannelOffset == 1 ? 1 : c.ChannelOffset == 2 ? -1 : 0;
-  const bool ok = first ? _chip->monitor(c.Channel, mhz, g6, ht40)
-                        : _chip->retune(c.Channel, mhz, g6, ht40);
+  const bool ok = first ? _chip->monitor(c.Channel, mhz, false, ht40)
+                        : _chip->retune(c.Channel, mhz, false, ht40);
   if (!ok)
     throw std::runtime_error("MT7921: channel " + std::to_string(c.Channel) +
                              " at " + std::to_string(mhz) + " MHz not set");
@@ -179,6 +184,7 @@ SelectedChannel Mt7921Radio::GetSelectedChannel() {
 
 void Mt7921Radio::pump_loop() {
   int64_t next_check = now_us() + 1000000;
+  int misses = 0;
   while (!_pump_stop.load()) {
     int got = 0;
     {
@@ -187,8 +193,9 @@ void Mt7921Radio::pump_loop() {
       /* A card that is gone reads all ones and its rings just stay empty. */
       const int64_t now = now_us();
       if (now >= next_check) {
-        next_check = now + 1000000;
-        if (_bus->rr(MT_HW_CHIPID) == 0xffffffff && !_lost.exchange(true)) {
+        misses = _bus->rr(MT_HW_CHIPID) == 0xffffffff ? misses + 1 : 0;
+        next_check = now + (misses && misses < kLostReads ? 10000 : 1000000);
+        if (misses >= kLostReads && !_lost.exchange(true)) {
           _logger->error("MT7921: the card no longer answers");
           _rx_q.wake();
         }
@@ -279,6 +286,22 @@ bool Mt7921Radio::refuse(const char *why) {
   return false;
 }
 
+/* Why a parsed frame can't go out now, or nullptr. */
+const char *Mt7921Radio::unsendable(const TxRequest &rq) const {
+  if (!_chip || _lost.load())
+    return "the radio is not up";
+  if (!_chip->tuned())
+    return "the last channel change failed, so the channel is not known";
+  if (rq.mhz && rq.mhz != channel_mhz(_channel.Channel, false))
+    return "its radiotap CHANNEL is not the current channel, and per-frame "
+           "hopping is not ported";
+  if (rq.rate.bw > static_cast<uint32_t>(_channel.ChannelWidth))
+    return "wider than the channel the radio is on";
+  if (rq.rate.mode == PHY_CCK && _channel.Channel > 14)
+    return "CCK exists on 2.4 GHz only";
+  return nullptr;
+}
+
 bool Mt7921Radio::send_packet(const uint8_t *packet, size_t length) {
   TxRequest rq;
   const size_t hdr = packet ? parse_radiotap(packet, length, rq) : 0;
@@ -290,13 +313,8 @@ bool Mt7921Radio::send_packet(const uint8_t *packet, size_t length) {
     return refuse("radiotap header malformed, or a rate this chip can't send");
   if (!rq.has_rate && _tx_mode && !rate_from_tx_mode(*_tx_mode, rq.rate))
     return refuse("the default TX mode is one this chip can't send");
-  if (rq.mhz && rq.mhz != channel_mhz(_channel.Channel, _channel.Band == 6))
-    return refuse("its radiotap CHANNEL is not the current channel, and "
-                  "per-frame hopping is not ported");
-  if (rq.rate.bw > static_cast<uint32_t>(_channel.ChannelWidth))
-    return refuse("wider than the channel the radio is on");
-  if (rq.rate.mode == PHY_CCK && (_channel.Channel > 14 || _channel.Band == 6))
-    return refuse("CCK exists on 2.4 GHz only");
+  if (const char *why = unsendable(rq))
+    return refuse(why);
 
   const uint8_t *frame = packet + hdr;
   const size_t len = length - hdr;
@@ -309,8 +327,6 @@ bool Mt7921Radio::send_packet(const uint8_t *packet, size_t length) {
   const int64_t end = now_us() + kSendWaitUs;
   while (!_chip->send(frame, len, o)) {
     const bool got = _chip->pump(); /* gives back what the chip has sent */
-    if (got && now_us() <= end)
-      continue;
     if (now_us() > end) {
       _tx_stats.failed++;
       _tx_stats.last_was_timeout = true;
@@ -319,11 +335,13 @@ bool Mt7921Radio::send_packet(const uint8_t *packet, size_t length) {
                     kSendWaitUs / 1000);
       return false;
     }
-    lock.unlock();
+    if (got && !_waiting.load())
+      continue;
+    lock.unlock(); /* a full receive ring must not keep the others out */
     sleep_us(20);
     lock = lock_chip();
-    if (!_chip)
-      return false;
+    if (const char *why = unsendable(rq)) /* stopped or retuned meanwhile */
+      return refuse(why);
   }
   _tx_stats.submitted++;
   return true;

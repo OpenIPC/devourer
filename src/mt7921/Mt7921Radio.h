@@ -29,6 +29,10 @@
  * Not ported, and falling through to IRadio's defaults: hardware ACK and
  * retransmission (every frame is sent once, without asking for an ACK), A-MPDU,
  * beacons, TSF access, TX reports. Measurements and limits: docs/mt7921.md. */
+namespace mt7921 {
+struct TxRequest;
+}
+
 class Mt7921Radio : public IRadio {
 public:
   Mt7921Radio(std::string bdf, mt7921::PciChip chip, Logger_t logger,
@@ -74,6 +78,7 @@ private:
   /* for_rx: Init, which a stop since its start cancels. */
   void bring_up(SelectedChannel channel, bool for_rx);
   void tune(SelectedChannel channel, bool first); /* _mu held */
+  const char *unsendable(const mt7921::TxRequest &rq) const; /* _mu held */
   void pump_loop();
   void run_rx(Action_ParsedRadioPacket packetProcessor);
   bool refuse(const char *why);

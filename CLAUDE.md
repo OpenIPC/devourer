@@ -369,14 +369,16 @@ those are the ones listed below.
 - `DEVOURER_USB_DEBUG=1` — libusb DEBUG log level (~7 MB / 15 s, has filled
   `/tmp` mid-capture; adds 0.5–0.8 s to init).
 - `DEVOURER_THERMAL_POLL_MS=N` — emit `thermal` events from the RF 0x42 meter,
-  on every generation (the poller rides `IRadio::GetThermalStatus`).
-  `raw` is 0..63 thermal units (~1.5–2 °C each, **not** absolute °C); `delta`
-  = raw − EFUSE baseline. **Telemetry only**: the poller emits and warns
+  on every generation (the poller rides `IRadio::GetThermalStatus`). `raw` is
+  0..63 thermal units (~1.5–2 °C each, **not** absolute °C); `delta` = raw −
+  EFUSE baseline. **Telemetry only**: the poller emits and warns
   (`DEVOURER_THERMAL_WARN_DELTA`, default 15) and never stops RX; no HAL gates
-  its send path on the meter. A rising delta is *suggestive*, not a validated
-  degradation predictor — `docs/warm-tx-degradation.md` has delivery scattered
-  63–83% with no relation to the meter, and inside one uninterrupted session
-  the meter stays pinned while delivery drifts.
+  its send path on the meter. On the MT7921/MT7922 `raw` is °C and `delta` is
+  in 2 °C steps above the session's first reading, so 15 warns at +30 °C. A
+  rising delta is *suggestive*, not a validated degradation predictor —
+  `docs/warm-tx-degradation.md` has delivery scattered 63–83% with no relation
+  to the meter, and inside one uninterrupted session the meter stays pinned
+  while delivery drifts.
 - `DEVOURER_STA_IDENTITY=<own|self>,<bssid>` (rxdemo; txdemo with
   `DEVOURER_TX_WITH_RX=thread`) — call `IRadio::SetStationIdentity` once the
   RX loop is up, `DEVOURER_STA_CLEAR_AFTER_MS=N` to clear it later; `sta.arm`

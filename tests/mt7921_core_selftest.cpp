@@ -23,9 +23,12 @@ static int g_fail = 0;
 /* Records what the core sends and answers every command. */
 struct FakeBus final : Bus {
   uint32_t txd[8] = {};
+  int left = 0;
   std::vector<uint8_t> rx;
   std::vector<std::vector<uint8_t>> sent;
   uint8_t eid = 0; /* of the answers */
+  uint8_t fail = 0; /* the unified command that gets a status of 1 */
+  int strays = 0;   /* before each answer: events with its number, not its id */
   uint32_t rr(uint32_t) override { return 0; }
   void wr(uint32_t, uint32_t) override {}
   bool start() override { return true; }
@@ -39,6 +42,11 @@ struct FakeBus final : Bus {
     memcpy(rx.data(), &rxd0, 4);
     rx[28] = eid;
     rx[29] = p[39];
+    if (p[43] == 7) { /* unified: its id, then a status */
+      rx[36] = p[34];
+      rx[40] = p[34] == fail;
+    }
+    left = strays;
     return true;
   }
   bool send_firmware(const uint8_t *, size_t) override { return true; }
@@ -49,8 +57,15 @@ struct FakeBus final : Bus {
   size_t frames_in_flight() const override { return 0; }
   int poll(const RxFn &fn) override {
     if (rx.empty()) return 0;
-    const std::vector<uint8_t> p = std::move(rx);
-    rx.clear();
+    std::vector<uint8_t> p = rx;
+    if (left) {
+      left--;
+      p[36] ^= 0x55;
+      p[40] = 1;
+      if (left % 2) p.resize(40);
+    } else {
+      rx.clear();
+    }
     fn(p.data(), p.size());
     return 1;
   }
@@ -184,6 +199,7 @@ static void translations() {
 
   CHECK(pci_chip(0x14c3, 0x7961) == PciChip::Mt7921);
   CHECK(pci_chip(0x14c3, 0x0616) == PciChip::Mt7922);
+  CHECK(pci_chip(0x0b48, 0x7922) == PciChip::Mt7922); /* another vendor's id */
   CHECK(pci_chip(0x14c3, 0x7920) == PciChip::None); /* its own firmware */
   CHECK(pci_chip(0x10ec, 0xc822) == PciChip::None);
 }
@@ -237,6 +253,23 @@ static void commands() {
   CHECK(chip.monitor(36, 20, false));
   CHECK(hex(&bus.sent[6][72], 4) == "64000080"); /* both switches */
   CHECK(bus.sent[8][48 + 16] == 0);
+
+  /* Events with an answer's number that name no or another command are passed
+   * over; a status in the answer fails the command. */
+  bus.strays = 2;
+  CHECK(chip.monitor(149, 80, false) && chip.tuned());
+  bus.strays = 0;
+  /* A channel that doesn't exist changes nothing. One the firmware only half took
+   * leaves the chip on an unknown one, until a change works. */
+  CHECK(!chip.retune(150, 20, false) && chip.tuned());
+  bus.fail = 0x24;
+  CHECK(!chip.retune(36, 20, false) && !chip.tuned());
+  CHECK(!chip.retune(150, 20, false) && !chip.tuned());
+  bus.fail = 0;
+  CHECK(chip.retune(36, 20, false) && chip.tuned());
+  bus.fail = 0x03;
+  CHECK(!chip.monitor(149, 80, false));
+  bus.fail = 0;
 
   /* An event of another kind does not answer, whatever its number. */
   bus.eid = 0x0d;

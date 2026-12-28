@@ -20,6 +20,8 @@
 # with their own antennas: the register and TSF figures compare the buses, the
 # departure figure compares the two links as well.
 #
+# Exits 1 if any cell produced no result.
+#
 # TEMP_CMD, if set, is run on the board and printed with every cell. On a
 # small SoC board the register tail and the board's survival both follow its
 # temperature and load more than they follow the bus under test.
@@ -56,6 +58,11 @@ cleanup() {
   remote_signal dut INT
 }
 trap cleanup EXIT INT TERM
+FAILED=0
+missing() { # a cell with no result: say so, and fail the run at the end
+  echo "   NO RESULT: $*"
+  FAILED=1
+}
 
 bus_env() {
   case "$1" in
@@ -76,8 +83,15 @@ phase_reg() {
   for bus in $BUSES; do
     for r in $(seq 1 "$REPS"); do
       printf -- '-- %s rep %s%s\n' "$bus" "$r" "$(temp)"
-      on_board "$bus" DEVOURER_REGLAT_UP="$CH" DEVOURER_REGLAT_RT="$RT" ./reglat |
-        sed -n 's/ x[0-9]*: mean=\([0-9.]*\) p50=\([0-9.]*\) p90=[0-9.]* p99=\([0-9.]*\) min=[0-9.]* max=\([0-9.]*\) .*/ | mean \1 p50 \2 p99 \3 max \4/p'
+      local rows
+      rows=$(on_board "$bus" DEVOURER_REGLAT_UP="$CH" DEVOURER_REGLAT_RT="$RT" ./reglat |
+        sed -n 's/ x[0-9]*: mean=\([0-9.]*\) p50=\([0-9.]*\) p90=[0-9.]* p99=\([0-9.]*\) min=[0-9.]* max=\([0-9.]*\) .*/ | mean \1 p50 \2 p99 \3 max \4/p')
+      # The chain row is the last one a live chip prints; without it the
+      # bring-up failed, whatever earlier rows made it out.
+      case "$rows" in
+      *"chain"*) echo "$rows" ;;
+      *) missing "reglat $bus rep $r" ;;
+      esac
     done
   done
 }
@@ -94,9 +108,14 @@ phase_tsf() {
         sleep 6
       fi
       for r in $(seq 1 "$REPS"); do
-        printf -- '-- %s %s rep %s%s: ' "$bus" "$load" "$r" "$(temp)"
-        on_board "$bus" ./tsf_under_rx "$READS" 2000 | grep -F tsf_under_rx |
-          sed 's/.*"reads":/reads /; s/[{}"]//g; s/,/ /g' || echo "no result"
+        printf -- '-- %s %s rep %s%s\n' "$bus" "$load" "$r" "$(temp)"
+        local line
+        line=$(on_board "$bus" ./tsf_under_rx "$READS" 2000 | grep -F '"ev":"tsf_under_rx"')
+        if [ -n "$line" ]; then
+          echo "   $(echo "$line" | sed 's/.*"reads":/reads /; s/[{}"]//g; s/,/ /g')"
+        else
+          missing "tsf_under_rx $bus $load rep $r"
+        fi
       done
       [ "$load" = flood ] && { local_signal flood INT; wait 2>/dev/null; sleep 2; }
     done
@@ -118,8 +137,10 @@ phase_depart() {
       printf -- '-- %s rep %s%s\n' "$bus" "$r" "$(temp)"
       on_board "$bus" GAP_US="$DEPART_GAP_US" ./dl_departure_tx "$DEPART_SECS" > /dev/null
       wait_bounded "$wpid" 10 || { local_signal witness TERM; wait "$wpid" 2>/dev/null; }
-      python3 "$HERE/txegress_analyze.py" "$log" --transport "$bus" 2>&1 |
-        grep -v '^$' | sed 's/^/   /'
+      local verdict
+      verdict=$(python3 "$HERE/txegress_analyze.py" "$log" --transport "$bus" 2>&1)
+      echo "$verdict" | grep -v '^$' | sed 's/^/   /'
+      echo "$verdict" | grep -qF 'txeg.verdict' || missing "departure fit $bus rep $r"
     done
   done
 }
@@ -133,3 +154,4 @@ for phase in "$@"; do
   *) echo "unknown phase $phase (reg|tsf|depart)" >&2; exit 2 ;;
   esac
 done
+exit "$FAILED"

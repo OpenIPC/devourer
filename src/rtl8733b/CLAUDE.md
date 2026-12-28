@@ -259,12 +259,14 @@ Temperature and supply load fall together when the pipeline stops, so this
 is a before-and-after, not an isolation — but it is not PA duty, which is
 what it first looked like. Stop majestic before a long run there.
 
-Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`,
-table in `docs/timing-accuracy.md`): a live register read is 26 µs over SDIO
-and 63 µs over USB, `ReadTsf` beside an idle RX loop 89 µs against 378 µs —
-but under a 9k frames/s flood the SDIO read queues behind the receive
-transfers (211 µs, p99 0.6–0.7 ms, USB's p99) while USB's barely moves, and
-submit-to-air is the same on both (12 µs floor, 3.2 ms p99.9).
+Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`;
+the figures are the table in `docs/timing-accuracy.md` "One die on USB and
+on SDIO"): a live register read and an idle-channel `ReadTsf` are several
+times cheaper over SDIO, but under an RX flood the SDIO read queues behind
+the receive transfers and its tail becomes USB's, while USB's barely moves.
+Submit-to-air is the same on both. On SDIO `ReadTsf` throws when the
+transport's error count moves during the read, since a refused CMD53 reads
+as zeros rather than failing.
 
 That USB module doubles as the USB-path regression on the same host: probe
 green with the USB queue profile, TX MCS0/20 96–98% at both witnesses, RX

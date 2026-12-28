@@ -60,10 +60,21 @@ int main(int argc, char **argv) {
     }
   });
   // Bring-up, then a settle so the frame rate below is the steady one.
-  for (int i = 0; i < 100 && dev->ReadTsf() == 0 && !rx_failed; i++)
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  if (rx_failed)
+  bool up = false;
+  for (int i = 0; i < 100 && !up && !rx_failed; i++) {
+    try {
+      up = dev->ReadTsf() != 0;
+    } catch (const std::exception &) {
+      // A read that fails this early is the same as a chip not up yet.
+    }
+    if (!up)
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (rx_failed || !up) {
+    if (!rx_failed)
+      fprintf(stderr, "tsf_under_rx: the TSF never read nonzero\n");
     _exit(1);
+  }
   std::this_thread::sleep_for(std::chrono::seconds(2));
 
   std::vector<double> us;

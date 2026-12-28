@@ -105,11 +105,19 @@ static void maybe_realtime() {
     return;
   sched_param sp{};
   sp.sched_priority = 50;
-  if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0 ||
-      mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
-    fprintf(stderr, "DEVOURER_REGLAT_RT: could not go real-time (root?)\n");
-  else
-    printf("reglat: SCHED_FIFO 50, memory locked\n");
+  // Memory first: a failure then leaves the scheduling class untouched, so
+  // the run is either wholly real-time or wholly ordinary, as reported.
+  if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+    fprintf(stderr, "DEVOURER_REGLAT_RT: mlockall failed, running ordinary\n");
+    return;
+  }
+  if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
+    munlockall();
+    fprintf(stderr,
+            "DEVOURER_REGLAT_RT: SCHED_FIFO refused (root?), running ordinary\n");
+    return;
+  }
+  printf("reglat: SCHED_FIFO 50, memory locked\n");
 #endif
 }
 

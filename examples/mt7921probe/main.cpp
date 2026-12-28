@@ -51,6 +51,7 @@
 #include <unistd.h>
 
 #include "mt7921/Chip.h"
+#include "mt7921/Mt7921PciIds.h"
 #include "mt7921/PcieBus.h"
 #include "mt7921/regs.h"
 #include "program.h"
@@ -635,6 +636,9 @@ int own_program(const Args &a) {
   signal(SIGPIPE, SIG_IGN); /* a reader that has gone is no reason to leave the card */
   ProbeBus bus(a.bdf, a.events);
   if (!bus.open()) return 1;
+  if (a.cmd == "program" && a.events < 1024 && pci_chip_at(a.bdf) == PciChip::Mt7922)
+    log('W', "an event ring of %u: streams through a small one have left an MT7922 dead until "
+        "it was unplugged", a.events);
   Chip chip(bus);
   void *m = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   if (m == MAP_FAILED) return 1;

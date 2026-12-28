@@ -25,6 +25,7 @@ Port of the kernel's mt76. Measurements, limits and open problems:
   `mt7921probe --max-temp` is for the bench; don't move it here.
 - **A program instead of the firmware** (`Chip::load_program`, `examples/mt7921probe`):
   if its process dies, only a second one with the same card can stop it. Without that, or
-  if it touches a chip held in reset, the card can hang until it is unplugged.
+  if it touches a chip held in reset, the card can hang until it is unplugged. No stream
+  through a small event ring on an MT7922: the same can happen (docs/mt7921.md, "Open").
 - **For a USB bus,** `src/mt76usb/`'s control and bulk transfers fit; its register
   helpers don't (address bits 30 and 31 are flags there, registers here).

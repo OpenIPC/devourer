@@ -1,4 +1,5 @@
 #include "Rtl8733bDevice.h"
+#include "RtlTsf.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1734,6 +1735,13 @@ devourer::EfuseStability Rtl8733bDevice::ProbeEfuseStability(int reads) {
       status.reads, status.mismatched_reads, status.invalid_id_reads,
       status.eeprom_id);
   return status;
+}
+
+uint64_t Rtl8733bDevice::ReadTsf() {
+  std::lock_guard<std::recursive_mutex> lock(_reg_mu);
+  if (!_phy_ready)
+    return 0;
+  return devourer::read_tsftr(_device);
 }
 
 devourer::FwBootStatus Rtl8733bDevice::GetFwBootStatus() {

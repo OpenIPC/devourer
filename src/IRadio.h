@@ -472,7 +472,7 @@ public:
    * chip's crystal and is latched into every RX descriptor at receive
    * (rx_pkt_attrib::tsfl, the low 32 bits), so it is a precise, host-jitter-free
    * timing reference for multi-radio sync / TDOA / scheduled bursts. Returns 0
-   * where unsupported (default, and the RTL8733B). Over USB a failed read
+   * where unsupported (the default). Over USB a failed read
    * throws std::ios_base::failure on every backend that implements it; a PCIe
    * register read cannot report failure at all (src/RtlTsf.h). NB: a register read is a control transfer — calling
    * it concurrently with a heavy RX bulk-IN load can race (catch the

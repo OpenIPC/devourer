@@ -193,7 +193,8 @@ bus-specific bring-up is in `src/rtl8733b/CLAUDE.md` "SDIO". The DUT is on a
 different machine from the bench adapters, so the on-air harnesses
 (`tests/sdio_tx_onair.sh`, `tests/sdio_rx_onair.sh`,
 `tests/sdio_unclean_exit.sh`, `tests/sdio_bench_onair.sh` for the SDR
-throughput figure) run on the bench host and drive the board over ssh
+throughput figure, `tests/sdio_usb_timing.sh` for the bus-timing comparison
+against the USB sibling on the same board) run on the bench host and drive the board over ssh
 (`SSH=` overrides the command, e.g. to ride a control socket).
 
 ## Build
@@ -665,8 +666,8 @@ also the seed of AP mode — a real Linux station associates, open or WPA2-PSK
 (`docs/ap-mode.md`); the multi-cell architecture it enables is
 `docs/multi-ap-cellular.md`, and the measured scheduler contracts (submit→air
 guard time, dynamic beacon grants, ACK/TxReport, per-UE RX attribution) are
-`docs/scheduled-mac.md`. None of this section is ported on the RTL8733B —
-`ReadTsf` returns 0 and `StartBeacon` returns false there.
+`docs/scheduled-mac.md`. On the RTL8733B only `ReadTsf` is ported — no
+TSF write, and `StartBeacon` returns false there.
 
 ## Aggregation, hardware ACK, TX reports
 

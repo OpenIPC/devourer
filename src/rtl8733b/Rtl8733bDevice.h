@@ -110,6 +110,9 @@ public:
   bool GetPermanentMacAddress(uint8_t out[6]) override;
   devourer::EfuseStability ProbeEfuseStability(int reads) override;
   devourer::FwBootStatus GetFwBootStatus() override;
+  /* REG_TSFTR, the same register pair as the 11ac generations. Read-only on
+   * this backend: no WriteTsf, no beacon. 0 before bring-up. */
+  uint64_t ReadTsf() override;
 
 private:
   /* This generation's CCX map and register access, under its locks — see

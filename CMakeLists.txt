@@ -780,7 +780,8 @@ endif()
 # examples/common/radio_open.h (DEVOURER_PCIE_BDF selects the vfio radio).
 # POSIX bench tools (unistd.h / _exit), so not on Windows.
 if(NOT WIN32)
-foreach(m0probe dl_departure_tx txegress_witness beacon_update_probe ue_rx_probe)
+foreach(m0probe dl_departure_tx txegress_witness beacon_update_probe ue_rx_probe
+        tsf_under_rx)
     add_executable(${m0probe}
         tests/${m0probe}.cpp
         examples/common/env_config.cpp

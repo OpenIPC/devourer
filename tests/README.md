@@ -659,6 +659,12 @@ over a wired address.
   counts from one DUT session per burst.
 - `sdio_unclean_exit.sh` — SIGKILLs a session and checks that the next one
   takes the recovery path and delivers inside the clean-start band.
+- `sdio_usb_timing.sh` — the same die on SDIO and on USB from one board:
+  register round-trip latency on the live chip, `ReadTsf` while the RX loop
+  runs (channel as found, then under a bench flood), and submit-to-air jitter
+  against a bench witness. `TEMP_CMD` prints a board temperature with every
+  cell; `RT=1` times the registers under SCHED_FIFO. Results:
+  `docs/timing-accuracy.md` "One die on USB and on SDIO".
 - `sdio_bench_onair.sh` — the README throughput metric, with the SDR here and
   the flood there. Prints the idle occupancy beside every figure.
 

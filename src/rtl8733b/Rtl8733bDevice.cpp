@@ -1,4 +1,6 @@
 #include "Rtl8733bDevice.h"
+#include "RtlTsf.h"
+#include <ios>
 
 #include <algorithm>
 #include <chrono>
@@ -1734,6 +1736,22 @@ devourer::EfuseStability Rtl8733bDevice::ProbeEfuseStability(int reads) {
       status.reads, status.mismatched_reads, status.invalid_id_reads,
       status.eeprom_id);
   return status;
+}
+
+uint64_t Rtl8733bDevice::ReadTsf() {
+  std::lock_guard<std::recursive_mutex> lock(_reg_mu);
+  if (!_phy_ready)
+    return 0;
+  /* A failed USB control transfer throws on its own. A refused SDIO transfer
+   * does not: it reads as zeros and only the transport's error count moves,
+   * so half a timestamp would come back as a whole one. The count is the
+   * transport's, shared with the RX thread, so a receive failure during the
+   * read also lands here: a spurious throw, never a wrong clock. */
+  const uint64_t errs = _device.io_errors();
+  const uint64_t tsf = devourer::read_tsftr(_device);
+  if (_device.io_errors() != errs)
+    throw std::ios_base::failure("RTL8733B ReadTsf: register transfer failed");
+  return tsf;
 }
 
 devourer::FwBootStatus Rtl8733bDevice::GetFwBootStatus() {

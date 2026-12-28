@@ -184,6 +184,69 @@ against, where the equivalent read over USB would cost tens of µs of jittery
 vendor-control transfer. That is why a genuine PHC is tractable on the PCIe part
 and not on the USB ones.
 
+### One die on USB and on SDIO
+
+The table above compares two different chips. The RTL8733B exists as the same
+die on both buses — RTL8733BU and RTL8733BS — so `tests/sdio_usb_timing.sh`
+runs one of each from one host (a Hi3519DV500 camera board, two Cortex-A55
+cores, Linux 5.10; USB high speed, SDIO at 50 MHz through a pass-through
+kernel shim) with the same firmware, MAC and binaries. Two repeats per cell
+(three for the flood row), 3000 operations each, chip up on ch 149:
+
+| | USB | SDIO | PCIe (8821CE, above) |
+|---|---|---|---|
+| one 32-bit register read, p50 | 62–65 µs | 26 µs | ~2.2 µs |
+| same, p99 | 66–83 µs | 27–28 µs | |
+| six reads in a row (the actuator's shape), p50 | 375–384 µs | 156 µs | |
+| same, p99 | 423–434 µs | 164–168 µs | |
+| `ReadTsf` with the RX loop running, idle channel, p50 / p99 | 378 / 613–642 µs | 89 / 197–209 µs | |
+| `ReadTsf` under a 9,260 frames/s flood, p50 / p99 | 395–398 / 627–1144 µs | 210–214 / 595–705 µs | |
+| `ReadTsf` reads that failed, went backwards or read 0 | 0 of 12000 | 0 of 12000 | |
+| submit-to-air floor (RMS, host clock) | 12.7, 16.9 µs | 12.0, 12.2 µs | |
+| submit-to-air p99.9 above the median | 3.19, 3.28 ms | 3.20, 3.28 ms | |
+
+Five things were expected of SDIO going in. What the table says about each:
+
+- **Register latency drops to single-digit microseconds — refuted.** SDIO is
+  the faster bus per read and its tail is tight, but it lands between USB and
+  MMIO, not beside MMIO: a CMD53 is a syscall, a host-controller request and
+  its completion interrupt. A one-byte CMD52 costs 20 µs, so the floor is the
+  round trip and not the payload. Before the MAC is powered the same read
+  goes through the chip's indirect window and costs 757 µs.
+- **A clock read during reception is reliable on SDIO where it is not on USB —
+  refuted as stated.** No read failed on either bus, so the USB hazard
+  `ReadTsf` is documented with did not show on this part and host. The cost
+  moved in opposite directions instead. On USB the read is nearly indifferent
+  to traffic, because control and bulk are separate pipes. On SDIO there is
+  one pipe: idle it is several times cheaper than USB, and under a flood it
+  waits behind the receive transfers and its p99 is in USB's range. The SDIO advantage
+  for a clock read is real only on a quiet channel.
+- **The timing-advance actuator's per-correction jitter tightens — not
+  tested, and the table has no row for it.** This chip's backend has no
+  beacon and no TSF write, so there is no `AdjustBeaconTimingFine` to close a
+  loop with on either bus. The six-read chain has the shape of its register
+  sequence and bounds what the bus would contribute; it is not a
+  per-correction measurement and decides nothing about the hypothesis.
+- **Submit-to-air jitter stays where it is — confirmed, for these two
+  modules.** Floor and tail agree across the buses to within the repeat
+  spread, on a channel that was idle. The tail comes from the MAC's channel
+  access, which no bus reaches. Because the modules and antennas differ, a
+  difference here could not have been pinned on the bus; agreement is the
+  outcome that needs no such attribution, but it is agreement between these
+  two links.
+- **One host and one witness isolate the bus — only in part.** Host, kernel,
+  firmware, binaries and witness are common. The radio is not: two modules,
+  two antennas. That leaves the register and clock-read rows a bus
+  comparison and the submit-to-air rows a comparison of two links.
+
+Two more limits on all of it. It is one host: its SDIO controller and USB
+controller set these numbers as much as the buses do. And the host's own state moves the tails by
+more than the bus does — the same register loop run while the board's video
+encoder was working, the SoC at 94–100 °C, kept its medians (26–28 and 67–73 µs)
+but grew a p99 of 0.55–0.78 ms on SDIO and 1.1–1.5 ms on USB, under
+SCHED_FIFO as much as without it. The table is the board with that encoder
+stopped.
+
 ## Honest caveats
 
 - devourer's ~0.25 µs is the **precision/stability** of a *one-way* broadcast fit

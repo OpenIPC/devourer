@@ -241,23 +241,38 @@ internal-antenna Archer T3U on ch 6 while the 8832CU held 77–80% — that is
 the T3U's known cliff, and the reason both witnesses were up. A session
 after a SIGKILLed one takes the "MAC found powered" path (card-disable, then
 the normal flow) and delivers inside the clean-start band: 98.9% against
-98.6% over three rounds (`tests/sdio_unclean_exit.sh`). SDR occupancy at
-MCS7/20, 1500-byte frames, zero gap (`tests/sdio_bench_onair.sh`), SDR
-occupancy: ~43 Mbps on ch 6, ~38 on ch 36, 36.4 on ch 149. The USB sibling
-on the same board, same sitting, read 46–51 / 47–49 / 50.2. Only ch 149 was
-idle before the DUT keyed up (0%; ch 6 21–25%, ch 36 6–44%), and there the
-duty is 56% over SDIO against 77% over USB — the SDIO path feeds the chip
-more slowly on this host, and which part of it was not separated. Two
-modules, two antennas, SDR across the room.
+98.6% over three rounds (`tests/sdio_unclean_exit.sh`); so do sessions
+after a kill mid-flood (`KILL=tx`) and after kills timed into power-on, the
+firmware download and the PHY tables (`KILL=early`), 2000/2000 each.
 
-**The Hi3519DV500 board resets when it is hot, whatever the radio does.**
-Six resets with nothing in the kernel log (ch 149 floods, USB 1M bursts,
-and one receive-only run), all with the camera pipeline running and the
-SoC junction sensor at 94–100 °C (`ipcinfo --temp`). With `majestic`
-stopped it settles at 57–60 °C and every one of those cells runs clean.
-Temperature and supply load fall together when the pipeline stops, so this
-is a before-and-after, not an isolation — but it is not PA duty, which is
-what it first looked like. Stop majestic before a long run there.
+MCS7/20, 1500-byte frames, zero gap (`tests/sdio_bench_onair.sh`), SDR
+occupancy: 52 Mbps on ch 6 (a fifth occupied beforehand), 48–49 on ch 36,
+64, 100 and 149. The USB sibling on the same board read 46–51 / 47–49 /
+50.2. Two modules, two antennas, SDR across the room.
+
+**The page gate re-reads `REG_SDIO_FREE_TXPG` back to back and does not
+sleep per read** (`sdio_tx_admit_locked`; the vendor's cadence, a 1 ms yield
+every ~127 reads). With a 200 µs sleep per read this figure was 36 Mbps: the
+board's kernel has no high-resolution timers, the sleep was a ~6 ms tick,
+and one sleep per 25 frames ate 275 µs of a 398 µs frame period. Never put a
+sub-millisecond sleep in a per-frame path and assume it is one.
+
+**The Hi3519DV500 board goes down under radio work.** Six times with the
+camera pipeline running and the SoC at 94–100 °C (`ipcinfo --temp`) —
+floods, 1M bursts, one receive-only run — and none in hours with `majestic`
+stopped (57–60 °C). A seventh came cool, under the vendor driver's own
+monitor-mode injection flood, and with the kernel's panic reboot timer
+zeroed the board halted instead of rebooting: that one is a kernel panic
+(`panic_on_oops=1`, `panic=20`, no console, no log survives). Whether the
+hot ones are the same fault is not known. Not PA duty. Stop majestic before
+a long run there, and do not zero the panic timer on a board you cannot
+reach: it stays down until someone power-cycles it.
+
+**The BL-M8733BS2 on that board is ~20 dB weaker than the USB module beside
+it, both directions** (witness RSSI 54 against 71–78 on ch 6; it hears a
+bench transmitter at 41–46 against 64–66). Reciprocal, so the antenna or its
+feed. Its MCS7 cells sit on a cliff for that reason; do not chase their
+swings in the code.
 
 Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`;
 the figures are the table in `docs/timing-accuracy.md` "One die on USB and
@@ -274,9 +289,11 @@ green with the USB queue profile, TX MCS0/20 96–98% at both witnesses, RX
 T3U while the SDIO module read 95–98% and 83–86% — two modules, two antenna
 positions, so a link comparison and not a bus one.
 
-Not exercised on this bus: 10 MHz narrowband, A-MPDU, the ACK responder, CCX
-TX reports, the CCA gates, FastRetune and UHS timing. Record and harnesses:
-`docs/rtl8733b.md` "RTL8733BS over SDIO".
+10 MHz narrowband, A-MPDU, the retry limit and a hardware-ACK peer, the CCA
+gates and `FastRetune` were each run over SDIO beside the USB module and
+agree with it (table in `docs/rtl8733b.md` "RTL8733BS over SDIO"). Not
+exercised on this bus: CCX TX reports, UHS timing, and any vendor-driver
+control — the board panicked under the vendor's injection flood.
 
 ## Admission contract
 

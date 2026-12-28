@@ -699,9 +699,9 @@ bool Rtl8733bDevice::send_packet(const uint8_t *packet, size_t length) {
 
 /* tx_allowed_sdio_8733b for one frame. The shadow is debited per frame and
  * only re-read from the chip when it says there is no room, so a link with
- * headroom costs no bus traffic here; a full FIFO costs one 13-byte CMD53 per
- * poll until pages return or the budget — the same 100 ms the USB path gives
- * a NAKing endpoint — runs out. */
+ * headroom costs no bus traffic here; a full FIFO is polled with back-to-back
+ * 13-byte CMD53 reads until pages return or the budget — the same 100 ms the
+ * USB path gives a NAKing endpoint — runs out. */
 bool Rtl8733bDevice::sdio_tx_admit_locked(uint8_t qsel, size_t block_bytes) {
   if (rtl8733b::sdio_qsel_is_exempt_8733b(qsel))
     return true;
@@ -716,6 +716,8 @@ bool Rtl8733bDevice::sdio_tx_admit_locked(uint8_t qsel, size_t block_bytes) {
   const uint32_t pages = rtl8733b::sdio_tx_pages_8733b(block_bytes);
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  constexpr unsigned kSdioTxPollsPerSleep = 127;
+  unsigned empty_polls = 0;
   for (;;) {
     if (_sdio_fs.pages_fit(fifo, pages) && _sdio_fs.oqt_take(qsel)) {
       _sdio_fs.debit(fifo, pages);
@@ -739,7 +741,15 @@ bool Rtl8733bDevice::sdio_tx_admit_locked(uint8_t qsel, size_t block_bytes) {
             _sdio_fs.non_ac_oqt);
       return false;
     }
-    std::this_thread::sleep_for(std::chrono::microseconds(200));
+    /* The vendor's cadence (rtl8733bs_xmit.c over tx_allowed_sdio_8733b):
+     * re-read back to back, and give the CPU away for a millisecond only
+     * every ~127 reads. The read is itself the wait — one bus round trip —
+     * and a frame's worth of pages comes back within a few of them. A sleep
+     * per read is the wrong unit: on a kernel without high-resolution timers
+     * the shortest sleep is a scheduler tick, an order of magnitude longer
+     * than the frame being waited for. */
+    if (++empty_polls % kSdioTxPollsPerSleep == 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 }
 

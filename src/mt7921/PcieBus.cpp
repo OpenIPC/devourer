@@ -27,23 +27,19 @@ namespace mt7921 {
 
 namespace {
 constexpr uint32_t kIova = 0x10000000; /* below 4 GiB: descriptors are 32-bit */
-constexpr uint32_t CTL_SD_LEN0 = GENMASK(29, 16);
-constexpr uint32_t CTL_LAST_SEC0 = BIT(30);
-constexpr uint32_t CTL_DMA_DONE = BIT(31);
 constexpr uint32_t kRemapL1 = 0xfe24c, kRemapBase = 0x40000;
-constexpr uint32_t REG_BASE = 0, REG_SIZE = 4, REG_CPU = 8, REG_DMA = 12;
 
-/* Orders memory the device reads against the register write that follows. A
- * thread fence covers the CPUs only, which on ARM can leave a device out. */
-void barrier() {
+constexpr size_t kMaxPacket = 65536; /* RXD0's length has 16 bits */
+} /* namespace */
+
+/* A thread fence covers the CPUs only, which on ARM can leave a device out. */
+void dma_barrier() {
 #if defined(__aarch64__) || (defined(__ARM_ARCH) && __ARM_ARCH >= 7)
   __asm__ __volatile__("dmb osh" ::: "memory");
 #else
   __sync_synchronize();
 #endif
 }
-constexpr size_t kMaxPacket = 65536; /* RXD0's length has 16 bits */
-} /* namespace */
 
 bool PcieBus::map_fixed(uint32_t addr, uint32_t &off) {
   static const struct { uint32_t phys, bar, size; } map[] = {
@@ -114,6 +110,10 @@ bool PcieBus::bus_master(bool on) {
 }
 
 bool PcieBus::open() {
+  if (_events < 2 || _events > 4095) {
+    log('E', "pcie: an event ring of %u entries", _events);
+    return false;
+  }
   char link[256], buf[256];
   snprintf(link, sizeof link, "/sys/bus/pci/devices/%s/iommu_group",
            _bdf.c_str());
@@ -195,13 +195,8 @@ bool PcieBus::open() {
   _mmio = static_cast<volatile uint8_t *>(p);
   _mmio_len = reg.size;
 
-  _slab_len = 16u << 20;
-  p = mmap(nullptr, _slab_len, PROT_READ | PROT_WRITE,
-           MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  if (p == MAP_FAILED)
+  if (!rings(_device, _cfg_off))
     return false;
-  _slab = static_cast<uint8_t *>(p);
-  memset(_slab, 0, _slab_len);
   struct vfio_iommu_type1_dma_map m{};
   m.argsz = sizeof m;
   m.flags = VFIO_DMA_MAP_FLAG_READ | VFIO_DMA_MAP_FLAG_WRITE;
@@ -213,12 +208,27 @@ bool PcieBus::open() {
     return false;
   }
 
+  log('I', "pcie: %s %04x:%04x, BAR0 %zu KiB, IOMMU group %s", _bdf.c_str(),
+      vid, _did, _mmio_len / 1024, group.c_str());
+  return true;
+}
+
+bool PcieBus::rings(int cfg, uint64_t cfg_off) {
+  _device = cfg;
+  _cfg_off = cfg_off;
+  _slab_len = 16u << 20;
+  void *p = mmap(nullptr, _slab_len, PROT_READ | PROT_WRITE,
+                 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (p == MAP_FAILED)
+    return false;
+  _slab = static_cast<uint8_t *>(p);
+  memset(_slab, 0, _slab_len);
   /* Ring numbers and the RX sizes are the kernel's; TX is one ring for all
    * queues, the queue is in the TXD. */
   if (!carve(_tx, MT_WFDMA0_TX_RING(0), 512, 0) ||
       !carve(_fwdl, MT_WFDMA0_TX_RING(16), 128, 4096) ||
       !carve(_cmd, MT_WFDMA0_TX_RING(17), 256, 2048) ||
-      !carve(_rx_event, MT_WFDMA0_RX_RING(0), 8, 2048) ||
+      !carve(_rx_event, MT_WFDMA0_RX_RING(0), _events, 2048) ||
       !carve(_rx_data, MT_WFDMA0_RX_RING(2), 1536, 2048) ||
       !carve(_rx_wa, MT_WFDMA0_RX_RING(4), 512, 2048))
     return false;
@@ -228,8 +238,6 @@ bool PcieBus::open() {
   _slot = _slab + _slab_used;
   _slot_iova = kIova + static_cast<uint32_t>(_slab_used);
   _slab_used += _slots * kSlotSize;
-  log('I', "pcie: %s %04x:%04x, BAR0 %zu KiB, IOMMU group %s", _bdf.c_str(),
-      vid, _did, _mmio_len / 1024, group.c_str());
   return true;
 }
 
@@ -259,7 +267,7 @@ void PcieBus::program(Ring &r, bool rx) {
     r.desc[i].info = 0;
     r.desc[i].ctrl = rx ? PREP(CTL_SD_LEN0, r.buf_size) : CTL_DMA_DONE;
   }
-  barrier();
+  dma_barrier();
   wr(r.regs + REG_CPU, 0);
   wr(r.regs + REG_DMA, 0);
   wr(r.regs + REG_SIZE, r.n);
@@ -343,7 +351,9 @@ bool PcieBus::start() {
   program(_tx, false);
   program(_fwdl, false);
   program(_cmd, false);
+  memset(_cmd.buf, 0, size_t{_cmd.n} * _cmd.buf_size); /* loader_told() looks there */
   program(_rx_event, true);
+  memset(_rx_event.buf, 0, size_t{_rx_event.n} * _rx_event.buf_size); /* and there */
   program(_rx_data, true);
   program(_rx_wa, true);
   _free.clear();
@@ -355,13 +365,17 @@ bool PcieBus::start() {
     return false;
   _running = true;
   dma_enable();
-  /* The ROM's MCU goes idle about 1.1 ms after the reset (its power bit in
-   * MT_CONN_ON_MISC drops; 24 of 24 starts of one MT7921). A first command
-   * around that moment was sometimes never fetched: 7 of about 90 starts. The
-   * kernel sends its first command later, and starts over if one times out. */
+  rom_idle();
+  return !_refused;
+}
+
+/* The ROM's MCU goes idle about 1.1 ms after the reset (its power bit in
+ * MT_CONN_ON_MISC drops; 24 of 24 starts of one MT7921). A first command
+ * around that moment was sometimes never fetched: 7 of about 90 starts. The
+ * kernel sends its first command later, and starts over if one times out. */
+void PcieBus::rom_idle() {
   wait(MT_CONN_ON_MISC, MT_TOP_MISC2_FW_PWR_ON, 0, 5);
   sleep_us(1000);
-  return !_refused;
 }
 
 bool PcieBus::before_firmware() {
@@ -382,6 +396,73 @@ void PcieBus::stop() {
   wfsys_reset();
   bus_master(false);
   sleep_us(2000);
+}
+
+bool PcieBus::out_of_reset() {
+  constexpr uint32_t up = WFSYS_SW_RST_B | WFSYS_SW_INIT_DONE;
+  return !(rr(MT_CONN_ON_LPCTL) & PCIE_LPCR_HOST_OWN_SYNC) &&
+         (rr(MT_WFSYS_SW_RST_B) & up) == up;
+}
+
+bool PcieBus::take_over_events() {
+  if (!out_of_reset())
+    return false;
+  Ring &r = _rx_event;
+  /* The CPU index is the last entry given back, the next one the first to read. */
+  r.idx = (rr(r.regs + REG_CPU) + 1) % r.n;
+  r.part.clear();
+  r.skip = true; /* perhaps in the middle of a packet */
+  /* Emptied, but not given back before the other process died? Then the chip is
+   * past this entry, and it isn't marked done. */
+  if (rr(r.regs + REG_DMA) == r.idx)
+    return true;
+  sleep_us(1000); /* the mark may be on its way */
+  if (r.desc[r.idx].ctrl & CTL_DMA_DONE)
+    return true;
+  r.desc[r.idx].ctrl = PREP(CTL_SD_LEN0, r.buf_size);
+  dma_barrier();
+  wr(r.regs + REG_CPU, r.idx);
+  r.idx = (r.idx + 1) % r.n;
+  return true;
+}
+
+bool PcieBus::halt() {
+  _running = false;
+  /* Ask for ownership only without it: a chip that is held in reset can't
+   * answer, and the driver has it by then. Twice, it may just be going. */
+  const auto ours = [&] {
+    return !(rr(MT_CONN_ON_LPCTL) & PCIE_LPCR_HOST_OWN_SYNC);
+  };
+  bool ok = ours();
+  sleep_us(1000);
+  ok = (ok && ours()) || ownership(true);
+  if (ok && !(rr(MT_WFSYS_SW_RST_B) & WFSYS_SW_RST_B)) {
+    /* Held in reset, its DMA off: for the whole time, then let it go, once.
+     * An MT7922 that was let go early, and asked for ownership before, never
+     * gave it again until a cold boot (2 of 2). */
+    sleep_us(50000);
+    set(MT_WFSYS_SW_RST_B, WFSYS_SW_RST_B);
+    ok = wait(MT_WFSYS_SW_RST_B, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 500);
+    if (ok)
+      rom_idle();
+    log(ok ? 'I' : 'E', "pcie: was held in reset; now 0x%08x, misc 0x%08x, ownership 0x%08x",
+        rr(MT_WFSYS_SW_RST_B), rr(MT_CONN_ON_MISC), rr(MT_CONN_ON_LPCTL));
+  } else if (ok) {
+    /* It may have come out of a reset just now: nothing before that is over. */
+    ok = wait(MT_WFSYS_SW_RST_B, WFSYS_SW_INIT_DONE, WFSYS_SW_INIT_DONE, 500);
+    if (ok) {
+      rom_idle();
+      dma_disable(true);
+      ok = wfsys_reset();
+    }
+    if (ok)
+      rom_idle();
+    log(ok ? 'I' : 'E', "pcie: reset; now 0x%08x, misc 0x%08x, ownership 0x%08x",
+        rr(MT_WFSYS_SW_RST_B), rr(MT_CONN_ON_MISC), rr(MT_CONN_ON_LPCTL));
+  }
+  ok = bus_master(false) && ok;
+  sleep_us(2000);
+  return ok;
 }
 
 PcieBus::~PcieBus() {
@@ -411,12 +492,116 @@ bool PcieBus::push(Ring &r, const uint8_t *buf, size_t len) {
   d.buf0 = r.buf_iova + r.idx * r.buf_size;
   d.buf1 = 0;
   d.info = 0;
-  barrier();
+  dma_barrier();
   d.ctrl = PREP(CTL_SD_LEN0, static_cast<uint32_t>(len)) | CTL_LAST_SEC0;
-  barrier();
+  dma_barrier();
   r.idx = next;
   wr(r.regs + REG_CPU, next);
   return true;
+}
+
+PcieBus::FirmwareRing PcieBus::firmware_ring() {
+  const Ring &r = _fwdl;
+  return {r.regs, r.desc, r.n, rr(r.regs + REG_CPU) % r.n,
+          r.buf,  r.buf_iova, static_cast<size_t>(r.n) * r.buf_size};
+}
+
+/* The queue first: right after a send the status still shows the transfer before. */
+bool PcieBus::loader_idle(int ms) {
+  for (const int64_t end = now_us() + ms * int64_t{1000};;) {
+    const bool late = now_us() > end;
+    if (rr(_fwdl.regs + REG_DMA) == rr(_fwdl.regs + REG_CPU) &&
+        rr(MT_PDA_STATUS) == MT_PDA_STATUS_DONE)
+      return true;
+    if (late)
+      return false;
+    sleep_us(20);
+  }
+}
+
+bool PcieBus::load(uint32_t addr, const uint8_t *data, size_t len) {
+  if (!data || !len || len % 128 || len > max_load()) {
+    log('E', "pcie: %zu bytes can't be loaded at once", len);
+    return false;
+  }
+  if (!loader_idle(50)) {
+    log('E', "pcie: the loader is not done with what came before (0x%08x)",
+        rr(MT_PDA_STATUS));
+    return false;
+  }
+  _fwdl.idx = rr(_fwdl.regs + REG_CPU) % _fwdl.n; /* perhaps moved through firmware_ring() */
+  wr(MT_PDA_ADDR, addr);
+  wr(MT_PDA_LEN, static_cast<uint32_t>(len));
+  for (size_t o = 0; o < len; o += _fwdl.buf_size)
+    if (!push(_fwdl, data + o, std::min<size_t>(_fwdl.buf_size, len - o)))
+      return false;
+  return loader_idle(500);
+}
+
+/* Has anybody armed the loader since start()? Yes if it has taken data, or a program was
+ * started: a host may arm it then. Else only the ROM can, and has if it answered the
+ * command to. The memory of both rings is shared with the process that sent it. */
+bool PcieBus::loader_told() {
+  const uint32_t cpu = rr(_cmd.regs + REG_CPU) % _cmd.n;
+  const uint8_t *m = _cmd.buf + size_t{(cpu + _cmd.n - 1) % _cmd.n} * _cmd.buf_size;
+  if (rr(_fwdl.regs + REG_DMA) || m[36] == CMD_FW_START)
+    return true;
+  if (m[36] != CMD_TARGET_ADDRESS_LEN)
+    return false;
+  for (const int64_t end = now_us() + 100000;;) {
+    const bool late = now_us() > end;
+    /* Not only the last: another event may follow. 14 back at most, for the numbers
+     * repeat after 15, and round the ring's end: a small one is soon there. */
+    const uint32_t n = _rx_event.n, dma = rr(_rx_event.regs + REG_DMA) % n;
+    for (uint32_t k = 1; k <= std::min(n - 1, 14u); k++) {
+      const uint8_t *p = _rx_event.buf + size_t{(dma + n - k) % n} * _rx_event.buf_size;
+      uint32_t rxd0;
+      memcpy(&rxd0, p, 4);
+      if (GET(RXD0_PKT_TYPE, rxd0) == PKT_RX_EVENT && p[29] == m[39])
+        return true;
+    }
+    if (late)
+      return false;
+    sleep_us(100);
+  }
+}
+
+int PcieBus::finish_load(uint32_t spare) {
+  if (!out_of_reset())
+    return -1;
+  if (loader_idle(2))
+    return 0; /* and the direction stays as the program has it */
+  const uint32_t before = rr(MT_PDA_STATUS);
+  if (before == MT_PDA_STATUS_ARMED && !loader_told())
+    return 0;
+  if (before >> 8 > 1u << 20) { /* no count of bytes: 0xdead...., or all ones */
+    log('E', "pcie: the loader doesn't answer (0x%08x)", before);
+    return -1;
+  }
+  wr(MT_MCU_DMA0_GLO_CFG, rr(MT_MCU_DMA0_GLO_CFG) | MT_MCU_DMA0_FROM_HOST);
+  const uint32_t cpu = rr(_fwdl.regs + REG_CPU);
+  if (!wait(_fwdl.regs + REG_DMA, ~0u, cpu, 300))
+    return -1;
+  sleep_us(1000); /* the last entry may still be on its way through */
+  const uint32_t status = rr(MT_PDA_STATUS);
+  uint32_t left = status >> 8; /* bytes; below them what it is at, which differs by chip */
+  if (status == MT_PDA_STATUS_DONE)
+    return 0;
+  if (!left && (status & 0xff) == MT_PDA_STATUS_ARMED) { /* no data yet: anew, and short */
+    left = 128;
+    wr(MT_PDA_ADDR, spare);
+    wr(MT_PDA_LEN, left);
+  }
+  if (!left || left % 4 || left > 1u << 20) {
+    log('E', "pcie: the loader is in a state nobody knows (0x%08x)", status);
+    return -1;
+  }
+  _fwdl.idx = cpu % _fwdl.n;
+  const std::vector<uint8_t> zeros(_fwdl.buf_size);
+  for (uint32_t o = 0; o < left; o += _fwdl.buf_size)
+    if (!push(_fwdl, zeros.data(), std::min(_fwdl.buf_size, left - o)))
+      return -1;
+  return loader_idle(500) ? static_cast<int>(left) : -1;
 }
 
 bool PcieBus::send_command(const uint8_t *buf, size_t len) {
@@ -462,9 +647,9 @@ bool PcieBus::send_frame(const uint32_t txd[8], const uint8_t *frame,
   d.buf0 = iova;
   d.buf1 = 0;
   d.info = 0;
-  barrier();
+  dma_barrier();
   d.ctrl = PREP(CTL_SD_LEN0, kSlotHead) | CTL_LAST_SEC0;
-  barrier();
+  dma_barrier();
   _tx.idx = next;
   wr(_tx.regs + REG_CPU, next);
   return true;
@@ -504,7 +689,7 @@ int PcieBus::poll_ring(Ring &r, const RxFn &fn) {
     const uint32_t ctrl = d.ctrl;
     if (!(ctrl & CTL_DMA_DONE))
       break;
-    barrier();
+    dma_barrier();
     const uint8_t *p = r.buf + static_cast<size_t>(r.idx) * r.buf_size;
     const uint32_t len = std::min(GET(CTL_SD_LEN0, ctrl), r.buf_size);
     const bool last = ctrl & CTL_LAST_SEC0;
@@ -534,7 +719,7 @@ int PcieBus::poll_ring(Ring &r, const RxFn &fn) {
       got++;
     }
     d.ctrl = PREP(CTL_SD_LEN0, r.buf_size);
-    barrier();
+    dma_barrier();
     wr(r.regs + REG_CPU, r.idx); /* the entry just emptied is the new limit */
     r.idx = (r.idx + 1) % r.n;
   }

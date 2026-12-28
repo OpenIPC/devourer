@@ -33,6 +33,7 @@ constexpr uint32_t PCIE_LPCR_HOST_SET_OWN = BIT(0);
 constexpr uint32_t PCIE_LPCR_HOST_CLR_OWN = BIT(1);
 constexpr uint32_t PCIE_LPCR_HOST_OWN_SYNC = BIT(2);
 constexpr uint32_t MT_CONN_ON_MISC = 0x7c0600f0;
+constexpr uint32_t MT_TOP_MISC_FW_STATE = GENMASK(2, 0);
 constexpr uint32_t MT_TOP_MISC2_FW_PWR_ON = BIT(0);
 constexpr uint32_t MT_TOP_MISC2_FW_N9_RDY = GENMASK(1, 0);
 constexpr uint32_t MT_TOP_LPCR_HOST_BAND0 = 0x18060010;
@@ -75,6 +76,11 @@ constexpr uint32_t EXT0_CSR_TX_DMASHDL_EN = BIT(6);
 constexpr uint32_t MT_WFDMA0_PRI_DLY_INT_CFG0 = MT_WFDMA0(0x2f0);
 constexpr uint32_t MT_WFDMA0_TX_RING(int n) { return MT_WFDMA0(0x300 + n * 16); }
 constexpr uint32_t MT_WFDMA0_RX_RING(int n) { return MT_WFDMA0(0x500 + n * 16); }
+/* A ring's registers, and the control word of its descriptors {buf0, ctrl, buf1, info} */
+constexpr uint32_t CTL_SD_LEN0 = GENMASK(29, 16);
+constexpr uint32_t CTL_LAST_SEC0 = BIT(30);
+constexpr uint32_t CTL_DMA_DONE = BIT(31);
+constexpr uint32_t REG_BASE = 0, REG_SIZE = 4, REG_CPU = 8, REG_DMA = 12;
 constexpr uint32_t MT_WFDMA0_TX_EXT(int n) { return MT_WFDMA0(0x600 + n * 4); }
 constexpr uint32_t MT_WFDMA0_RX_EXT(int n) { return MT_WFDMA0(0x680 + n * 4); }
 constexpr uint32_t MT_DMASHDL_SW_CONTROL = 0x7c026004;
@@ -88,6 +94,18 @@ constexpr uint32_t MT_MDP_DCR0_DAMSDU_EN = BIT(15);
 constexpr uint32_t MT_MDP_DCR0_RX_HDR_TRANS_EN = BIT(19);
 constexpr uint32_t MT_MDP_DCR1 = 0x820cd004;
 constexpr uint32_t MT_MDP_DCR1_MAX_RX_LEN = GENMASK(15, 3);
+/* Not in mt76, found on both chips (BirriaSDR names the block PDA): the loader that
+ * puts a download into the chip's memory. Address and length arm it; the status is
+ * 0x25 once all of it has arrived. The error word is what the ROM's checksum leaves
+ * over: 0 for an image that ends in its checksum word, anything for plain data. */
+constexpr uint32_t MT_PDA_ADDR = 0x54000800, MT_PDA_LEN = 0x54000804;
+constexpr uint32_t MT_PDA_STATUS = 0x54000808, MT_PDA_STATUS_DONE = 0x25,
+                   MT_PDA_STATUS_ARMED = 0x04; /* or never used; else from bit 8 the bytes missing */
+constexpr uint32_t MT_PDA_ERROR = 0x54000814;
+/* The ROM's commands to arm it and to start what it loaded */
+constexpr uint8_t CMD_TARGET_ADDRESS_LEN = 0x01, CMD_FW_START = 0x02;
+/* The chip's own side of the DMA; bit 2: it takes what the host sends. */
+constexpr uint32_t MT_MCU_DMA0_GLO_CFG = 0x54000208, MT_MCU_DMA0_FROM_HOST = BIT(2);
 constexpr uint32_t MT_WTBL_UPDATE = 0x820d4230;
 constexpr uint32_t MT_WTBL_UPDATE_WLAN_IDX = GENMASK(9, 0);
 constexpr uint32_t MT_WTBL_UPDATE_ADM_COUNT_CLEAR = BIT(12);

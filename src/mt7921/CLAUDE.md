@@ -6,7 +6,8 @@ Port of the kernel's mt76. Measurements, limits and open problems:
 
 - `Chip` is the core. It uses full chip addresses and knows no bus. `Bus.h` is
   the seam a USB bus would implement; `PcieBus` is the only one so far.
-- `Chip` and `PcieBus` are single-threaded. `Mt7921Radio::_mu` serialises them;
+- `Chip` and `PcieBus` are single-threaded, but for `PcieBus::poll_events()`.
+  `Mt7921Radio::_mu` serialises them;
   its pump thread is the only regular caller of `Chip::pump()`, but every command
   pumps too, so `on_frame` can run on any thread that holds `_mu`. It must only
   queue.
@@ -22,5 +23,9 @@ Port of the kernel's mt76. Measurements, limits and open problems:
   own station-table entry (`Chip::peer_entry`). Both failures look like a deaf peer.
 - **Temperature:** the only limit is mt76's own `DowngradeTxStreamTemp 105 115`.
   `mt7921probe --max-temp` is for the bench; don't move it here.
+- **A program instead of the firmware** (`Chip::load_program`, `examples/mt7921probe`):
+  if its process dies, only a second one with the same card can stop it. Without that, or
+  if it touches a chip held in reset, the card can hang until it is unplugged. No stream
+  through a small event ring on an MT7922: the same can happen (docs/mt7921.md, "Open").
 - **For a USB bus,** `src/mt76usb/`'s control and bulk transfers fit; its register
   helpers don't (address bits 30 and 31 are flags there, registers here).

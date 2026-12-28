@@ -34,7 +34,8 @@ struct TxRequest; /* Mt7921Mapping.h */
  * A unicast frame whose radiotap has no NOACK flag waits for an ACK and is sent again,
  * at its own rate, up to tx.retry_limit times; tx.report tells the outcome of each.
  * The sink runs on the pump thread: it may send or arm the responder, but a slow
- * one holds up reception too, and it can't stop, start or destroy the radio.
+ * one holds up reception too, and it can't stop, start or destroy the radio, nor run
+ * an RX loop.
  *
  * Not ported, and falling through to IRadio's defaults: A-MPDU, beacons, TSF
  * access, a lifetime for queued frames. On 6 GHz the MT7922 only receives.
@@ -60,8 +61,7 @@ public:
   /* False: refused (not up; a malformed header; a rate, frame type or channel
    * that can't be sent), which is logged and not counted in GetTxStats(), or there
    * was no room for it for that same time, which is counted: 256 frames in flight, or
-   * a ninth receiver to acknowledge while frames to eight are, which gets nothing as
-   * long as those eight are kept busy. A radiotap CHANNEL other
+   * more than eight receivers to acknowledge, which take turns. A radiotap CHANNEL other
    * than the current one is refused: per-frame hopping is not ported. True:
    * handed over, which says nothing about reception. */
   bool send_packet(const uint8_t *packet, size_t length) override;
@@ -96,6 +96,11 @@ public:
    * SetMonitorChannel does. */
   bool SetAckResponder(const devourer::MacAddr &mac) override;
   void ClearAckResponder() override;
+  /* rxdemo's DEVOURER_ACK_DISARM_AFTER_MS: Init() clears the responder this long
+   * after the bring-up that armed it. */
+  void ScheduleAckResponderDisarmForTest(uint32_t delay_ms) {
+    _ack_disarm_after_ms = delay_ms;
+  }
 
 private:
   /* for_rx: Init, which a stop since its start cancels. */
@@ -110,9 +115,11 @@ private:
   void pump_loop();
   void deliver(const std::vector<devourer::TxReport> &reports);
   bool on_pump() const { return _pump_id.load() == std::this_thread::get_id(); }
+  void not_on_pump() const;
   void run_rx(Action_ParsedRadioPacket packetProcessor);
   bool refuse(const char *why);
   bool respond_as(const uint8_t *mac);
+  bool disarm_responder(); /* false: not up, or it may still answer */
   bool change_address(const uint8_t *mac);
   std::unique_lock<std::mutex> lock_chip();
 
@@ -147,6 +154,7 @@ private:
   uint64_t _reports_lost = 0;
 
   std::thread _pump;
+  std::optional<uint32_t> _ack_disarm_after_ms;
   std::atomic<std::thread::id> _pump_id{}; /* reports are delivered on it */
   std::atomic<bool> _pump_stop{false};
   std::atomic<bool> _lost{false}; /* the card stopped answering */

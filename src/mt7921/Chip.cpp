@@ -817,23 +817,68 @@ bool Chip::injection_peer() {
   return uni(UNI_STA_REC, &q, sizeof q, "station record");
 }
 
+/* The chip gives back every frame, sent or not, and those of one queue in order
+ * (docs/mt7921.md; measured on the MT7921, one peer at a time). On a channel that stays
+ * busy they may wait for long, so age alone says little: after peer_silent_us a frame
+ * that is still queued may go out with its RTS to the address of the peer that has
+ * the place then. */
+bool Chip::overdue(const Flight &f) const {
+  const int64_t age = now_us() - f.at;
+  return f.out && f.peer &&
+         ((age > peer_lost_us && _back[f.queue & 31] > f.nth) || age > peer_silent_us);
+}
+
+/* Such frames no longer hold their peer's place. Their slots stay taken. */
+size_t Chip::drop_overdue() {
+  size_t n = 0;
+  for (Flight &f : _flights)
+    if (overdue(f)) {
+      f.peer->flying--;
+      f.peer = nullptr;
+      n++;
+    }
+  if (n)
+    log('W', "%zu frame(s) not given back by the chip no longer hold a peer's place", n);
+  return n;
+}
+
 /* A unicast peer that is to acknowledge: a station record and, inside it, the
  * chip's own table entry, as mt76_connac_mcu_sta_cmd sends for every station. The
  * MT7922 opens each such frame with RTS and takes its address from that entry;
  * without one the RTS goes to 00:00:00:00:00:00, up to 29 times per frame. */
 int Chip::peer_entry(const uint8_t mac[6]) {
-  Peer *p = nullptr;
+  if (_next.place && now_us() > _next.until)
+    _next.place = nullptr;
+  const bool next = _next.place && !memcmp(_next.mac, mac, 6);
+  Peer *p = nullptr, *oldest = _peers;
   for (Peer &x : _peers) {
+    const bool kept = &x == _next.place && !next;
     if (x.used && !memcmp(x.mac, mac, 6)) {
+      if (kept)
+        return 0;
       x.used = ++_peer_clock;
       return static_cast<int>(&x - _peers) + 1;
     }
+    if (x.used < oldest->used)
+      oldest = &x;
     /* Frames in flight name an entry by number: it can't change under them. */
-    if (!x.flying && (!p || x.used < p->used))
+    if (!kept && !x.flying && (!p || x.used < p->used))
       p = &x;
   }
-  if (!p)
+  if (!p) {
+    if (next) {
+      /* Only now: since it first asked, the chip was asked what it has sent. */
+      if (drop_overdue())
+        return peer_entry(mac);
+    } else if (!_next.place) {
+      _next.place = oldest;
+      memcpy(_next.mac, mac, 6);
+    } else {
+      return 0;
+    }
+    _next.until = now_us() + 100000;
     return 0;
+  }
   if (now_us() < _peer_hold)
     return -1;
   const uint8_t wlan = static_cast<uint8_t>(p - _peers + 1); /* 0: broadcast */
@@ -894,6 +939,8 @@ int Chip::peer_entry(const uint8_t mac[6]) {
     return -1;
   }
   _peer_silent = 0;
+  if (next)
+    _next.place = nullptr;
   memcpy(p->mac, mac, 6);
   p->used = ++_peer_clock;
   return wlan;
@@ -923,11 +970,16 @@ bool Chip::set_address(const uint8_t mac[6], int wait_ms) {
 }
 
 void Chip::tx_done(const TxDone &d) {
-  const uint32_t entry = d.tag >> 28;
-  if (entry && entry <= std::size(_peers) && _peers[entry - 1].flying)
-    _peers[entry - 1].flying--;
+  if (d.tag >= kFlights || !_flights[d.tag].out)
+    return;
+  Flight &f = _flights[d.tag];
+  f.out = false;
+  _open[_opens++] = static_cast<uint16_t>(d.tag);
+  if (f.peer)
+    f.peer->flying--;
+  _back[f.queue & 31] = f.nth;
   if (on_tx_done)
-    on_tx_done({d.tag & 0x0fffffff, d.status, d.attempts});
+    on_tx_done({f.tag, d.status, d.attempts});
 }
 
 bool Chip::set_be_access(uint32_t aifsn, uint32_t cw_min, uint32_t cw_max) {
@@ -1053,12 +1105,19 @@ bool Chip::send(const uint8_t *f, size_t len, const TxOptions &o) {
          PREP(TXD6_SGI, o.rate.gi) | PREP(TXD6_HELTF, o.rate.ltf) |
          (o.rate.ldpc ? TXD6_LDPC : 0);
   t[7] = PREP(TXD7_SPE_IDX, o.spe);
-  uint32_t none = 0, &flying = entry ? _peers[entry - 1].flying : none;
-  flying++;
-  if (_bus.send_frame(t, f, len,
-                      (o.tag & 0x0fffffff) | static_cast<uint32_t>(entry) << 28))
+  if (!_opens)
+    return false;
+  const uint16_t place = _open[--_opens];
+  Peer *peer = entry ? &_peers[entry - 1] : nullptr;
+  _flights[place] = {o.tag, o.queue, peer, now_us(), ++_sent, true};
+  if (peer)
+    peer->flying++;
+  if (_bus.send_frame(t, f, len, place))
     return true;
-  flying--;
+  _flights[place].out = false;
+  _open[_opens++] = place;
+  if (peer)
+    peer->flying--;
   return false;
 }
 

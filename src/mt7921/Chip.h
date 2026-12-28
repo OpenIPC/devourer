@@ -66,13 +66,15 @@ struct TxOptions {
    * own_address(), so the frame's sender has to be that. */
   bool ack = false;
   uint32_t tries = 1;   /* with `ack`: how often at most, 1..TX_TRIES_MAX */
-  uint32_t tag = 0;     /* comes back in Bus::on_tx_done */
+  uint32_t tag = 0;     /* comes back in Chip::on_tx_done */
 };
 
 class Chip {
 public:
   explicit Chip(Bus &bus) : _bus(bus) {
     _bus.on_tx_done = [this](const TxDone &d) { tx_done(d); };
+    for (size_t i = 0; i < kFlights; i++)
+      _open[i] = static_cast<uint16_t>(i);
   }
   ~Chip() { _bus.on_tx_done = nullptr; }
 
@@ -140,8 +142,12 @@ public:
   int pump();
   std::function<void(const RxFrame &)> on_frame;
   std::function<void(const TxStatus &)> on_tx_status;
-  /* Every frame the chip is done with, with the low 28 bits of its tag. */
+  /* Every frame the chip is done with, with its TxOptions::tag. */
   std::function<void(const TxDone &)> on_tx_done;
+  /* When a new peer may have the place of one with a frame in flight, see overdue():
+   * after the first of these if the chip has given back a later frame of the same
+   * queue, after the second in any case. */
+  int64_t peer_lost_us = 5000000, peer_silent_us = 60000000;
 
   std::map<uint32_t, uint64_t> packet_types; /* RXD type -> count */
   uint64_t rx_rejected = 0;
@@ -178,13 +184,34 @@ private:
   uint8_t _mac[6] = {}, _own[6] = {}; /* _own: the last one the chip confirmed */
   bool _own_known = false;
   /* Station-table entries 1..8. A new peer takes the longest unused one that no
-   * frame in flight names; that costs one firmware command, about a millisecond.
-   * The entry rides in the top 4 bits of a frame's tag. */
+   * frame in flight names; that costs one firmware command, about a millisecond. */
   struct Peer {
     uint8_t mac[6];
     uint64_t used; /* 0: free */
     uint32_t flying;
   } _peers[8] = {};
+  /* A new peer that found frames to eight others in flight, and the place that takes
+   * no more of them until it is free, or until that peer has not asked for 100 ms. */
+  struct {
+    Peer *place;
+    uint8_t mac[6];
+    int64_t until;
+  } _next = {};
+  /* The frames in flight; the bus gets a frame's place here as its tag. */
+  struct Flight {
+    uint32_t tag, queue;
+    Peer *peer;  /* or nullptr */
+    int64_t at;  /* when it was handed over, */
+    uint64_t nth; /* and as which */
+    bool out;
+  };
+  static constexpr size_t kFlights = Bus::kTxSlots;
+  Flight _flights[kFlights] = {};
+  uint16_t _open[kFlights]; /* the free ones, _opens of them */
+  size_t _opens = kFlights;
+  uint64_t _sent = 0, _back[32] = {}; /* the last one given back, by queue */
+  bool overdue(const Flight &f) const;
+  size_t drop_overdue();
   uint64_t _peer_clock = 0;
   int64_t _peer_hold = 0; /* no new peer before this time */
   int _peer_silent = 0;   /* peer commands without an answer, in a row */

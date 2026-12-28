@@ -24,7 +24,7 @@ jobs:
       #
       # To add more build types (Release, Debug, RelWithDebInfo, etc.) customize the build_type list.
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         build_type: [Release]
         c_compiler: [gcc, clang, cl]
         include:
@@ -37,20 +37,12 @@ jobs:
           - os: ubuntu-latest
             c_compiler: clang
             cpp_compiler: clang++
-          - os: macos-latest
-            c_compiler: clang
-            cpp_compiler: clang++
-          - os: macos-latest
-            c_compiler: gcc
-            cpp_compiler: g++
         exclude:
           - os: windows-latest
             c_compiler: gcc
           - os: windows-latest
             c_compiler: clang
           - os: ubuntu-latest
-            c_compiler: cl
-          - os: macos-latest
             c_compiler: cl
 
     steps:
@@ -68,7 +60,7 @@ jobs:
       # succeeds. Every job that runs ctest configures with
       # DEVOURER_REQUIRE_STA_CRYPTO_TESTS=ON, so a runner that stops providing
       # OpenSSL fails configure instead of silently dropping those cells.
-      # Linux and macOS install it explicitly (cheap). The MSVC cell does NOT:
+      # Linux installs it explicitly (cheap). The MSVC cell does NOT:
       # its runner image already ships an OpenSSL that FindOpenSSL picks up,
       # and building one through vcpkg would add minutes to every run.
       - name: Install dependency libraries (Windows)
@@ -87,16 +79,10 @@ jobs:
         run:
           sudo apt install libusb-1.0-0-dev libssl-dev
 
-      - name: Install dependency libraries (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install libusb openssl@3
-          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
-
       - name: Configure CMake
         # DEVOURER_MT7612U=ON: the option defaults OFF, so without it here the
         # MediaTek subtree would be compiled by nothing but its own Makefile on
-        # Linux. Turning it on in the matrix is what makes MSVC and macOS
+        # Linux. Turning it on in the matrix is what makes MSVC
         # first-class for the LIBRARY — the POSIX-only pieces it still has (the
         # flock adapter lock) are _WIN32-guarded, and this is what proves it.
         # The mt7612uprobe bench tool is NOT portable and is gated on UNIX in

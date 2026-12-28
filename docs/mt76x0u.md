@@ -158,5 +158,5 @@ commands.
 - MT7630U / MT7650U: ids are routed, no unit was tested.
 - A cold start and the WSL2 host with one-pass channel sets and the RX length
   checks: the cold and WSL2 figures above predate both.
-- macOS / Windows (MSVC) builds: compiled by CI only once this option is in
-  the matrix; never run there.
+- Windows (MSVC) builds: compiled by CI only once this option is in
+  the matrix; never run there. macOS is not built by CI.

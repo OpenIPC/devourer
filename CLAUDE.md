@@ -211,7 +211,7 @@ VBUS-cut wedge) and `tests/teardown_gen_sanity.sh` (every plugged generation
 init + teardown).
 
 CI (`.github/workflows/cmake-multi-platform.yml`): GCC/Clang/MSVC ×
-Ubuntu/macOS/Windows matrix, a `build-mingw` job, a `build-configs` matrix over
+Ubuntu/Windows matrix (macOS is not built by CI), a `build-mingw` job, a `build-configs` matrix over
 each per-chip subset, `build-sanitizers` (ASan+UBSan `ctest`), and
 `reject-bad-configs` for the invalid option combos.
 `ctest` runs in every job (headless selftests — math guards + the

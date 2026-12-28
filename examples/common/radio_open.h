@@ -5,6 +5,9 @@
 //                                     device bound by tests/pcie_vfio_bind.sh)
 //   otherwise                      -> USB by DEVOURER_VID / DEVOURER_PID, with
 //                                     the tool's own defaults.
+//   DEVOURER_SDIO_DEV=/dev/devourer_sdio0 -> SDIO (DEVOURER_SDIO=ON builds;
+//                                     the function bound to the shim by
+//                                     tests/sdio_shim_bind.sh)
 // The radio gets devourer_config_from_env() either way. The USB context and
 // handle are deliberately never released: these are one-shot bench tools that
 // end in _exit/return from main, so the OS reclaims them.
@@ -26,6 +29,9 @@
 #if defined(DEVOURER_HAVE_PCIE)
 #include "PcieTransport.h"
 #include "pcie_env.h"
+#endif
+#if defined(DEVOURER_HAVE_SDIO)
+#include "SdioTransport.h"
 #endif
 
 struct OpenedRadio {
@@ -54,6 +60,23 @@ inline OpenedRadio open_radio_from_env(const std::shared_ptr<Logger> &logger,
 #else
     fprintf(stderr, "DEVOURER_PCIE_BDF=%s but this build has no PCIe "
                     "(configure with -DDEVOURER_PCIE=ON)\n", bdf);
+#endif
+    return r;
+  }
+  if (const char *path = std::getenv("DEVOURER_SDIO_DEV")) {
+#if defined(DEVOURER_HAVE_SDIO)
+    r.label = std::string("sdio ") + path;
+    auto t = devourer::SdioTransport::Open(path, logger);
+    if (!t) {
+      fprintf(stderr, "sdio open failed for %s (shim bound?)\n", path);
+      return r;
+    }
+    WiFiDriver wifi(logger);
+    r.dev = wifi.CreateRadioSdio(std::move(t), devourer_config_from_env());
+    if (!r.dev) fprintf(stderr, "no driver for the SDIO chip at %s\n", path);
+#else
+    fprintf(stderr, "DEVOURER_SDIO_DEV=%s but this build has no SDIO "
+                    "(configure with -DDEVOURER_SDIO=ON)\n", path);
 #endif
     return r;
   }

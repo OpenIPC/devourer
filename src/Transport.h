@@ -7,9 +7,11 @@
  *
  * Two planes, mirroring how the chips are built:
  *  - register plane: 8/16/32-bit accesses into the 0x0000..0xFFFF MAC/BB
- *    register space (USB: vendor control transfers; PCIe: BAR2 MMIO).
+ *    register space (USB: vendor control transfers; PCIe: BAR2 MMIO; SDIO:
+ *    CMD52/CMD53 on the MAC-register device id).
  *  - frame plane: TX submissions and the blocking RX delivery loop
- *    (USB: bulk endpoints; PCIe: 88xx buffer-descriptor DMA rings).
+ *    (USB: bulk endpoints; PCIe: 88xx buffer-descriptor DMA rings; SDIO: the
+ *    per-queue TX FIFO addresses and the interrupt-driven RX FIFO).
  *
  * hci_setup() is the rtw88-style pre-power hook: programming that must happen
  * before the power-on sequence each bring-up attempt (PCIe TRX ring
@@ -31,6 +33,16 @@ namespace devourer {
 constexpr int kUsbSpeedHigh = 3;  /* LIBUSB_SPEED_HIGH  (480 MBit/s) */
 constexpr int kUsbSpeedSuper = 4; /* LIBUSB_SPEED_SUPER (5 GBit/s)   */
 
+/* SDIO link facts (valid only on the SDIO transport). `uhs` is the vendor's
+ * "SD 3.0 bus mode": the host negotiated a UHS-I timing. */
+struct SdioLinkInfo {
+  bool valid = false;
+  uint16_t vendor = 0, device = 0;
+  uint32_t block_size = 0;
+  uint32_t clock_hz = 0;
+  bool uhs = false;
+};
+
 struct UsbLinkInfo {
   bool valid = false;    /* true only on the USB transport */
   int speed = 0;         /* libusb_speed numeric value */
@@ -44,6 +56,10 @@ public:
   virtual ~ITransport() = default;
 
   virtual bool is_usb() const = 0;
+  virtual bool is_sdio() const { return false; }
+  /* "usb" / "pcie" / "sdio" — for capability reporting, never for dispatch
+   * (gate on is_usb() / is_sdio()). */
+  virtual const char *bus_name() const { return is_usb() ? "usb" : "pcie"; }
 
   /* ---- register plane ---- */
   virtual uint8_t read8(uint16_t reg) = 0;
@@ -67,6 +83,29 @@ public:
   virtual uint32_t read32_wide(uint32_t addr) {
     return read32(static_cast<uint16_t>(addr));
   }
+
+  /* Byte access at a 32-bit address, and an N-byte read in one bus
+   * transaction. On SDIO the address is the vendor's domain form: 0x1025xxxx
+   * is the SDIO-local register block, 0x1026xxxx the MAC register space
+   * reached DIRECTLY by CMD52 (the power sequences need exactly that — once
+   * the MAC is off, only CMD52 still reaches it), and anything below 0x10000
+   * the ordinary register plane. Defaults forward to the 16-bit plane. */
+  virtual uint8_t read8_wide(uint32_t addr) {
+    return read8(static_cast<uint16_t>(addr));
+  }
+  virtual bool write8_wide(uint32_t addr, uint8_t v) {
+    return write8(static_cast<uint16_t>(addr), v);
+  }
+  virtual bool read_bytes_wide(uint32_t addr, uint8_t *p, size_t n) {
+    (void)addr; (void)p; (void)n;
+    return false;
+  }
+  /* The HAL's power sequence tells the transport which state the MAC is in.
+   * Only SDIO cares: with the MAC off its register space answers through the
+   * SDIO-local indirect window and CMD52 alone; with it on, CMD53 reaches the
+   * registers directly. The HAL calls this where the vendor flips
+   * halmac_state.mac_pwr / pwr_off_flow_flag. */
+  virtual void set_mac_power(bool on) { (void)on; }
 
   /* Checked indirect reads. Without an independent transfer status (MMIO),
    * an all-ones completion is ambiguous. USB can confirm it as data. */
@@ -98,6 +137,12 @@ public:
    * per stage. Per instance, never process-wide. 0 where the notion does
    * not apply (PCIe MMIO). */
   virtual uint64_t ctrl_xfers() const { return 0; }
+  /* Register transfers that failed, on a bus whose byte reads return a made-up
+   * zero when they do (SDIO: a CMD52 or CMD53 the host or card refused). A
+   * power sequence differences it over its own run, since a poll for a
+   * cleared bit cannot tell that zero from the register's. 0 where a failed
+   * access is reported some other way. */
+  virtual uint64_t io_errors() const { return 0; }
 
   /* ---- frame plane ---- */
   /* Fire-and-forget data TX (the send_packet hot path). `ep` is the USB
@@ -163,6 +208,7 @@ public:
    * when this is false. True on USB, which has no LTR. */
   virtual bool ltr_allowed() { return true; }
   virtual UsbLinkInfo usb_info() const { return {}; }
+  virtual SdioLinkInfo sdio_info() const { return {}; }
   virtual TxStats tx_stats() const { return {}; }
 };
 

@@ -50,6 +50,18 @@ constexpr uint32_t FW_HEADER_SIZE = 64;
 constexpr uint32_t FW_CHECKSUM_SIZE = 8;
 constexpr uint32_t FW_PACKET_SIZE = 8192;
 
+/* SDIO-local registers, in the vendor's 0x1025xxxx domain form
+ * (halmac_reg2.h); reached through the adapter's *_wide accessors. */
+constexpr uint32_t R8733_SDIO_FREE_TXPG = 0x10250020;
+constexpr uint32_t R8733_SDIO_HRPWM1 = 0x10250080;
+constexpr uint32_t R8733_SDIO_HSUS_CTRL = 0x10250086;
+/* MAC registers addressed directly by CMD52 — what the SDIO rows of the
+ * power sequence use once 0x0005[1] has switched the MAC off. */
+constexpr uint32_t SDIO_IOREG = 0x10260000;
+/* HALMAC_SDIO_CMD_ADDR_TXFF_HIGH: where a reserved-page (beacon-queue)
+ * write goes while DLFW has TXDMA_PQ_MAP's high queue mapped to HIGH. */
+constexpr uint8_t SDIO_TXFF_HIGH = 4;
+
 constexpr uint32_t DDMA_OWN = 1u << 31;
 constexpr uint32_t DDMA_CHECKSUM_EN = 1u << 29;
 constexpr uint32_t DDMA_CHECKSUM_STATUS = 1u << 27;
@@ -140,10 +152,40 @@ RegisterSnapshot Rtl8733bBringup::read_register_snapshot() {
   return snapshot;
 }
 
+bool Rtl8733bBringup::leave_sdio_suspend() {
+  /* leave_sdio_suspend_87xx. */
+  _device.rtw_write8_wide(
+      R8733_SDIO_HSUS_CTRL,
+      static_cast<uint8_t>(_device.rtw_read8_wide(R8733_SDIO_HSUS_CTRL) &
+                           ~0x01u));
+  bool ready = false;
+  for (unsigned count = 10000; count != 0; --count) {
+    if (_device.rtw_read8_wide(R8733_SDIO_HSUS_CTRL) & 0x02) {
+      ready = true;
+      break;
+    }
+  }
+  if (!ready) {
+    _logger->error("RTL8733B SDIO: device never left bus suspend "
+                   "(HSUS_CTRL=0x{:02x})",
+                   _device.rtw_read8_wide(R8733_SDIO_HSUS_CTRL));
+    return false;
+  }
+  const uint8_t opt = r8(R8733_HCI_OPT_CTRL + 2);
+  w8(R8733_HCI_OPT_CTRL + 2,
+     _device.sdio_info().uhs ? static_cast<uint8_t>(opt | (1u << 2))
+                             : static_cast<uint8_t>(opt & ~(1u << 2)));
+  return true;
+}
+
 void Rtl8733bBringup::pre_init_system_cfg() {
   w8(R8733_REG_ACCESS_CTRL, 0);
-  if (r8(R8733_SYS_CFG2 + 3) == 0x20)
+  if (_device.is_sdio()) {
+    if (!leave_sdio_suspend())
+      throw std::runtime_error("RTL8733BS did not leave SDIO suspend");
+  } else if (r8(R8733_SYS_CFG2 + 3) == 0x20) {
     w8(0xfe5b, static_cast<uint8_t>(r8(0xfe5b) | (1u << 4)));
+  }
 
   w32(R8733_PAD_CTRL1, r32(R8733_PAD_CTRL1) | (3u << 28));
   w32(R8733_LED_CFG, r32(R8733_LED_CFG) & ~(3u << 25));
@@ -169,7 +211,173 @@ void Rtl8733bBringup::init_system_cfg() {
   w8(R8733_SYS_SDIO_CTRL + 3, 0x04); // vendor Wi-Fi/BT PTA setup
 }
 
+/* card_en_flow_8733b, the rows whose interface mask includes SDIO. Entered
+ * with the transport in its MAC-off mode, so the plain register accesses
+ * below travel through the SDIO-local indirect window by CMD52 — the only
+ * path that works before the MAC is up. */
+bool Rtl8733bBringup::power_on_sdio() {
+  auto rmw = [this](uint32_t reg, uint8_t mask, uint8_t value) {
+    _device.rtw_write8_wide(
+        reg, static_cast<uint8_t>((_device.rtw_read8_wide(reg) & ~mask) |
+                                  (value & mask)));
+  };
+  auto poll = [this](uint32_t reg, uint8_t mask, uint8_t value) {
+    for (unsigned count = 5000; count != 0; --count) {
+      if ((_device.rtw_read8_wide(reg) & mask) == (value & mask))
+        return true;
+      delay_us(10);
+    }
+    return false;
+  };
+
+  /* A MAC left powered (a session that never ran its teardown) is taken
+   * down first: the enable flow below is only defined from card-disabled. */
+  const uint64_t io_errors_before = _device.io_errors();
+  if (r8(R8733_CR) != 0xea) {
+    _logger->info("RTL8733B SDIO: MAC found powered (CR=0x{:02x}), running "
+                  "card-disable first",
+                  r8(R8733_CR));
+    if (!power_off())
+      return false;
+  }
+  _device.set_mac_power(false);
+
+  if (r16(R8733_MCUFW_CTRL) == 0xc078) {
+    const uint8_t rpwm = _device.rtw_read8_wide(R8733_SDIO_HRPWM1);
+    _device.rtw_write8_wide(R8733_SDIO_HRPWM1,
+                            static_cast<uint8_t>((rpwm ^ 0x80) & 0x80));
+  }
+
+  // TRANS_CARDDIS_TO_CARDEMU
+  rmw(0x0005, (1u << 3) | (1u << 7), 0);
+  rmw(R8733_SDIO_HSUS_CTRL, 1u << 0, 0);
+  if (!poll(R8733_SDIO_HSUS_CTRL, 1u << 1, 1u << 1)) {
+    _logger->error("RTL8733B SDIO power: HSUS_CTRL[1] ready poll timed out");
+    return false;
+  }
+  // TRANS_CARDEMU_TO_ACT
+  if (!poll(0x0006, 1u << 1, 1u << 1)) {
+    _logger->error("RTL8733B SDIO power: 0x0006[1] ready poll timed out");
+    return false;
+  }
+  rmw(0x0006, 1u << 0, 1u << 0);
+  rmw(0x0005, 1u << 0, 1u << 0);
+  if (!poll(0x0005, 1u << 0, 0)) {
+    _logger->error("RTL8733B SDIO power: 0x0005[0] auto-clear timed out");
+    return false;
+  }
+  rmw(0x1002, 1u << 0, 1u << 0);
+  for (unsigned i = 0; i < 3; ++i) {
+    rmw(0x0002, 0x03, 0x00);
+    rmw(0x0002, 0x03, 0x03);
+  }
+  for (unsigned i = 0; i < 3; ++i) {
+    w8(0x001f, 0x00);
+    w8(0x0077, 0x00);
+    w8(0x001f, 0x87);
+    w8(0x0077, 0x87);
+  }
+  /* A refused CMD52 reads back as zero, which the auto-clear poll above
+   * cannot tell from the bit clearing, and a refused write leaves a row
+   * unapplied without any poll to notice. Either makes the sequence void. */
+  if (const uint64_t failed = _device.io_errors() - io_errors_before) {
+    _logger->error("RTL8733B SDIO power: {} register transfer(s) failed "
+                   "during card-enable",
+                   failed);
+    return false;
+  }
+  /* The vendor marks the MAC powered only after the whole flow has run. */
+  _device.set_mac_power(true);
+  return true;
+}
+
+/* card_dis_flow_8733b, SDIO rows. Runs entirely on CMD52: the vendor raises
+ * pwr_off_flow_flag before the first write. */
+bool Rtl8733bBringup::power_off_sdio() {
+  _device.set_mac_power(false);
+  const uint64_t io_errors_before = _device.io_errors();
+  auto rmw = [this](uint32_t reg, uint8_t mask, uint8_t value) {
+    _device.rtw_write8_wide(
+        reg, static_cast<uint8_t>((_device.rtw_read8_wide(reg) & ~mask) |
+                                  (value & mask)));
+  };
+  auto poll = [this](uint32_t reg, uint8_t mask, uint8_t value) {
+    for (unsigned count = 5000; count != 0; --count) {
+      if ((_device.rtw_read8_wide(reg) & mask) == (value & mask))
+        return true;
+      delay_us(10);
+    }
+    return false;
+  };
+
+  // TRANS_ACT_TO_CARDEMU_card_dis
+  for (unsigned i = 0; i < 2; ++i) {
+    w8(0x001f, 0x00);
+    w8(0x0077, 0x00);
+    w8(0x001f, 0x87);
+    w8(0x0077, 0x87);
+  }
+  w8(0x001f, 0x00);
+  w8(0x0077, 0x00);
+  for (unsigned i = 0; i < 2; ++i) {
+    rmw(0x0002, 0x03, 0x00);
+    rmw(0x0002, 0x03, 0x03);
+  }
+  rmw(0x0002, 0x03, 0x00);
+  rmw(0x0049, 1u << 3, 0);
+  rmw(0x0006, 1u << 0, 1u << 0);
+  rmw(0x0091, 1u << 2, 1u << 2);
+  rmw(SDIO_IOREG | 0x0005, 1u << 1, 1u << 1);
+  if (!poll(SDIO_IOREG | 0x0005, 1u << 1, 0)) {
+    _logger->error(
+        "RTL8733B SDIO power-off: active-to-card-emulation poll timed out");
+    return false;
+  }
+  // TRANS_CARDEMU_TO_CARDDIS
+  rmw(SDIO_IOREG | 0x0005, 1u << 3, 1u << 3);
+  rmw(SDIO_IOREG | 0x0006, 1u << 6, 0);
+  _device.rtw_write8_wide(SDIO_IOREG | 0x0007, 0x00);
+  rmw(SDIO_IOREG | 0x1004, 0x0f, 0x00);
+  rmw(SDIO_IOREG | 0x0024, 0x0f, 0x00);
+  rmw(SDIO_IOREG | 0x0025, 0xf0, 0x10);
+  rmw(SDIO_IOREG | 0x0021, 0xf0, 0x70);
+  rmw(R8733_SDIO_HSUS_CTRL, 1u << 0, 1u << 0);
+  if (!poll(R8733_SDIO_HSUS_CTRL, 1u << 1, 0)) {
+    _logger->error("RTL8733B SDIO power-off: bus-suspend poll timed out");
+    return false;
+  }
+  if (const uint64_t failed = _device.io_errors() - io_errors_before) {
+    _logger->error("RTL8733B SDIO power-off: {} register transfer(s) failed "
+                   "during card-disable",
+                   failed);
+    return false;
+  }
+  return true;
+}
+
 bool Rtl8733bBringup::power_on() {
+  if (_device.is_sdio()) {
+    /* The vendor's order on this bus is the same — pre-init, then the power
+     * switch — but pre-init's register traffic must use the MAC-off path. */
+    _device.set_mac_power(false);
+    pre_init_system_cfg();
+    if (!power_on_sdio()) {
+      _powered = false;
+      return false;
+    }
+    init_system_cfg();
+    _powered =
+        r8(R8733_CR) != 0xea && (r8(R8733_SYS_STATUS1 + 1) & 0x01) == 0;
+    if (_powered)
+      _logger->info(
+          "RTL8733B SDIO power: card active, CR=0x{:02x} SYS_STATUS1=0x{:08x}",
+          r8(R8733_CR), r32(R8733_SYS_STATUS1));
+    else
+      _logger->error("RTL8733B SDIO power: card NOT active, CR=0x{:02x} "
+                     "SYS_STATUS1=0x{:08x}",
+                     r8(R8733_CR), r32(R8733_SYS_STATUS1));
+    return _powered;
+  }
   pre_init_system_cfg();
 
   if (r16(R8733_MCUFW_CTRL) == 0xc078) {
@@ -243,6 +451,15 @@ bool Rtl8733bBringup::power_on() {
 }
 
 bool Rtl8733bBringup::power_off() {
+  if (_device.is_sdio()) {
+    const bool flow_ok = power_off_sdio();
+    _powered = false;
+    _checksum_ok = false;
+    _ready_ok = false;
+    const uint8_t cr = r8(R8733_CR);
+    _logger->info("RTL8733B SDIO power-off: flow={} CR=0x{:02x}", flow_ok, cr);
+    return flow_ok && cr == 0xea;
+  }
   auto rmw = [this](uint16_t reg, uint8_t mask, uint8_t value) {
     w8(reg, static_cast<uint8_t>((r8(reg) & ~mask) | (value & mask)));
   };
@@ -339,7 +556,7 @@ void Rtl8733bBringup::platform_reset() {
 bool Rtl8733bBringup::send_fw_page(uint16_t page, const uint8_t *data,
                                    uint32_t size) {
   std::vector<uint8_t> payload(data, data + size);
-  if (((size + TXDESC_SIZE) & 511u) == 0)
+  if (_device.is_usb() && ((size + TXDESC_SIZE) & 511u) == 0)
     payload.push_back(0); // vendor USB max-packet boundary workaround
 
   const uint8_t old_cr1 = r8(R8733_CR + 1);
@@ -355,11 +572,13 @@ bool Rtl8733bBringup::send_fw_page(uint16_t page, const uint8_t *data,
   std::vector<uint8_t> packet(TXDESC_SIZE + payload.size(), 0);
   std::memcpy(packet.data(), desc.data(), desc.size());
   std::memcpy(packet.data() + TXDESC_SIZE, payload.data(), payload.size());
-  const int sent = _device.bulk_send_sync_ep(
-      _device.first_bulk_out_ep(), packet.data(), packet.size(), 1000);
+  const uint8_t ep =
+      _device.is_sdio() ? SDIO_TXFF_HIGH : _device.first_bulk_out_ep();
+  const int sent =
+      _device.bulk_send_sync_ep(ep, packet.data(), packet.size(), 1000);
   bool ok = sent == static_cast<int>(packet.size());
   if (!ok)
-    _logger->error("RTL8733B DLFW: bulk OUT failed/short ({}/{})", sent,
+    _logger->error("RTL8733B DLFW: page write failed/short ({}/{})", sent,
                    packet.size());
   if (ok) {
     ok = false;
@@ -543,6 +762,14 @@ bool Rtl8733bBringup::download_firmware(const uint8_t *fw, size_t size) {
   w8(R8733_RQPN_CTRL_HLPQ + 3, 0x80);
   w8(R8733_BCN_CTRL,
      static_cast<uint8_t>((r8(R8733_BCN_CTRL) & ~(1u << 3)) | (1u << 4)));
+  if (_device.is_sdio()) {
+    /* The vendor reads the free-page counters here on SDIO and discards the
+     * result (halmac_fw_87xx.c, before pltfm_reset): the read is what
+     * matters to the chip's page accounting ahead of the download. */
+    uint8_t scratch[8];
+    _device.read_bytes_wide(R8733_SDIO_FREE_TXPG, scratch, 4);
+    _device.read_bytes_wide(R8733_SDIO_FREE_TXPG + 4, scratch + 4, 2);
+  }
   platform_reset();
 
   bool ok = start_dlfw(fw);

@@ -639,6 +639,29 @@ checks; `PACE_US` slows the producer for a part that cannot take 500 fps (the
 `tests/probe_resp_egress_tsf_check.sh` (`HWBEACON=1` for the hardware
 beacon). Numbers and the adversarial readings: `docs/stream-timing.md`.
 
+### SDIO DUTs: `sdio_*.sh`
+
+An SDIO part (the RTL8733BS) sits in an embedded board's SD slot, not on the
+bench host, so its harnesses run here and drive the board over ssh: `BOARD=`
+names it, `SSH=` replaces the ssh command (a control socket, a jump host).
+They signal only the processes they started, by recorded PID
+(`sdio_harness_lib.sh`), so another session's demos on the bench or the
+board are left alone. The board needs the cross-built demos and the shim module in `$BOARD_DIR`
+(default `/tmp/dvr`) and the function bound to the shim —
+`sdio_shim_bind.sh bind|restore|status`, the one script that runs on the
+board itself. Unbinding takes the board's Wi-Fi interface away, so reach it
+over a wired address.
+
+- `sdio_tx_onair.sh` — DUT transmits, one or more bench adapters decode;
+  per-rate delivery with repeats. Use two witnesses: an internal-antenna one
+  alone reads its own cliff at 64-QAM.
+- `sdio_rx_onair.sh` — a bench adapter transmits, the DUT decodes; exact hit
+  counts from one DUT session per burst.
+- `sdio_unclean_exit.sh` — SIGKILLs a session and checks that the next one
+  takes the recovery path and delivers inside the clean-start band.
+- `sdio_bench_onair.sh` — the README throughput metric, with the SDR here and
+  the flood there. Prints the idle occupancy beside every figure.
+
 ### `mt7612u_tsf_wrap.sh`: the MT7612U TSF read across the low-word wrap
 
 Wraps `bringup tsfwrap`, which is where the "two TSF halves are not latched"

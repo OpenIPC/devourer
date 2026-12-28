@@ -46,6 +46,7 @@ option(DEVOURER_KESTREL_8852C "RTL8852CU / 8832CU (Kestrel 11ax, G6)"           
 # rtlwifi-style own-bit descriptor DMA, a different engine.
 # OFF by default — libusb-only builds are bit-identical.
 option(DEVOURER_PCIE          "PCIe transport via vfio-pci, or for the RTL8822CE without an IOMMU (Linux; RTL8821CE, RTL8822BE, RTL8822CE, RTL8852BE, RTL8852CE)"  OFF)
+option(DEVOURER_SDIO          "SDIO transport via the devourer_sdio kernel shim (Linux; RTL8733BS)"  OFF)
 # MediaTek MT7612U / MT7662U — the first non-Realtek part. Compiles the
 # src/mt7612u subtree (its own C++ library with a C ABI, landed unwired in #412)
 # into libdevourer along with Mt7612uRadio, the IRadio backend WiFiDriver
@@ -129,6 +130,16 @@ if(NOT DEVOURER_JAGUAR1 AND NOT DEVOURER_JAGUAR2 AND NOT DEVOURER_JAGUAR3
         "/ DEVOURER_JAGUAR3_8822E / DEVOURER_8733B / DEVOURER_KESTREL_8852B "
         "/ DEVOURER_KESTREL_8852C / DEVOURER_MT7612U / DEVOURER_MT76X0U "
         "/ DEVOURER_MT7921.")
+endif()
+if(DEVOURER_SDIO)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "DEVOURER_SDIO=ON requires Linux (the devourer_sdio shim).")
+    endif()
+    if(NOT DEVOURER_8733B)
+        message(FATAL_ERROR
+            "DEVOURER_SDIO=ON requires DEVOURER_8733B=ON: the RTL8733BS is the "
+            "only part with an SDIO path, and it rides the RTL8733B HAL.")
+    endif()
 endif()
 if(DEVOURER_PCIE)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -502,6 +513,12 @@ if(DEVOURER_MT7921)
         src/mt7921/Mt7921Mapping.h src/mt7921/Mt7921PciIds.h
         src/mt7921/Bus.h src/mt7921/regs.h)
     target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_MT7921=1)
+endif()
+
+# --- SDIO transport (devourer_sdio shim; see src/SdioTransport.h) ---
+if(DEVOURER_SDIO)
+    target_sources(devourer PRIVATE src/SdioTransport.cpp src/SdioTransport.h)
+    target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_SDIO=1)
 endif()
 
 # --- PCIe transport (vfio-pci; see src/PcieTransport.h) ---
@@ -1941,6 +1958,15 @@ if(DEVOURER_8733B)
     )
     target_link_libraries(Rtl8733bEfuseSelftest PRIVATE devourer)
     add_test(NAME rtl8733b_efuse_parse COMMAND Rtl8733bEfuseSelftest)
+
+    # Device-free: the SDIO address arithmetic and the RTL8733BS TX page
+    # accounting are pure headers, so this runs on every platform whether or
+    # not DEVOURER_SDIO builds the Linux-only transport itself.
+    add_executable(SdioSelftest
+        tests/sdio_selftest.cpp
+    )
+    target_link_libraries(SdioSelftest PRIVATE devourer)
+    add_test(NAME sdio_addr_txgate COMMAND SdioSelftest)
 
     add_executable(Rtl8733bPhyTableSelftest
         tests/rtl8733b_phy_table_selftest.cpp

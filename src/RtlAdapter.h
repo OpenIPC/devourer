@@ -85,6 +85,11 @@ public:
              Logger_t logger, const devourer::DeviceConfig &cfg = {});
 
   bool is_usb() const { return _transport->is_usb(); }
+  bool is_sdio() const { return _transport->is_sdio(); }
+  const char *bus_name() const { return _transport->bus_name(); }
+  devourer::SdioLinkInfo sdio_info() const { return _transport->sdio_info(); }
+  /* ITransport::set_mac_power — no-op off SDIO. */
+  void set_mac_power(bool on) { _transport->set_mac_power(on); }
   /* Pre-power-on HCI programming (rtw88 rtw_hci_setup slot): PCIe TRX ring
    * registers; no-op on USB. Call per bring-up attempt, before power-on. */
   void hci_setup() { _transport->hci_setup(); }
@@ -96,6 +101,7 @@ public:
   bool write_batch_end() { return _transport->write_batch_end(); }
   void flush_writes() { _transport->flush_writes(); }
   uint64_t ctrl_xfers() const { return _transport->ctrl_xfers(); }
+  uint64_t io_errors() const { return _transport->io_errors(); }
 
   /* Kernel-style async RX: keep n_urbs concurrent bulk-IN transfers in flight
    * (USB) or reap the RX buffer-descriptor ring (PCIe), invoking
@@ -186,6 +192,13 @@ public:
   }
   uint32_t rtw_read32_wide(uint32_t addr) {
     return _transport->read32_wide(addr);
+  }
+  uint8_t rtw_read8_wide(uint32_t addr) { return _transport->read8_wide(addr); }
+  bool rtw_write8_wide(uint32_t addr, uint8_t value) {
+    return _transport->write8_wide(addr, value);
+  }
+  bool read_bytes_wide(uint32_t addr, uint8_t *p, size_t n) {
+    return _transport->read_bytes_wide(addr, p, n);
   }
   bool try_read32_wide(uint32_t addr, uint32_t &out) {
     return _transport->try_read32_wide(addr, out);

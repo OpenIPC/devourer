@@ -24,6 +24,7 @@ constexpr uint16_t kLogicalRfe = 0x0ca;
 constexpr uint16_t kLogicalVid = 0x100;
 constexpr uint16_t kLogicalPid = 0x102;
 constexpr uint16_t kLogicalMac = 0x108;
+constexpr uint16_t kLogicalMacSdio = 0x11a;
 constexpr uint16_t kExpectedId = 0x8129;
 
 /* HALMAC 87xx / RTL8733B normal-mode register plane. Values are transcribed
@@ -126,6 +127,20 @@ constexpr uint8_t kReservedBoundary = kTxPages - kReservedPages;
 constexpr uint8_t kQueuePages = 8;
 constexpr uint16_t kPublicPages =
     kReservedBoundary - 3 * kQueuePages - 1;
+/* SDIO (HALMAC_RQPN_SDIO_8733B / HALMAC_PG_NUM_SDIO_8733B, normal mode): the
+ * management queue rides the EXTRA DMA mapping, which therefore gets its own
+ * eight pages, taken from the public pool. */
+constexpr uint16_t kSdioPqMap = 0xc5a0;
+constexpr uint16_t kSdioPublicPages =
+    kReservedBoundary - 4 * kQueuePages - 1;
+/* rtl8733bs_ops.c: rxagg_dma_size 0x0f, rxagg_dma_timeout 0x03. Whatever the
+ * threshold, an aggregate is bounded by the 16 KiB RX FIFO, which is what the
+ * transport sizes its one-CMD53 read for. */
+constexpr uint16_t kSdioRxAgg8733b = 0x030f;
+/* SDIO-local registers, vendor 0x1025xxxx domain. */
+constexpr uint32_t kRegSdioTxCtrl = 0x10250000;
+constexpr uint32_t kRegSdioFreeTxpg = 0x10250020;
+constexpr uint32_t kRegSdioBusCtrl = 0x10250085;
 constexpr uint16_t kRxBoundary = 16384 - 256 - 1;
 constexpr uint32_t kRcrNormal = 0xe410220e;
 /* RX aggregates have to fit inside one bulk-IN URB: a vendor-default 20 KiB
@@ -170,6 +185,19 @@ bool EfuseInfo::mac_valid() const {
   const bool all_zero = std::all_of(mac.begin(), mac.end(),
                                     [](uint8_t b) { return b == 0x00; });
   return !all_ff && !all_zero && (mac[0] & 1u) == 0;
+}
+
+bool MacState::matches_normal_sdio() const {
+  return (pq_map & 0xfff0) == kSdioPqMap && (pq_map & (1u << 2)) != 0 &&
+         (rqpn_hlpq & 0x00ffffff) ==
+             ((static_cast<uint32_t>(kSdioPublicPages) << 16) |
+              (static_cast<uint32_t>(kQueuePages) << 8) | kQueuePages) &&
+         (rqpn_npq & 0x000000ff) == kQueuePages &&
+         ((rqpn_npq >> 16) & 0xff) == kQueuePages &&
+         reserved_boundary == kReservedBoundary &&
+         rx_boundary == kRxBoundary && cr == kMacTrxEnable &&
+         (rxdma_mode & 0x02) != 0 && rx_agg == kSdioRxAgg8733b &&
+         rcr == kRcrNormal && (ldpc_control & 0x0300u) == 0x0300u;
 }
 
 bool MacState::matches_normal_usb3out() const {
@@ -413,8 +441,12 @@ bool Halmac8733bMac::read_efuse(EfuseInfo &out) {
   out.id = le16(&out.logical[kLogicalId]);
   out.vid = le16(&out.logical[kLogicalVid]);
   out.pid = le16(&out.logical[kLogicalPid]);
-  std::copy_n(out.logical.begin() + kLogicalMac, out.mac.size(),
-              out.mac.begin());
+  /* The MAC address lives in the interface-specific EFUSE block:
+   * EEPROM_MAC_ADDR_8733BU vs EEPROM_MAC_ADDR_8733BS. The VID/PID fields are
+   * USB-block contents and mean nothing on SDIO. */
+  std::copy_n(out.logical.begin() +
+                  (_device.is_sdio() ? kLogicalMacSdio : kLogicalMac),
+              out.mac.size(), out.mac.begin());
   out.xtal = out.logical[kLogicalXtal];
   out.thermal = out.logical[kLogicalThermal];
   out.trx_path = out.logical[kLogicalTrxPath];
@@ -492,25 +524,33 @@ bool Halmac8733bMac::read_efuse(EfuseInfo &out) {
 }
 
 bool Halmac8733bMac::init_queues() {
+  const bool sdio = _device.is_sdio();
+  const uint16_t public_pages = sdio ? kSdioPublicPages : kPublicPages;
   _device.rtw_write32(
-      kRegRqpnHlpq, (static_cast<uint32_t>(kPublicPages) << 16) |
+      kRegRqpnHlpq, (static_cast<uint32_t>(public_pages) << 16) |
                         (static_cast<uint32_t>(kQueuePages) << 8) |
                         kQueuePages);
-  _device.rtw_write32(kRegRqpnNpq, kQueuePages);
+  _device.rtw_write32(
+      kRegRqpnNpq,
+      (sdio ? static_cast<uint32_t>(kQueuePages) << 16 : 0u) | kQueuePages);
   _device.rtw_write8(kRegRqpnHlpq + 3, 0x80);
 
   _device.rtw_write8(kRegDwbcn0Ctrl + 1, kReservedBoundary);
+  if (sdio) /* the vendor writes the (zero) high byte first on this bus */
+    _device.rtw_write8(kRegBcnqBoundary + 1, 0);
   _device.rtw_write8(kRegBcnqBoundary, kReservedBoundary);
   _device.rtw_write8(kRegBcnq2Boundary, kReservedBoundary);
   _device.rtw_write16(kRegRxBoundary, kRxBoundary);
 
-  uint8_t dwbcn = _device.rtw_read8(kRegDwbcn0Ctrl);
-  _device.rtw_write8(kRegDwbcn0Ctrl,
-                     static_cast<uint8_t>((dwbcn & 0x0f) | (3u << 4)));
-  _device.rtw_write8(
-      kRegTxdmaOffsetChk + 1,
-      static_cast<uint8_t>(_device.rtw_read8(kRegTxdmaOffsetChk + 1) |
-                           (1u << 1)));
+  if (!sdio) {
+    uint8_t dwbcn = _device.rtw_read8(kRegDwbcn0Ctrl);
+    _device.rtw_write8(kRegDwbcn0Ctrl,
+                       static_cast<uint8_t>((dwbcn & 0x0f) | (3u << 4)));
+    _device.rtw_write8(
+        kRegTxdmaOffsetChk + 1,
+        static_cast<uint8_t>(_device.rtw_read8(kRegTxdmaOffsetChk + 1) |
+                             (1u << 1)));
+  }
 
   _device.rtw_write32(kRegAutoLlt,
                       _device.rtw_read32(kRegAutoLlt) | (1u << 16));
@@ -526,6 +566,12 @@ bool Halmac8733bMac::init_queues() {
 }
 
 bool Halmac8733bMac::init_trx() {
+  if (_device.is_sdio()) {
+    _device.rtw_write16(kRegTxdmaPqMap, kSdioPqMap);
+    _device.rtw_write8(kRegCr, 0);
+    _device.rtw_write8(kRegCr, kMacTrxEnable);
+    return init_queues();
+  }
   if (_device.bulk_out_ep_count() != 3) {
     _logger->error("RTL8733B MAC: normal USB profile requires 3 bulk-OUT "
                    "endpoints, found {}",
@@ -721,6 +767,36 @@ void Halmac8733bMac::init_usb() {
   _device.rtw_write16(kRegRxdmaAgg, kUsbRxAgg8733b);
 }
 
+/* init_sdio_cfg_8733b, then the vendor's RX aggregation setup for this bus
+ * (cfg_sdio_rx_agg_87xx with the driver-defined threshold and the size limit
+ * enabled). */
+void Halmac8733bMac::init_sdio() {
+  (void)_device.rtw_read32_wide(kRegSdioFreeTxpg);
+  /* CMD_ERR_STOP_INT_EN | EN_MASK_TIMER | EN_RXDMA_MASK_INT | CMD53_TX_FORMAT
+   * cleared: the last selects the aggregation TX address format the
+   * transport uses. */
+  const uint32_t tx_ctrl = _device.rtw_read32_wide(kRegSdioTxCtrl) & 0xffffu;
+  _device.rtw_write32_wide(
+      kRegSdioTxCtrl,
+      tx_ctrl & ~((1u << 0) | (1u << 1) | (1u << 2) | (1u << 13)));
+  _device.rtw_write8_wide(
+      kRegSdioBusCtrl,
+      static_cast<uint8_t>(_device.rtw_read8_wide(kRegSdioBusCtrl) |
+                           (1u << 1))); // EN_RPT_TXCRC
+
+  const uint8_t agg_enable =
+      static_cast<uint8_t>(_device.rtw_read8(kRegTxdmaPqMap) | (1u << 2));
+  _device.rtw_write32(kRegRxdmaAgg,
+                      _device.rtw_read32(kRegRxdmaAgg) | (1u << 31));
+  _device.rtw_write32(kRegRxdmaAgg,
+                      _device.rtw_read32(kRegRxdmaAgg) | (1u << 29));
+  _device.rtw_write8(kRegTxdmaPqMap, agg_enable);
+  _device.rtw_write16(kRegRxdmaAgg, kSdioRxAgg8733b);
+  _device.rtw_write8(
+      kRegRxdmaMode,
+      static_cast<uint8_t>(_device.rtw_read8(kRegRxdmaMode) | (1u << 1)));
+}
+
 void Halmac8733bMac::program_mac(const std::array<uint8_t, 6> &mac) {
   _device.rtw_write32(kRegMacId, le32(mac.data()));
   _device.rtw_write16(kRegMacId + 4, le16(mac.data() + 4));
@@ -753,7 +829,10 @@ bool Halmac8733bMac::initialize(const EfuseInfo &efuse) {
   init_protocol();
   init_edca();
   init_wmac();
-  init_usb();
+  if (_device.is_sdio())
+    init_sdio();
+  else
+    init_usb();
   program_mac(efuse.mac);
 
   /* REG_BF_TIMEOUT_EN 0x1430[9:8] (VHT/HT LDPC global enables) stays at the
@@ -771,7 +850,9 @@ bool Halmac8733bMac::initialize(const EfuseInfo &efuse) {
   const bool mac_matches =
       _device.rtw_read32(kRegMacId) == le32(efuse.mac.data()) &&
       _device.rtw_read16(kRegMacId + 4) == le16(efuse.mac.data() + 4);
-  if (!state.matches_normal_usb3out() || !mac_matches) {
+  const bool profile_ok = _device.is_sdio() ? state.matches_normal_sdio()
+                                            : state.matches_normal_usb3out();
+  if (!profile_ok || !mac_matches) {
     _logger->error(
         "RTL8733B MAC: readback mismatch pq=0x{:04x} hlpq=0x{:08x} "
         "npq=0x{:08x} bdny=0x{:02x} rxbdny=0x{:04x} CR=0x{:02x} "
@@ -788,7 +869,8 @@ bool Halmac8733bMac::initialize(const EfuseInfo &efuse) {
       "RTL8733B MAC: initialized pq=0x{:04x} boundary={} public={} "
       "RXDMA=0x{:02x} RXAGG=0x{:04x} RCR=0x{:08x} "
       "LDPC_EN=0x{:04x}",
-      state.pq_map, state.reserved_boundary, kPublicPages, state.rxdma_mode,
+      state.pq_map, state.reserved_boundary,
+      _device.is_sdio() ? kSdioPublicPages : kPublicPages, state.rxdma_mode,
       state.rx_agg, state.rcr, ldpc_ctrl);
   return true;
 }

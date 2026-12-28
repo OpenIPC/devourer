@@ -100,6 +100,7 @@ struct MacState {
   uint16_t ldpc_control = 0;
 
   bool matches_normal_usb3out() const;
+  bool matches_normal_sdio() const;
 };
 
 struct AckTimeoutState {
@@ -175,6 +176,7 @@ private:
   void init_edca();
   void init_wmac();
   void init_usb();
+  void init_sdio();
   void program_mac(const std::array<uint8_t, 6> &mac);
 
   RtlAdapter _device;

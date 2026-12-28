@@ -1,0 +1,8 @@
+# Kbuild outputs of an in-place module build.
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+modules.order
+Module.symvers

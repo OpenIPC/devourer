@@ -137,6 +137,12 @@ public:
    * per stage. Per instance, never process-wide. 0 where the notion does
    * not apply (PCIe MMIO). */
   virtual uint64_t ctrl_xfers() const { return 0; }
+  /* Register transfers that failed, on a bus whose byte reads return a made-up
+   * zero when they do (SDIO: a CMD52 or CMD53 the host or card refused). A
+   * power sequence differences it over its own run, since a poll for a
+   * cleared bit cannot tell that zero from the register's. 0 where a failed
+   * access is reported some other way. */
+  virtual uint64_t io_errors() const { return 0; }
 
   /* ---- frame plane ---- */
   /* Fire-and-forget data TX (the send_packet hot path). `ep` is the USB

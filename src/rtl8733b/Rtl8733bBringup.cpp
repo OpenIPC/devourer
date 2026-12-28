@@ -232,6 +232,7 @@ bool Rtl8733bBringup::power_on_sdio() {
 
   /* A MAC left powered (a session that never ran its teardown) is taken
    * down first: the enable flow below is only defined from card-disabled. */
+  const uint64_t io_errors_before = _device.io_errors();
   if (r8(R8733_CR) != 0xea) {
     _logger->info("RTL8733B SDIO: MAC found powered (CR=0x{:02x}), running "
                   "card-disable first",
@@ -276,6 +277,15 @@ bool Rtl8733bBringup::power_on_sdio() {
     w8(0x001f, 0x87);
     w8(0x0077, 0x87);
   }
+  /* A refused CMD52 reads back as zero, which the auto-clear poll above
+   * cannot tell from the bit clearing, and a refused write leaves a row
+   * unapplied without any poll to notice. Either makes the sequence void. */
+  if (const uint64_t failed = _device.io_errors() - io_errors_before) {
+    _logger->error("RTL8733B SDIO power: {} register transfer(s) failed "
+                   "during card-enable",
+                   failed);
+    return false;
+  }
   /* The vendor marks the MAC powered only after the whole flow has run. */
   _device.set_mac_power(true);
   return true;
@@ -285,6 +295,7 @@ bool Rtl8733bBringup::power_on_sdio() {
  * pwr_off_flow_flag before the first write. */
 bool Rtl8733bBringup::power_off_sdio() {
   _device.set_mac_power(false);
+  const uint64_t io_errors_before = _device.io_errors();
   auto rmw = [this](uint32_t reg, uint8_t mask, uint8_t value) {
     _device.rtw_write8_wide(
         reg, static_cast<uint8_t>((_device.rtw_read8_wide(reg) & ~mask) |
@@ -335,6 +346,12 @@ bool Rtl8733bBringup::power_off_sdio() {
     _logger->error("RTL8733B SDIO power-off: bus-suspend poll timed out");
     return false;
   }
+  if (const uint64_t failed = _device.io_errors() - io_errors_before) {
+    _logger->error("RTL8733B SDIO power-off: {} register transfer(s) failed "
+                   "during card-disable",
+                   failed);
+    return false;
+  }
   return true;
 }
 
@@ -349,14 +366,16 @@ bool Rtl8733bBringup::power_on() {
       return false;
     }
     init_system_cfg();
-    _powered = r8(R8733_CR) != 0xea;
+    _powered =
+        r8(R8733_CR) != 0xea && (r8(R8733_SYS_STATUS1 + 1) & 0x01) == 0;
     if (_powered)
       _logger->info(
           "RTL8733B SDIO power: card active, CR=0x{:02x} SYS_STATUS1=0x{:08x}",
           r8(R8733_CR), r32(R8733_SYS_STATUS1));
     else
-      _logger->error("RTL8733B SDIO power: card NOT active, CR=0x{:02x}",
-                     r8(R8733_CR));
+      _logger->error("RTL8733B SDIO power: card NOT active, CR=0x{:02x} "
+                     "SYS_STATUS1=0x{:08x}",
+                     r8(R8733_CR), r32(R8733_SYS_STATUS1));
     return _powered;
   }
   pre_init_system_cfg();

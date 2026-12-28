@@ -116,6 +116,7 @@ public:
   bool read_bytes_wide(uint32_t addr, uint8_t *p, size_t n) override;
   void set_mac_power(bool on) override { _mac_on.store(on); }
   uint64_t ctrl_xfers() const override { return _xfers.load(); }
+  uint64_t io_errors() const override { return _io_errors.load(); }
 
   /* ---- frame plane ---- */
   bool tx_async(uint8_t ep, uint8_t *buf, size_t len,

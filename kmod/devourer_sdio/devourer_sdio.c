@@ -11,6 +11,7 @@
  * claimed USB interface gives.
  */
 #include <linux/fs.h>
+#include <linux/kref.h>
 #include <linux/miscdevice.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
@@ -24,7 +25,15 @@
 
 #include "devourer_sdio_uapi.h"
 
+/*
+ * Lifetime: the state outlives the SDIO function. Unbinding the driver or
+ * pulling the card does not revoke a file descriptor that is already open, so
+ * the probe holds one reference and every open file another, and the memory
+ * goes when the last of them does. After remove, `gone` is set and `func` is
+ * never touched again; both are read under `lock`.
+ */
 struct dvr_sdio_dev {
+	struct kref ref;
 	struct sdio_func *func;
 	struct miscdevice misc;
 	char name[24];
@@ -39,6 +48,14 @@ struct dvr_sdio_dev {
 	u64 irq_count;
 	u64 irq_seen;
 };
+
+static void dvr_sdio_free(struct kref *ref)
+{
+	struct dvr_sdio_dev *d = container_of(ref, struct dvr_sdio_dev, ref);
+
+	kfree(d->bounce);
+	kfree(d);
+}
 
 static void dvr_sdio_irq(struct sdio_func *func)
 {
@@ -241,10 +258,12 @@ static int dvr_sdio_open(struct inode *inode, struct file *file)
 	struct dvr_sdio_dev *d =
 		container_of(file->private_data, struct dvr_sdio_dev, misc);
 
-	if (d->gone)
-		return -ENODEV;
+	/* misc_open() calls this under the misc mutex that misc_deregister()
+	 * takes, and remove deregisters before it drops the probe reference, so
+	 * `d` is alive here. */
 	if (test_and_set_bit(0, &d->open_bit))
 		return -EBUSY;
+	kref_get(&d->ref);
 	return 0;
 }
 
@@ -258,6 +277,7 @@ static int dvr_sdio_release(struct inode *inode, struct file *file)
 		dvr_sdio_irq_detach(d);
 	mutex_unlock(&d->lock);
 	clear_bit(0, &d->open_bit);
+	kref_put(&d->ref, dvr_sdio_free);
 	return 0;
 }
 
@@ -267,7 +287,6 @@ static const struct file_operations dvr_sdio_fops = {
 	.release = dvr_sdio_release,
 	.unlocked_ioctl = dvr_sdio_ioctl,
 	.compat_ioctl = dvr_sdio_ioctl,
-	.llseek = no_llseek,
 };
 
 static int dvr_sdio_probe(struct sdio_func *func,
@@ -276,12 +295,15 @@ static int dvr_sdio_probe(struct sdio_func *func,
 	struct dvr_sdio_dev *d;
 	int err;
 
-	d = devm_kzalloc(&func->dev, sizeof(*d), GFP_KERNEL);
+	d = kzalloc(sizeof(*d), GFP_KERNEL);
 	if (!d)
 		return -ENOMEM;
-	d->bounce = devm_kmalloc(&func->dev, DVR_SDIO_MAX_XFER, GFP_KERNEL);
-	if (!d->bounce)
-		return -ENOMEM;
+	kref_init(&d->ref);
+	d->bounce = kmalloc(DVR_SDIO_MAX_XFER, GFP_KERNEL);
+	if (!d->bounce) {
+		err = -ENOMEM;
+		goto err_put;
+	}
 	d->func = func;
 	mutex_init(&d->lock);
 	init_waitqueue_head(&d->irq_wq);
@@ -294,7 +316,7 @@ static int dvr_sdio_probe(struct sdio_func *func,
 	sdio_release_host(func);
 	if (err) {
 		dev_err(&func->dev, "enable/blocksize failed: %d\n", err);
-		return err;
+		goto err_put;
 	}
 
 	snprintf(d->name, sizeof(d->name), "devourer_sdio%u",
@@ -308,12 +330,17 @@ static int dvr_sdio_probe(struct sdio_func *func,
 		sdio_claim_host(func);
 		sdio_disable_func(func);
 		sdio_release_host(func);
-		return err;
+		goto err_put;
 	}
 	dev_info(&func->dev, "%04x:%04x fn%u as /dev/%s (blk %u, %u Hz)\n",
 		 func->vendor, func->device, func->num, d->name,
 		 func->cur_blksize, func->card->host->ios.clock);
 	return 0;
+
+err_put:
+	sdio_set_drvdata(func, NULL);
+	kref_put(&d->ref, dvr_sdio_free);
+	return err;
 }
 
 static void dvr_sdio_remove(struct sdio_func *func)
@@ -330,6 +357,8 @@ static void dvr_sdio_remove(struct sdio_func *func)
 	sdio_claim_host(func);
 	sdio_disable_func(func);
 	sdio_release_host(func);
+	sdio_set_drvdata(func, NULL);
+	kref_put(&d->ref, dvr_sdio_free);
 }
 
 static const struct sdio_device_id dvr_sdio_ids[] = {

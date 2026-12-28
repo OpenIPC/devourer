@@ -644,7 +644,9 @@ beacon). Numbers and the adversarial readings: `docs/stream-timing.md`.
 An SDIO part (the RTL8733BS) sits in an embedded board's SD slot, not on the
 bench host, so its harnesses run here and drive the board over ssh: `BOARD=`
 names it, `SSH=` replaces the ssh command (a control socket, a jump host).
-The board needs the cross-built demos and the shim module in `$BOARD_DIR`
+They signal only the processes they started, by recorded PID
+(`sdio_harness_lib.sh`), so another session's demos on the bench or the
+board are left alone. The board needs the cross-built demos and the shim module in `$BOARD_DIR`
 (default `/tmp/dvr`) and the function bound to the shim —
 `sdio_shim_bind.sh bind|restore|status`, the one script that runs on the
 board itself. Unbinding takes the board's Wi-Fi interface away, so reach it

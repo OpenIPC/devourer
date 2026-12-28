@@ -31,13 +31,15 @@ SUDO="${SUDO-sudo}"
 SSH="${SSH:-ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR}"
 
 mkdir -p "$OUT"
+# shellcheck source=tests/sdio_harness_lib.sh
+. "$HERE/sdio_harness_lib.sh"
 : > "$OUT/results.tsv"
 
 SSHPID=""
 cleanup() {
-  $SSH "$BOARD" 'killall -q -INT rxdemo' 2>/dev/null
-  [ -n "$SSHPID" ] && wait "$SSHPID" 2>/dev/null
-  $SUDO pkill -x txdemo 2>/dev/null
+  remote_signal rx INT
+  [ -n "$SSHPID" ] && wait_bounded "$SSHPID" 15
+  local_signal tx INT
 }
 trap cleanup EXIT INT TERM
 
@@ -56,8 +58,8 @@ fi
 # every probe a full SDIO bring-up and teardown as well.
 probe() { # $1=rate $2=frames $3=tag -> "<submitted> <hits> <malformed>"
   local rate="$1" frames="$2" tag="$3" sent hit bad
-  $SSH "$BOARD" "cd $BOARD_DIR && DEVOURER_SDIO_DEV=$SDIO_DEV DEVOURER_CHANNEL=$CH \
-      $rx_bw_env DEVOURER_LOG_LEVEL=info ./rxdemo" \
+  $SSH "$BOARD" "$(remote_cmd rx DEVOURER_SDIO_DEV="$SDIO_DEV" \
+      DEVOURER_CHANNEL="$CH" $rx_bw_env DEVOURER_LOG_LEVEL=info ./rxdemo)" \
     > "$OUT/rx_$tag.jsonl" 2> "$OUT/rx_$tag.err" &
   SSHPID=$!
   sleep 8
@@ -66,14 +68,15 @@ probe() { # $1=rate $2=frames $3=tag -> "<submitted> <hits> <malformed>"
     echo "0 0 0"
     return
   fi
-  $SUDO env DEVOURER_VID="0x${TX%:*}" DEVOURER_PID="0x${TX#*:}" \
+  local_run tx env DEVOURER_VID="0x${TX%:*}" DEVOURER_PID="0x${TX#*:}" \
     DEVOURER_CHANNEL="$CH" $tx_bw_env DEVOURER_TX_RATE="$rate" \
     DEVOURER_TX_GAP_US="$GAP_US" DEVOURER_TX_FRAMES="$frames" \
     DEVOURER_LOG_LEVEL=warn timeout --signal=INT 120 "$TXDEMO" \
     > "$OUT/tx_$tag.jsonl" 2> "$OUT/tx_$tag.err"
   sleep 1
-  $SSH "$BOARD" 'killall -q -INT rxdemo'
-  wait "$SSHPID" 2>/dev/null
+  remote_signal rx INT
+  wait_bounded "$SSHPID" 15 ||
+    echo "DUT rxdemo did not stop on SIGINT — $tag is not a clean session" >&2
   SSHPID=""
   # tx.frame is only printed for the first frames; the frame bound is the
   # count once any were accepted.

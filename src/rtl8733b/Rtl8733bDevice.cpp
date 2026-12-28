@@ -46,6 +46,9 @@ Rtl8733bDevice::~Rtl8733bDevice() {
 void Rtl8733bDevice::bring_up_to_phy() {
   if (_phy_ready)
     return;
+  /* The queues are about to be reset: credits counted against the last
+   * session's pages say nothing about this one's. */
+  _sdio_fs = {};
   if (!_firmware_ready) {
     _chip = _bringup.read_chip_info();
     if (!_chip.matches())
@@ -673,6 +676,9 @@ bool Rtl8733bDevice::send_packet(const uint8_t *packet, size_t length) {
   if (sent != static_cast<int>(usb_frame.size())) {
     _logger->error("RTL8733B TX failed/short on EP 0x{:02x}: {}/{}", endpoint,
                    sent, usb_frame.size());
+    /* Whether a refused write took pages is unknowable from here; drop the
+     * shadow so the next frame asks the chip. */
+    _sdio_fs = {};
     return false;
   }
   if (_tx_submits.fetch_add(1) == 0) {

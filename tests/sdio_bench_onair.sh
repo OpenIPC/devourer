@@ -27,10 +27,12 @@ SUDO="${SUDO-sudo}"
 SSH="${SSH:-ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR}"
 
 mkdir -p "$OUT"
+# shellcheck source=tests/sdio_harness_lib.sh
+. "$HERE/sdio_harness_lib.sh"
 SSHPID=""
 stop_flood() {
-  $SSH "$BOARD" 'killall -q -INT txdemo' 2>/dev/null
-  [ -n "$SSHPID" ] && wait "$SSHPID" 2>/dev/null
+  remote_signal tx INT
+  [ -n "$SSHPID" ] && wait_bounded "$SSHPID" 15
   SSHPID=""
 }
 trap stop_flood EXIT INT TERM
@@ -54,9 +56,10 @@ for b in $BANDS; do
   read -r idle _ _ <<<"$(duty "$freq" "$floor")"
   line=""
   for r in $(seq 1 "$REPS"); do
-    $SSH "$BOARD" "cd $BOARD_DIR && DEVOURER_SDIO_DEV=$SDIO_DEV DEVOURER_CHANNEL=$ch \
-        DEVOURER_TX_RATE=MCS$MCS/20 DEVOURER_TX_PAYLOAD_BYTES=$SIZE \
-        DEVOURER_TX_GAP_US=0 DEVOURER_LOG_LEVEL=warn DEVOURER_EVENTS=off ./txdemo" \
+    $SSH "$BOARD" "$(remote_cmd tx DEVOURER_SDIO_DEV="$SDIO_DEV" \
+        DEVOURER_CHANNEL="$ch" DEVOURER_TX_RATE="MCS$MCS/20" \
+        DEVOURER_TX_PAYLOAD_BYTES="$SIZE" DEVOURER_TX_GAP_US=0 \
+        DEVOURER_LOG_LEVEL=warn DEVOURER_EVENTS=off ./txdemo)" \
       > /dev/null 2> "$OUT/tx_${ch}_$r.err" &
     SSHPID=$!
     sleep 8

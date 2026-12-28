@@ -34,11 +34,13 @@ SSH="${SSH:-ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR}"
 RECOVERY_MARK="MAC found powered"
 
 mkdir -p "$OUT"
+# shellcheck source=tests/sdio_harness_lib.sh
+. "$HERE/sdio_harness_lib.sh"
 SSHPID=""
 cleanup() {
-  $SSH "$BOARD" 'killall -q -INT rxdemo' 2>/dev/null
-  [ -n "$SSHPID" ] && wait "$SSHPID" 2>/dev/null
-  $SUDO pkill -x txdemo 2>/dev/null
+  remote_signal rx INT
+  [ -n "$SSHPID" ] && wait_bounded "$SSHPID" 15
+  local_signal tx INT
 }
 trap cleanup EXIT INT TERM
 
@@ -47,8 +49,8 @@ $SSH "$BOARD" "test -x $BOARD_DIR/rxdemo && test -c $SDIO_DEV" ||
   { echo "board not ready: need $BOARD_DIR/rxdemo and $SDIO_DEV" >&2; exit 2; }
 
 start_rx() { # $1=tag
-  $SSH "$BOARD" "cd $BOARD_DIR && DEVOURER_SDIO_DEV=$SDIO_DEV DEVOURER_CHANNEL=$CH \
-      DEVOURER_LOG_LEVEL=info ./rxdemo" \
+  $SSH "$BOARD" "$(remote_cmd rx DEVOURER_SDIO_DEV="$SDIO_DEV" \
+      DEVOURER_CHANNEL="$CH" DEVOURER_LOG_LEVEL=info ./rxdemo)" \
     > "$OUT/rx_$1.jsonl" 2> "$OUT/rx_$1.err" &
   SSHPID=$!
   sleep 8
@@ -63,14 +65,19 @@ probe() { # $1=tag -> "<hits> <recovered 0|1>"
     echo "-1 0"
     return
   fi
-  $SUDO env DEVOURER_VID="0x${TX%:*}" DEVOURER_PID="0x${TX#*:}" \
+  local_run tx env DEVOURER_VID="0x${TX%:*}" DEVOURER_PID="0x${TX#*:}" \
     DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE="$RATE" DEVOURER_TX_GAP_US=2000 \
     DEVOURER_TX_FRAMES="$FRAMES" DEVOURER_LOG_LEVEL=warn \
     timeout --signal=INT 120 "$TXDEMO" \
     > "$OUT/tx_$tag.jsonl" 2> "$OUT/tx_$tag.err"
   sleep 1
-  $SSH "$BOARD" 'killall -q -INT rxdemo'
-  wait "$SSHPID" 2>/dev/null
+  remote_signal rx INT
+  if ! wait_bounded "$SSHPID" 15; then
+    echo "DUT rxdemo did not stop on SIGINT ($tag)" >&2
+    SSHPID=""
+    echo "-1 0"
+    return
+  fi
   SSHPID=""
   hit=$(grep -F '"ev":"rx.txhit"' "$OUT/rx_$tag.jsonl" | grep -F '"final":1' |
         grep -o '"hits":[0-9]*' | cut -d: -f2)
@@ -80,8 +87,12 @@ probe() { # $1=tag -> "<hits> <recovered 0|1>"
 
 kill_mid_session() { # $1=tag
   start_rx "$1" || { echo "ABORT: the session to be killed never came up" >&2; exit 1; }
-  $SSH "$BOARD" 'killall -q -KILL rxdemo'
-  wait "$SSHPID" 2>/dev/null
+  # No unclean session, no test: a kill that did not land must not be read
+  # as a recovery that was not needed.
+  remote_signal rx KILL ||
+    { echo "ABORT: could not SIGKILL the DUT session ($1)" >&2; exit 1; }
+  wait_bounded "$SSHPID" 15 ||
+    { echo "ABORT: the DUT session outlived its SIGKILL ($1)" >&2; exit 1; }
   SSHPID=""
 }
 

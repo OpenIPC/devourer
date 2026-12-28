@@ -45,13 +45,15 @@ SUDO="${SUDO-sudo}"
 SSH="${SSH:-ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR}"
 
 mkdir -p "$OUT"
+# shellcheck source=tests/sdio_harness_lib.sh
+. "$HERE/sdio_harness_lib.sh"
 : > "$OUT/results.tsv"
 
 RXPIDS=""
 cleanup() {
-  for p in $RXPIDS; do $SUDO kill "$p" 2>/dev/null; done
+  for w in $WITNESSES; do local_signal "witness_${w/:/_}" TERM; done
   # The board-side burst is bounded, but an interrupted run may have left one.
-  $SSH "$BOARD" 'killall -q txdemo' 2>/dev/null
+  remote_signal tx INT
   wait 2>/dev/null
 }
 trap cleanup EXIT INT TERM
@@ -69,7 +71,8 @@ fi
 
 for w in $WITNESSES; do
   log="$OUT/witness_${w/:/_}.jsonl"
-  $SUDO env DEVOURER_VID="0x${w%:*}" DEVOURER_PID="0x${w#*:}" DEVOURER_CHANNEL="$CH" \
+  local_run "witness_${w/:/_}" env DEVOURER_VID="0x${w%:*}" \
+    DEVOURER_PID="0x${w#*:}" DEVOURER_CHANNEL="$CH" \
     $rx_bw_env DEVOURER_RX_AGG_SA=canon DEVOURER_RX_ENERGY_MS=500 \
     DEVOURER_LOG_LEVEL=warn \
     "$RXDEMO" > "$log" 2> "$OUT/witness_${w/:/_}.err" &
@@ -91,10 +94,10 @@ probe() { # $1=rate $2=frames $3=tag
     log="$OUT/witness_${w/:/_}.jsonl"
     off0[$w]=$(stat -c%s "$log")
   done
-  $SSH "$BOARD" "cd $BOARD_DIR && DEVOURER_SDIO_DEV=$SDIO_DEV \
-      DEVOURER_CHANNEL=$CH $tx_bw_env DEVOURER_TX_RATE=$rate \
-      DEVOURER_TX_GAP_US=$GAP_US DEVOURER_TX_FRAMES=$frames \
-      DEVOURER_LOG_LEVEL=warn $EXTRA_TX_ENV timeout -s INT 120 ./txdemo" \
+  $SSH "$BOARD" "$(remote_cmd tx DEVOURER_SDIO_DEV="$SDIO_DEV" \
+      DEVOURER_CHANNEL="$CH" $tx_bw_env DEVOURER_TX_RATE="$rate" \
+      DEVOURER_TX_GAP_US="$GAP_US" DEVOURER_TX_FRAMES="$frames" \
+      DEVOURER_LOG_LEVEL=warn $EXTRA_TX_ENV timeout -s INT 120 ./txdemo)" \
     > "$OUT/tx_$tag.jsonl" 2> "$OUT/tx_$tag.err"
   sleep 1.5 # the witnesses' last 500 ms energy window
   # The transport's counter also counts the firmware-download writes of this

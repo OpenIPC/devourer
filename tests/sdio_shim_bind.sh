@@ -54,6 +54,35 @@ status() {
   ls /dev/devourer_sdio* 2>/dev/null || echo "shim dev: none"
 }
 
+load_vendor() {
+  loaded "$VENDOR_MOD" && return 0
+  modprobe "$VENDOR_MOD" 2>/dev/null ||
+    insmod "/lib/modules/$(uname -r)/extra/$VENDOR_MOD.ko"
+}
+
+wait_driver() { # $1=func $2=driver $3=tenths of a second
+  i=0
+  while [ "$(current_driver "$1")" != "$2" ]; do
+    i=$((i + 1))
+    [ "$i" -le "$3" ] || return 1
+    sleep 0.1
+  done
+}
+
+# bind took the vendor driver away and then could not put the shim in its
+# place: give the board its Wi-Fi back before reporting why.
+rollback_to_vendor() {
+  echo "ERROR: $1 — putting $VENDOR_DRV back" >&2
+  loaded "$SHIM_MOD" && rmmod "$SHIM_MOD" 2>/dev/null
+  if load_vendor && wait_driver "$FUNC" "$VENDOR_DRV" 50; then
+    ifup "$VENDOR_IF" 2>/dev/null || true
+    echo "rolled back: $VENDOR_DRV holds the function again" >&2
+  else
+    echo "ERROR: rollback failed too — the function has no driver (see dmesg)" >&2
+  fi
+  exit 1
+}
+
 case "${1:-status}" in
 status)
   status
@@ -79,13 +108,10 @@ bind)
   fi
   [ "$(current_driver "$FUNC")" = none ] ||
     die "function still held by $(current_driver "$FUNC")"
-  loaded "$SHIM_MOD" || insmod "$KO" || die "insmod $KO failed (vermagic?)"
-  i=0
-  while [ "$(current_driver "$FUNC")" != "$SHIM_MOD" ]; do
-    i=$((i + 1))
-    [ "$i" -le 20 ] || die "shim did not bind the function (see dmesg)"
-    sleep 0.1
-  done
+  loaded "$SHIM_MOD" || insmod "$KO" ||
+    rollback_to_vendor "insmod $KO failed (vermagic?)"
+  wait_driver "$FUNC" "$SHIM_MOD" 20 ||
+    rollback_to_vendor "shim did not bind the function (see dmesg)"
   status
   ;;
 restore)
@@ -93,17 +119,12 @@ restore)
   if loaded "$SHIM_MOD"; then
     rmmod "$SHIM_MOD" || die "cannot unload $SHIM_MOD (device still open?)"
   fi
-  if ! loaded "$VENDOR_MOD"; then
-    modprobe "$VENDOR_MOD" 2>/dev/null ||
-      insmod "/lib/modules/$(uname -r)/extra/$VENDOR_MOD.ko" ||
-      die "cannot load $VENDOR_MOD"
-  fi
-  i=0
-  while [ "$(current_driver "$FUNC")" != "$VENDOR_DRV" ]; do
-    i=$((i + 1))
-    [ "$i" -le 50 ] || die "vendor driver did not bind (see dmesg)"
-    sleep 0.1
-  done
+  # Nothing to fall back to here: the shim is not what the board wants to be
+  # left on, so a vendor module that will not load is reported as it is.
+  load_vendor ||
+    die "cannot load $VENDOR_MOD — the function has no driver (see dmesg)"
+  wait_driver "$FUNC" "$VENDOR_DRV" 50 ||
+    die "vendor driver did not bind — the function has no driver (see dmesg)"
   ifup "$VENDOR_IF" 2>/dev/null || true
   status
   ;;

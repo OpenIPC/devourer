@@ -101,6 +101,7 @@ public:
   bool write_batch_end() { return _transport->write_batch_end(); }
   void flush_writes() { _transport->flush_writes(); }
   uint64_t ctrl_xfers() const { return _transport->ctrl_xfers(); }
+  uint64_t io_errors() const { return _transport->io_errors(); }
 
   /* Kernel-style async RX: keep n_urbs concurrent bulk-IN transfers in flight
    * (USB) or reap the RX buffer-descriptor ring (PCIe), invoking

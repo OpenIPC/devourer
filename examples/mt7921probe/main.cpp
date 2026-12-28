@@ -424,21 +424,28 @@ bool order(PcieBus &bus, uint32_t cmd, uint32_t arg, int ms) {
   return ok && state == 1;
 }
 
+constexpr uint32_t kHeader = 44;
+/* Entries of 2 KiB that a block takes in the event ring, by its length: header, block and
+ * one word more. */
+constexpr uint32_t kEntriesPerBlock = (kHeader + 8192 + 4 + 2047) / 2048;
+
 struct Blocks { /* what the program streams, every word of it */
   uint32_t next = 0, nonce = 0;
   uint64_t good = 0, lost = 0, wrong = 0;
+  uint64_t taken() const { return good + lost + wrong; }
   void operator()(const uint8_t *p, size_t len) {
     const auto word = [&](size_t at) {
       uint32_t v;
       memcpy(&v, p + at, 4);
       return v;
     };
-    if (len < 44 + 8192 || p[28] != 0xed || p[32] != 0xf5) return; /* another event */
+    if (len < kHeader + 8192 || p[28] != 0xed || p[32] != 0xf5) return; /* another event */
     const uint32_t seq = word(36);
     bool ok = word(40) == nonce && word(44) == seq && word(44 + 8188) == ~seq;
     for (uint32_t k = 1; k < 2047 && ok; k++) ok = word(44 + 4 * k) == k;
     if (!ok) {
       wrong++;
+      next++;
       return;
     }
     lost += seq - next;
@@ -484,33 +491,57 @@ bool memory(PcieBus &bus, uint32_t seed) {
   return same;
 }
 
-/* `count` blocks (0: until a signal), for as long as they keep coming. */
+/* `count` blocks (0: until a signal), for as long as they keep coming.
+ * The program sends only what the ring has room for, which it is told in kMbRoom. The
+ * chip's memory is read only after the last block, or when the ring was looked at once more
+ * after 2 ms without one and was empty. On an MT7922 streams through a small ring, with
+ * that memory read all the time, have left the chip's internal bus dead (docs/mt7921.md,
+ * "Open"). */
 bool stream(PcieBus &bus, const Args &a, uint32_t count, uint32_t nonce,
             const std::string &kill) {
   Blocks b;
   b.nonce = nonce;
+  const uint32_t room = (a.events - 1) / kEntriesPerBlock; /* one entry always stays empty */
+  bus.poll_events([](const uint8_t *, size_t) {}); /* what the ROM left there */
   const uint32_t done = mailbox(bus, kMbDone);
+  bus.wr(kMailbox + kMbRoom, room);
   bus.wr(kMailbox + kMbArg, count);
   bus.wr(kMailbox + kMbCmd, 2);
   const int64_t t = now_us();
   bool over = false, asked = false;
-  for (int64_t came = t; !over && now_us() - came < 2000000;) {
+  uint64_t told = 0; /* blocks taken, as far as the program knows */
+  uint32_t looks = 0;  /* at the chip's memory */
+  int64_t longest = 0; /* round of this loop */
+  for (int64_t came = t, looked = t, last = t; !over && now_us() - came < 2000000;) {
+    const int64_t now = now_us(); /* before the look at the ring: this may be held up after it */
+    longest = std::max(longest, now - last);
+    last = now;
     if ((g_stop || now_us() - came > 1000000) && !asked) {
       asked = true;
       bus.wr(kMailbox + kMbStop, 1);
     }
-    over = mailbox(bus, kMbDone) == done + 1; /* before the look at the ring */
-    const uint64_t had = b.good + b.wrong;
+    const uint64_t had = b.taken();
     bus.poll_events(std::ref(b)); /* once round the ring at most */
-    if (b.good + b.wrong != had) came = now_us();
-    if (now_us() - t > 50000) die_at("stream", kill);
+    if (b.taken() != had) came = now_us();
+    if (b.taken() - told >= std::max(room / 4, 1u)) {
+      told = b.taken();
+      bus.wr(kMailbox + kMbRoom, static_cast<uint32_t>(told) + room);
+      came = now_us(); /* the program may have waited for this until now */
+    }
+    if (((count && b.taken() >= count) || now - came > 2000) && now - looked > 200) {
+      looked = now;
+      looks++;
+      over = mailbox(bus, kMbDone) == done + 1;
+    }
+    if (now - t > 50000) die_at("stream", kill);
   }
+  bus.poll_events(std::ref(b)); /* what came before it was over */
   const double s = (now_us() - t) / 1e6;
   const uint32_t sent = mailbox(bus, kMbSent), state = mailbox(bus, kMbState);
   printf("{\"ev\":\"mt.stream\",\"events\":%u,\"sent\":%u,\"good\":%llu,\"lost\":%llu,"
-         "\"wrong\":%llu,\"mb_s\":%.1f}\n",
+         "\"wrong\":%llu,\"mb_s\":%.1f,\"looks\":%u,\"longest_ms\":%.1f}\n",
          a.events, sent, (unsigned long long)b.good, (unsigned long long)b.lost,
-         (unsigned long long)b.wrong, b.good * 8192 / s / 1e6);
+         (unsigned long long)b.wrong, b.good * 8192 / s / 1e6, looks, longest / 1000.0);
   if (!over || state != 1) log('E', "program: the stream ended badly (%d, %u)", over, state);
   return over && state == 1 && b.good == sent && (!count || sent == count) && !b.lost &&
          !b.wrong;
@@ -522,7 +553,7 @@ bool run_program(ProbeBus &bus, Chip &chip, const Args &a, const std::string &ki
   die_at("rom", kill);
   const uint32_t entry = entry_of(chip);
   const uint32_t nonce = static_cast<uint32_t>(now_us()) | 1;
-  for (uint32_t at = 0; at <= kMbSent; at += 4) bus.wr(kMailbox + at, 0);
+  for (uint32_t at = 0; at <= kMbRoom; at += 4) bus.wr(kMailbox + at, 0);
   bus.wr(kMailbox + kMbNonce, nonce);
   const int64_t t = now_us();
   stage(kLoading);
@@ -558,7 +589,7 @@ bool run_program(ProbeBus &bus, Chip &chip, const Args &a, const std::string &ki
 int settle(PcieBus &bus, uint32_t at, uint64_t &packets) {
   const int64_t t = now_us();
   if (at == kRunning) {
-    /* It looks at this between two blocks, and a full ring holds it there: empty that. */
+    /* It looks at this between two blocks. Those under way still come. */
     bus.wr(kMailbox + kMbStop, 1);
     for (int64_t quiet = now_us(); now_us() - quiet < 20000 && now_us() - t < 2000000;) {
       const int n = bus.poll_events([](const uint8_t *, size_t) {});

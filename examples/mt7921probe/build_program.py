@@ -81,8 +81,9 @@ def main():
         with open(header, encoding='utf-8', newline='') as f:
             existing = f.read()
         check_without_assembler(existing, equ)
-        if not shutil.which(a.cross + 'as'):
-            print(f'program.h: constants and checksum are right; no {a.cross}as, so the code was not compared')
+        if not all(shutil.which(a.cross + tool) for tool in ('as', 'ld', 'objcopy')):
+            print(f'program.h: constants and checksum are right; no {a.cross}as, ld and objcopy, '
+                  'so the code was not compared')
             sys.exit(77)
     out = ['/* SPDX-License-Identifier: MIT */', '/* Licence text: LICENSE-MIT */',
            '/* Copyright (c) 2026 unstablerobotgf; portions Copyright (c) 2026 Luigi C. (BirriaSDR) */',

@@ -11,7 +11,11 @@
  *   1 SUM     MB_ARG words of DATA: sum = rotl(sum, 1) + word, to MB_RESULT
  *   2 STREAM  MB_ARG blocks of 8 KiB (0: until MB_STOP): word 0 the number, the last its
  *             complement, between them each word its place. Blocks sent: MB_SENT.
- *             It clears MB_STOP at its end, and gives up if no block leaves for some seconds
+ *             MB_ROOM: how many blocks the host has had room for since the start, those it
+ *             has taken and those its ring still holds. The program sends no more than that,
+ *             so its DMA never stands before a full ring. The host raises it as it goes.
+ *             It clears MB_STOP at its end, and gives up if no block may leave or none does
+ *             for some seconds
  * Build: build_program.py. */
 .equ MAILBOX, 0x00407c00      /* SYSRAM */
 .equ MAGIC, 0x454e4f44
@@ -30,10 +34,11 @@
 .equ MB_CMD, 0x0c
 .equ MB_ARG, 0x10
 .equ MB_DONE, 0x14
-.equ MB_STATE, 0x18           /* 4: a block did not leave, 6: the DMA engine was busy */
+.equ MB_STATE, 0x18           /* 4: no block left, or no room for one; 6: the DMA engine was busy */
 .equ MB_RESULT, 0x1c
 .equ MB_STOP, 0x20
 .equ MB_SENT, 0x24
+.equ MB_ROOM, 0x28
 
     .section .text.entry,"ax"
     .global _start
@@ -151,16 +156,20 @@ block:
 4:
     lwi $r0, [$fp + MB_STOP]
     bnez $r0, drain
+    lwi $r0, [$fp + MB_ARG]
+    beqz $r0, 5f
+    beq $r0, $r4, drain
+5:
     lwi $r0, [$r6 + 12]
-    bne $r0, $r1, 5f          /* at most three under way: this one's memory is free */
+    beq $r0, $r1, 9f          /* at most three under way: then this one's memory is free */
+    lwi $r0, [$fp + MB_ROOM]
+    sub $r0, $r0, $r4
+    bgtz $r0, 6f
+9:
     addi $r2, $r2, -1
     bnez $r2, 4b
     movi $r2, 4
     j stream_over
-5:
-    lwi $r0, [$fp + MB_ARG]
-    beqz $r0, 6f
-    beq $r0, $r4, drain
 6:
     slli $r0, $r5, 13
     load32 $r3, DATA

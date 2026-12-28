@@ -1394,6 +1394,8 @@ int main(int argc, char **argv) {
     static const uint8_t kRtap[10] = {0x00, 0x00, 0x0a, 0x00, 0x00,
                                       0x80, 0x00, 0x00, 0x08, 0x00};
     std::vector<uint8_t> f(kRtap, kRtap + sizeof(kRtap));
+    if (!noack && !(ra[0] & 1))
+      f[8] = 0x00; /* TX_FLAGS without NOACK: the MediaTek backends obey it */
     const uint8_t qos_hdr[26] = {
         0x88, 0x00, /* FC: QoS Data, no To/FromDS */
         0x00, 0x00, /* duration */

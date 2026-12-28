@@ -32,8 +32,8 @@ public:
   void stop() override;
   bool send_command(const uint8_t *buf, size_t len) override;
   bool send_firmware(const uint8_t *buf, size_t len) override;
-  bool send_frame(const uint32_t txd[8], const uint8_t *frame,
-                  size_t len) override;
+  bool send_frame(const uint32_t txd[8], const uint8_t *frame, size_t len,
+                  uint32_t tag) override;
   size_t frames_in_flight() const override { return _slots - _free.size(); }
   int poll(const RxFn &fn) override;
   void dump() override;
@@ -44,6 +44,7 @@ public:
   static bool map_fixed(uint32_t addr, uint32_t &off);
 
 private:
+  friend struct Mt7921BusTest;
   struct Desc {
     volatile uint32_t buf0, ctrl, buf1, info;
   };
@@ -94,6 +95,7 @@ private:
   size_t _slots = 0;
   std::vector<uint16_t> _free;
   std::vector<bool> _busy;
+  std::vector<uint32_t> _tag; /* of each slot in flight */
 };
 
 } /* namespace mt7921 */

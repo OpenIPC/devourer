@@ -277,7 +277,9 @@ struct DeviceConfig {
      * needs a nonzero value, as does any unicast link that relies on MAC
      * retransmission. On the MT7612U that includes the default 0: a default
      * session airs ACK-requested frames with 0 retries, not the initvals'
-     * 15 (31 over 2032 bytes). Inert on the 8814A die only (vendor
+     * 15 (31 over 2032 bytes). The MT7921 / MT7922 take 29 at most, per frame,
+     * and only for a frame whose radiotap has no NOACK flag and that comes from the
+     * chip's own address (docs/mt7921.md). Inert on the 8814A die only (vendor
      * DATA_RETRY_LIMIT=0 carve-out kept pending its bench). */
     int retry_limit = 0;
     /* env: DEVOURER_ACK_TIMEOUT_US — hardware ACK response window in µs
@@ -323,7 +325,8 @@ struct DeviceConfig {
      * Jaguar3 already puts DATA on BE whenever it has three endpoints
      * or is on PCIe (jaguar3/TxQueueMap.h). Unmeasured parts sharing that code (8814A,
      * 8821A, 8821C, two-endpoint adapters) log that it is not applied;
-     * other backends ignore it. AdapterCaps::tx_ac_lifetime_ok says whether
+     * the MT7921 has a best-effort queue too, without the lifetime, which it
+     * logs; other backends ignore it. AdapterCaps::tx_ac_lifetime_ok says whether
      * the lifetime reaches DATA on this adapter. Default off: descriptors and endpoints
      * unchanged. On the RTL8733B, DATA on BE keeps the BE queue's 3 ms TXOP
      * unless be_fast_retry is also set (a BE frame every ~3.3 ms was
@@ -360,6 +363,8 @@ struct DeviceConfig {
      * bring-up). It has no
      * be_fast_edca_th: it does not wait at a shallow queue (frames nobody
      * ACKs follow each other 19 + 9 x AIFSN us apart, plus the backoff).
+     * The MT7921 / MT7922 apply the same two, in the same steps, with data_on_be;
+     * on 2.4 GHz their SIFS is 10 us, so the AIFS is 6 us shorter there than asked.
      *  - be_aifs_us: BE's AIFS in microseconds, 0..255 (REG_EDCA_BE_PARAM
      *    0x0508 [7:0]; the vendor word has 43 = SIFS 16 + 3 slots of 9).
      *    An absolute value, for 20 MHz and wider: Jaguar3's narrowband
@@ -461,7 +466,8 @@ struct DeviceConfig {
      * `tx.report` events. The TX-side link sensor. On the HalMAC chips the
      * descriptor SW_DEFINE also carries a rotating 8-bit tag the report
      * echoes (per-frame correlation). Default off (descriptors
-     * byte-identical). Needs an RX loop to deliver the C2H reports. On the
+     * byte-identical). Needs an RX loop to deliver the C2H reports, except on the
+     * MT7921, whose reports come from TX-free events. On the
      * RTL8733B the reports exist only on a firmware the session itself loaded
      * — a running image reused across a card power cycle emits no C2H — so
      * that backend reloads the firmware at every bring-up.

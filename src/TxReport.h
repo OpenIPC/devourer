@@ -20,6 +20,10 @@
  *    SW_DEFINE low byte, so reports correlate to frames per-packet: the
  *    devices stamp a rotating tag into SW_DEFINE when tx.report is on.
  *
+ * The MT7921 / MT7922 have no CCX report. Their TX-free events are mapped onto the
+ * struct below (mt7921/Mt7921Mapping.h, `to_report`): state, bmc, data_retries,
+ * final_rate, and in sw_define a counter of the frames handed over.
+ *
  * Decode is header-only and pure; the devices emit the result as a
  * `tx.report` machine event (docs/logging.md) from their C2H RX sites. */
 
@@ -42,7 +46,8 @@ struct TxReport {
   uint8_t data_retries = 0; /* hardware retransmissions used (0 = first try) */
   uint8_t rts_retries = 0;  /* halmac only */
   uint16_t queue_time_raw = 0; /* Jaguar1: 256 µs units; halmac: raw fw units */
-  uint8_t final_rate = 0;  /* DESC_RATE* hw index of the final attempt */
+  uint8_t final_rate = 0;  /* DESC_RATE* hw index of the final attempt; of an HE
+                            * rate's 9-bit code the low 8 bits */
   uint8_t sw_define = 0;   /* halmac: descriptor SW_DEFINE byte-0 echo */
   uint8_t missed_rpt = 0;  /* halmac MISSED_RPT_NUM — bench-measured on the
                             * 8812CU: the fw stuffs a CONSTANT (4) here on
@@ -104,8 +109,8 @@ inline TxReport parse_ccx_halmac(const uint8_t *c2h, size_t len) {
 }
 
 /* Emit the `tx.report` machine event (schema: docs/logging.md). `fmt` names
- * the on-wire format ("8812" / "halmac"); sw_define/rts fields are
- * halmac-only and emitted only there. */
+ * the source ("8812" / "halmac" / "mt7921"); the tag is emitted for the last two,
+ * the rts and missed fields are halmac's. */
 inline void emit_tx_report(EventSink &sink, const TxReport &r,
                            const char *fmt) {
   Ev ev(sink, "tx.report");
@@ -125,6 +130,8 @@ inline void emit_tx_report(EventSink &sink, const TxReport &r,
     ev.f("tag", static_cast<unsigned>(r.sw_define))
         .f("rts_retries", static_cast<unsigned>(r.rts_retries))
         .f("missed", static_cast<unsigned>(r.missed_rpt));
+  else if (fmt[0] == 'm') /* mt7921 */
+    ev.f("tag", static_cast<unsigned>(r.sw_define));
 }
 
 } /* namespace devourer */

@@ -1,7 +1,9 @@
 #include "mt7921/Mt7921Radio.h"
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <span>
@@ -18,9 +20,12 @@ using namespace mt7921;
 namespace {
 
 constexpr size_t kRxQueue = 2048;       /* frames; ~40 ms at 50,000 a second */
-constexpr int64_t kSendWaitUs = 100000; /* for a free slot, then the send fails */
+constexpr int64_t kLeaveUs = 100000;    /* a frame leaves within this, */
+constexpr int64_t kLeavePerRetryUs = 15000; /* and this: 1500 B at 1M are 12.5 ms */
 constexpr int64_t kDrainUs = 200000;    /* Stop() waits this long for them */
 constexpr int kLostReads = 3;           /* chip ids of all ones in a row */
+constexpr size_t kMaxReports = 4096;    /* that the pump has not delivered */
+constexpr size_t kMaxFrame = 3836;       /* tried on air; PcieBus holds 4032 */
 constexpr int kStarts = 3;              /* mt76 starts over up to 10 times */
 
 /* linux-firmware's files, decompressed. A directory counts if it holds the
@@ -86,6 +91,8 @@ std::unique_lock<std::mutex> Mt7921Radio::lock_chip() {
 /* --- bring-up and tuning --------------------------------------------------- */
 
 void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
+  if (on_pump()) /* a Stop() would wait for this thread, and this for it */
+    throw std::runtime_error("MT7921: a TX report sink can't start the radio");
   std::lock_guard<std::mutex> life(_life_mu);
   if (for_rx && _rx_stop.load())
     return; /* a Stop() that is over already would leave the chip running */
@@ -126,6 +133,11 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
   if (!up)
     throw std::runtime_error("MT7921: bring-up failed; the log above names the "
                              "step");
+  attach(std::move(pcie), std::move(chip), channel);
+}
+
+void Mt7921Radio::attach(std::unique_ptr<Bus> bus, std::unique_ptr<Chip> chip,
+                         SelectedChannel channel) {
   if (_cfg.tuning.disable_cca)
     _logger->warn("MT7921: DEVOURER_DIS_CCA / tuning.disable_cca is not ported; "
                   "carrier sense stays ENABLED");
@@ -134,25 +146,86 @@ void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
     if (_rx_active.load(std::memory_order_relaxed) && f.len >= 10)
       _rx_q.push(to_attrib(f), f.data, f.len);
   };
+  _tries = 1 + static_cast<uint32_t>(std::clamp(
+                   _cfg.tx.retry_limit, 0, static_cast<int>(TX_TRIES_MAX) - 1));
+  if (_cfg.tx.retry_limit >= static_cast<int>(TX_TRIES_MAX))
+    _logger->warn("MT7921: tx.retry_limit={} is more than this backend sends; "
+                  "{} it is", _cfg.tx.retry_limit, TX_TRIES_MAX - 1);
+  _leave_us = kLeaveUs + (_tries - 1) * kLeavePerRetryUs;
+  if (_cfg.tx.ack_timeout_us != 128)
+    _logger->warn("MT7921: tx.ack_timeout_us={} is not applied; the chip keeps "
+                  "mt76's own", _cfg.tx.ack_timeout_us);
+  _reports.clear();
+  _reports_lost = 0;
+  chip->on_tx_done = [this](const TxDone &d) {
+    if (!(d.tag & kTagReport))
+      return;
+    if (_reports.size() < kMaxReports)
+      _reports.push_back(to_report(d));
+    else
+      _reports_lost++;
+  };
   const uint8_t *m = chip->mac();
   char mac[18];
   std::snprintf(mac, sizeof mac, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1],
                 m[2], m[3], m[4], m[5]);
   _logger->info("MT7921 up: chip {:04x} rev {:02x} MAC {}", chip->chip_id(),
                 chip->revision(), mac);
-  _bus = std::move(pcie);
+  _bus = std::move(bus);
   _chip = std::move(chip);
   _temp_known = false;
   _lost = false;
   _pump_stop = false;
   try {
     tune(channel, true);
+    if (_cfg.tx.data_on_be) {
+      const int us = _cfg.tx.be_aifs_us, cw = _cfg.tx.be_cw;
+      const uint32_t n = us < 0 ? 3 : be_aifsn(us), w = cw < 0 ? 15 : be_window(cw);
+      if (!_chip->set_be_access(n, w, cw < 0 ? 1023 : w))
+        throw std::runtime_error("MT7921: the BE queue's access was not set");
+      if (us > 16 + 9 * 15)
+        _logger->warn("MT7921: tx.be_aifs_us={} is over the 15 slots the chip takes", us);
+      _logger->info("MT7921: data on BE: AIFS SIFS + {} slots, window {} slots", n, w);
+    } else if (_cfg.tx.be_aifs_us >= 0 || _cfg.tx.be_cw >= 0) {
+      _logger->warn("MT7921: tx.be_aifs_us and be_cw need tx.data_on_be");
+    }
+    std::string idle;
+    for (const auto &[set, name] :
+         {std::pair{_cfg.tx.ac_lifetime_us != 0, "ac_lifetime_us"},
+          {_cfg.tx.be_fast_retry, "be_fast_retry"},
+          {_cfg.tx.be_fast_edca_th >= 0, "be_fast_edca_th"},
+          {_cfg.tx.response_rates >= 0, "response_rates"}})
+      if (set)
+        idle += (idle.empty() ? "tx." : ", tx.") + std::string(name);
+    if (!idle.empty())
+      _logger->warn("MT7921: not ported, so not applied: {}", idle);
+    if (_cfg.rx.ack_responder && !respond_as(_cfg.rx.ack_responder->data()))
+      throw std::runtime_error("MT7921: the ACK responder could not be armed");
     _pump = std::thread(&Mt7921Radio::pump_loop, this);
   } catch (...) {
     _chip.reset();
     _bus.reset();
     throw;
   }
+}
+
+/* Give what is queued the time to leave: as long as it gets shorter. A channel too
+ * busy to send on must not hold the radio here. */
+size_t Mt7921Radio::drain() {
+  size_t left = _bus->frames_in_flight();
+  for (int64_t end = now_us() + _leave_us; left;) {
+    const bool late = now_us() >= end; /* one more look: this thread may have slept */
+    const bool got = _chip->pump();
+    if (const size_t n = _bus->frames_in_flight(); n < left) {
+      left = n;
+      end = now_us() + _leave_us;
+    } else if (late) {
+      break;
+    } else if (!got) {
+      sleep_us(50);
+    }
+  }
+  return left;
 }
 
 void Mt7921Radio::tune(SelectedChannel c, bool first) {
@@ -163,17 +236,11 @@ void Mt7921Radio::tune(SelectedChannel c, bool first) {
   if (_lost.load())
     throw std::runtime_error("MT7921: the card no longer answers; Stop() first");
   /* What is queued belongs to the old channel, and the chip would send it on the
-   * new one. Wait as long as it gets shorter; a channel too busy to send on must
-   * not hold the radio there. */
-  size_t left = _bus ? _bus->frames_in_flight() : 0;
-  for (int64_t end = now_us() + kSendWaitUs; left && now_us() < end;) {
-    if (!_chip->pump())
-      sleep_us(50);
-    if (const size_t n = _bus->frames_in_flight(); n < left) {
-      left = n;
-      end = now_us() + kSendWaitUs;
-    }
-  }
+   * new one. */
+  const size_t left = drain();
+  if (left && g6)
+    throw std::runtime_error("MT7921: not changed to 6 GHz, where this radio can't "
+                             "send: " + std::to_string(left) + " frames are queued");
   if (left)
     _logger->warn("MT7921: channel changed with {} frames still queued", left);
   /* ChannelOffset, the Realtek convention: 1 = the primary is the lower half. */
@@ -200,14 +267,30 @@ SelectedChannel Mt7921Radio::GetSelectedChannel() {
 
 /* --- the pump -------------------------------------------------------------- */
 
+/* Without _mu: a sink is the caller's code. */
+void Mt7921Radio::deliver(const std::vector<devourer::TxReport> &reports) {
+  for (const devourer::TxReport &r : reports)
+    try {
+      DeliverTxReport(_logger->events(), r, "mt7921");
+    } catch (const std::exception &e) {
+      _logger->error("MT7921: the TX report sink threw: {}", e.what());
+    } catch (...) {
+      _logger->error("MT7921: the TX report sink threw");
+    }
+}
+
 void Mt7921Radio::pump_loop() {
   int64_t next_check = now_us() + 1000000;
   int misses = 0;
+  _pump_id = std::this_thread::get_id();
+  std::vector<devourer::TxReport> reports;
   while (!_pump_stop.load()) {
     int got = 0;
+    reports.clear();
     {
       std::lock_guard<std::mutex> lock(_mu);
       got = _chip->pump();
+      reports.swap(_reports);
       /* A card that is gone reads all ones and its rings just stay empty. */
       const int64_t now = now_us();
       if (now >= next_check) {
@@ -219,6 +302,7 @@ void Mt7921Radio::pump_loop() {
         }
       }
     }
+    deliver(reports);
     if (_lost)
       sleep_us(10000);
     else if (_waiting.load() > 0)
@@ -226,6 +310,11 @@ void Mt7921Radio::pump_loop() {
     else if (!got)
       sleep_us(100);
   }
+  { /* what others pumped since */
+    auto lock = lock_chip();
+    reports.swap(_reports);
+  }
+  deliver(reports);
 }
 
 /* --- receive --------------------------------------------------------------- */
@@ -330,6 +419,8 @@ bool Mt7921Radio::send_packet(const uint8_t *packet, size_t length) {
   auto lock = lock_chip();
   if (!_chip || _lost.load())
     return refuse("the radio is not up");
+  if (_pump_stop.load() && on_pump())
+    return refuse("the radio is stopping"); /* each wait here would hold Stop() up */
   if (!hdr)
     return refuse("radiotap header malformed, or a rate this chip can't send");
   if (!rq.has_rate && _tx_mode && !rate_from_tx_mode(*_tx_mode, rq.rate))
@@ -339,32 +430,66 @@ bool Mt7921Radio::send_packet(const uint8_t *packet, size_t length) {
 
   const uint8_t *frame = packet + hdr;
   const size_t len = length - hdr;
-  if (!Chip::header_len(frame, len) || len > 1536)
-    return refuse("not a whole data or management frame of up to 1536 bytes");
+  if (!Chip::header_len(frame, len) || len > kMaxFrame)
+    return refuse("not a whole data or management frame of up to 3836 bytes");
   TxOptions o;
   o.rate = rq.rate;
   o.power_offset = power_steps(_power_steps, rq.power_db);
+  const bool group = frame[4] & 1;
+  o.tries = _tries;
+  if (_cfg.tx.data_on_be && (frame[0] & 0x0c) == 0x08)
+    o.queue = LMAC_BE;
+  /* What others may change while this waits below: the chip's address, its peers,
+   * the counter. Nullptr, or why the frame can't go. */
+  bool busy = false, reportable = false;
+  const auto prepare = [&]() -> const char * {
+    const bool wants = !rq.no_ack && header_wants_ack(frame);
+    o.ack = wants && _chip->is_own(frame + 10);
+    if (wants && !o.ack && !std::exchange(_said_foreign, true))
+      _logger->warn("MT7921: the chip counts only ACKs to its own address (see "
+                    "SetAckResponder); a frame from another one is sent once and "
+                    "gets no TX report");
+    const auto peer = o.ack ? _chip->add_peer(frame + 4) : Chip::PeerState::Ready;
+    if (peer == Chip::PeerState::Refused)
+      return "its receiver was not taken as a peer";
+    busy = peer == Chip::PeerState::Busy;
+    /* A frame that wanted an ACK the chip can't count gets no report: its "sent"
+     * would read as "acknowledged". One that asked for none reports "completed",
+     * as TxReport::state has it. */
+    reportable = _cfg.tx.report > 0 && wants == o.ack;
+    const bool report =
+        reportable && _report_count % static_cast<uint32_t>(_cfg.tx.report) == 0;
+    o.tag = (_tx_count & 0xff) | (desc_rate(rq.rate) & 0xffu) << 8 |
+            (group ? kTagGroup : 0) | (report ? kTagReport : 0);
+    return nullptr;
+  };
+  if (const char *why = prepare())
+    return refuse(why);
 
-  const int64_t end = now_us() + kSendWaitUs;
-  while (!_chip->send(frame, len, o)) {
-    const bool got = _chip->pump(); /* gives back what the chip has sent */
-    if (now_us() > end) {
+  const int64_t end = now_us() + _leave_us;
+  for (bool late = false; busy || !_chip->send(frame, len, o);) {
+    if (late) {
       _tx_stats.failed++;
       _tx_stats.last_was_timeout = true;
       _tx_stats.last_error_rc = -7; /* LIBUSB_ERROR_TIMEOUT, as elsewhere */
       _logger->warn("MT7921: no room for a frame within {} ms",
-                    kSendWaitUs / 1000);
+                    _leave_us / 1000);
       return false;
     }
-    if (got && !_waiting.load())
+    late = now_us() > end; /* then one more try: this thread may have slept */
+    const bool got = _chip->pump(); /* gives back what the chip has sent */
+    if (got && !busy && !_waiting.load())
       continue;
     lock.unlock(); /* a full receive ring must not keep the others out */
     sleep_us(20);
     lock = lock_chip();
-    if (const char *why = unsendable(rq)) /* stopped or retuned meanwhile */
+    const char *why = unsendable(rq); /* stopped or retuned meanwhile */
+    if (why || (why = prepare()))
       return refuse(why);
   }
   _tx_stats.submitted++;
+  _tx_count++;
+  _report_count += reportable;
   return true;
 }
 
@@ -472,7 +597,8 @@ devourer::AdapterCaps Mt7921Radio::GetAdapterCaps() {
   c.txpwr = GetTxPowerCaps();
   c.bw_mask = devourer::bw_mask_for_generation(c.generation);
   c.tune_2g4 = {true, 2412, 2484};
-  c.tune_5g = {true, 5180, 5885};
+  c.tune_5g = {true, 5180, 5885}; /* 6 GHz has no field here: the MT7922
+                                     receives there, neither chip sends */
   /* Seen decoded: HT and VHT with LDPC, and reported as such. */
   c.ldpc_rx_ht = c.ldpc_rx_vht = c.ldpc_rx_flag = true;
   c.per_packet_txpower = true;
@@ -480,6 +606,8 @@ devourer::AdapterCaps Mt7921Radio::GetAdapterCaps() {
   c.per_pkt_txpwr_min_qdb = 2 * kPowerStepsMin;
   c.per_pkt_txpwr_max_qdb = 0;
   c.per_chain_rssi = true;
+  c.ack_responder_ok = c.tx_retry_limit_ok = true;
+  c.tx_be_aifs_ok = true; /* with tx.data_on_be */
   c.hw_rx_timestamp = true;
   return c;
 }
@@ -495,7 +623,45 @@ bool Mt7921Radio::GetPermanentMacAddress(uint8_t out[6]) {
   return any != 0;
 }
 
+/* --- the ACK responder ----------------------------------------------------- */
+
+bool Mt7921Radio::change_address(const uint8_t *mac) { /* _mu held */
+  if (!_chip->is_own(mac))
+    if (const size_t left = drain())
+      _logger->warn("MT7921: address changed with {} frames still queued; their "
+                    "ACKs won't count", left);
+  return _chip->set_address(mac);
+}
+
+bool Mt7921Radio::respond_as(const uint8_t *mac) { /* _mu held */
+  if (mac[0] & 1) {
+    _logger->error("MT7921: a group address can't be acknowledged for");
+    return false;
+  }
+  if (!change_address(mac))
+    return false;
+  _logger->info("MT7921: ACK responder armed: "
+                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  return true;
+}
+
+bool Mt7921Radio::SetAckResponder(const devourer::MacAddr &mac) {
+  auto lock = lock_chip();
+  return _chip && !_lost.load() && respond_as(mac.data());
+}
+
+void Mt7921Radio::ClearAckResponder() {
+  auto lock = lock_chip();
+  if (_chip && !_lost.load() && !change_address(_chip->mac()))
+    _logger->warn("MT7921: the ACK responder may still answer");
+}
+
 void Mt7921Radio::Stop() {
+  if (on_pump()) {
+    _logger->error("MT7921: a TX report sink can't call Stop(); not stopped");
+    return;
+  }
   StopRxLoop();
   _stopping.fetch_add(1);
   std::lock_guard<std::mutex> life(_life_mu);
@@ -510,9 +676,14 @@ void Mt7921Radio::Stop() {
   _waiting.fetch_add(1); /* for the pump: a busy sender has to let it in */
   if (_pump.joinable())
     _pump.join(); /* takes _mu: not under it */
+  _pump_id = std::thread::id();
   _waiting.fetch_sub(1);
   auto lock = lock_chip();
   StopRxLoop(); /* one that started since; a later one finds no chip */
+  if (const size_t left = _bus ? _bus->frames_in_flight() : 0)
+    _logger->warn("MT7921: stopped with {} frames not sent or not reported", left);
+  if (const uint64_t n = std::exchange(_reports_lost, 0))
+    _logger->warn("MT7921: {} TX reports DROPPED because the sink could not keep up", n);
   _chip.reset();
   _bus.reset(); /* DMA off, chip reset, vfio closed */
 }

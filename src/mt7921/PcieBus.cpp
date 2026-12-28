@@ -348,6 +348,7 @@ bool PcieBus::start() {
   program(_rx_wa, true);
   _free.clear();
   _busy.assign(_slots, false);
+  _tag.assign(_slots, 0);
   for (size_t i = _slots; i-- > 0;)
     _free.push_back(static_cast<uint16_t>(i));
   if (!bus_master(true))
@@ -426,7 +427,7 @@ bool PcieBus::send_firmware(const uint8_t *buf, size_t len) {
 }
 
 bool PcieBus::send_frame(const uint32_t txd[8], const uint8_t *frame,
-                         size_t len) {
+                         size_t len, uint32_t tag) {
   if (_free.empty() || len > kSlotSize - kSlotHead || len > 0xfff)
     return false;
   const uint32_t next = (_tx.idx + 1) % _tx.n;
@@ -437,6 +438,7 @@ bool PcieBus::send_frame(const uint32_t txd[8], const uint8_t *frame,
   const uint16_t id = _free.back();
   _free.pop_back();
   _busy[id] = true;
+  _tag[id] = tag;
 
   uint8_t *s = _slot + static_cast<size_t>(id) * kSlotSize;
   const uint32_t iova = _slot_iova + id * kSlotSize;
@@ -485,6 +487,8 @@ void PcieBus::tx_free(const uint8_t *p, size_t len) {
     if (id < _slots && _busy[id]) {
       _busy[id] = false;
       _free.push_back(static_cast<uint16_t>(id));
+      if (on_tx_done)
+        on_tx_done({_tag[id], GET(TX_FREE_STATUS, info), GET(TX_FREE_COUNT, info)});
     } else {
       wrong++;
     }

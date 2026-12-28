@@ -103,10 +103,11 @@ constexpr uint8_t CMD_TARGET_ADDRESS_LEN = 0x01, CMD_FW_START = 0x02,
 constexpr uint8_t EXT_CHANNEL_SWITCH = 0x08, EXT_EFUSE_BUFFER_MODE = 0x21,
                   EXT_THERMAL_CTRL = 0x2c, EXT_PROTECT_CTRL = 0x3e,
                   EXT_MAC_INIT_CTRL = 0x46, EXT_SET_RX_PATH = 0x4e;
-constexpr uint8_t CE_SET_RX_FILTER = 0x0a, CE_SET_CHAN_DOMAIN = 0x0f,
+constexpr uint8_t CE_SET_RX_FILTER = 0x0a, CE_SET_CHAN_DOMAIN = 0x0f, CE_SET_EDCA = 0x1d,
                   CE_GET_NIC_CAPAB = 0x8a, CE_CHIP_CONFIG = 0xca;
 constexpr uint8_t UNI_DEV_INFO = 0x01, UNI_BSS_INFO = 0x02, UNI_STA_REC = 0x03, UNI_SNIFFER = 0x24;
-constexpr uint16_t STA_REC_HE_V2 = 0x19;
+constexpr uint16_t STA_REC_WTBL = 0x0d, STA_REC_HE_V2 = 0x19;
+constexpr uint16_t WTBL_GENERIC = 0, WTBL_RX = 1, WTBL_HDR_TRANS = 6;
 constexpr uint32_t DL_ENCRYPT = BIT(0), DL_KEY_IDX = GENMASK(2, 1),
                    DL_RESET_SEC_IV = BIT(3), DL_NEED_RSP = BIT(31),
                    DL_ENCRY_MODE_SEL = BIT(6);
@@ -218,7 +219,8 @@ std::string rate_name(uint32_t mode, uint32_t idx, uint32_t nss) {
 /* ---- commands ---------------------------------------------------------- */
 
 bool Chip::command(Kind kind, uint8_t cid, const void *data, size_t len,
-                   bool wait, std::vector<uint8_t> *reply, bool query) {
+                   bool wait, std::vector<uint8_t> *reply, bool query,
+                   int wait_ms) {
   const size_t head = kind == UNI ? 48 : 64;
   std::vector<uint8_t> m(head + len, 0);
   if (len)
@@ -258,13 +260,20 @@ bool Chip::command(Kind kind, uint8_t cid, const void *data, size_t len,
   }
   if (!wait)
     return true;
-  const int64_t end = now_us() + 3000000;
-  while (_reply.empty() && now_us() < end)
-    if (!pump())
+  const int64_t end = now_us() + wait_ms * int64_t{1000};
+  while (_reply.empty()) {
+    const bool late = now_us() >= end; /* one more look: this thread may have slept */
+    if (!pump()) {
+      if (late)
+        break;
       sleep_us(50);
+    } else if (late && _reply.empty()) {
+      break;
+    }
+  }
   _want_seq = -1;
   if (_reply.empty()) {
-    log('E', "command kind %d 0x%02x: no reply in 3 s", kind, cid);
+    log('E', "command kind %d 0x%02x: no reply in %d ms", kind, cid, wait_ms);
     _bus.dump();
     return false;
   }
@@ -273,9 +282,10 @@ bool Chip::command(Kind kind, uint8_t cid, const void *data, size_t len,
   return true;
 }
 
-bool Chip::uni(uint8_t cid, const void *data, size_t len, const char *what) {
+bool Chip::uni(uint8_t cid, const void *data, size_t len, const char *what,
+               int wait_ms) {
   std::vector<uint8_t> r;
-  if (!command(UNI, cid, data, len, true, &r))
+  if (!command(UNI, cid, data, len, true, &r, false, wait_ms))
     return false;
   const uint32_t status = le32(&r[kReplyHead + 4]); /* packet() saw to the size */
   if (status)
@@ -685,48 +695,194 @@ bool Chip::set_channel(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
   return true;
 }
 
-/* Station-table entry 0, which every injected frame uses: a broadcast peer that
- * takes HE. What matters is pkt_ext, the packet extension at the end of an HE
- * frame: 2 = 16 us, mt76's value for every peer. Without this record an MT7921
- * sends none, and an MT7922 then loses most HE rates at many frame lengths
- * (docs/mt7921.md). */
+namespace {
+struct __attribute__((packed)) StaBasic {
+  uint16_t tag, len;
+  uint32_t conn_type;
+  uint8_t conn_state, qos;
+  uint16_t aid;
+  uint8_t peer[6];
+  uint16_t extra;
+};
+struct __attribute__((packed)) StaHe {
+  uint16_t tag, len;
+  uint8_t mac_cap[6], phy_cap[11], pkt_ext;
+  uint16_t mcs[3]; /* 80, 160, 80+80 MHz */
+};
+StaBasic sta_basic(uint32_t conn_type, const uint8_t peer[6]) {
+  StaBasic b{};
+  b.len = sizeof b;
+  b.conn_type = conn_type;
+  b.conn_state = 2;
+  memcpy(b.peer, peer, 6);
+  b.extra = 3; /* version, new */
+  return b;
+}
+/* What matters is pkt_ext, the packet extension at the end of an HE frame: 2 =
+ * 16 us, mt76's value for every peer. Without this record an MT7921 sends none, and
+ * an MT7922 then loses most HE rates at many frame lengths (docs/mt7921.md). */
+StaHe sta_he() {
+  StaHe h{};
+  h.tag = STA_REC_HE_V2;
+  h.len = sizeof h;
+  h.phy_cap[0] = 0x04; /* 40 and 80 MHz */
+  h.phy_cap[1] = 0x20; /* LDPC */
+  h.phy_cap[9] = 0x80; /* nominal padding 16 us */
+  h.pkt_ext = 2;
+  h.mcs[0] = 0xfffa; /* MCS 0-11 on two streams */
+  h.mcs[1] = h.mcs[2] = 0xffff;
+  return h;
+}
+} /* namespace */
+
+/* Station-table entry 0, for every frame that waits for no ACK: a broadcast peer
+ * that takes HE. */
 bool Chip::injection_peer() {
   struct __attribute__((packed)) {
     uint8_t bss, wlan_lo;
     uint16_t tlvs;
     uint8_t append, muar, wlan_hi, rsv;
-    struct __attribute__((packed)) {
-      uint16_t tag, len;
-      uint32_t conn_type;
-      uint8_t conn_state, qos;
-      uint16_t aid;
-      uint8_t peer[6];
-      uint16_t extra;
-    } basic;
-    struct __attribute__((packed)) {
-      uint16_t tag, len;
-      uint8_t mac_cap[6], phy_cap[11], pkt_ext;
-      uint16_t mcs[3]; /* 80, 160, 80+80 MHz */
-    } he;
+    StaBasic basic;
+    StaHe he;
   } q{};
   static_assert(sizeof q == 8 + 20 + 28, "sta_rec_basic, sta_rec_he_v2");
+  static constexpr uint8_t all[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   q.tlvs = 2;
   q.append = 1;
   q.muar = 0x0e; /* no address of its own */
-  q.basic.len = sizeof q.basic;
-  q.basic.conn_type = BIT(5) | BIT(16); /* broadcast, infrastructure */
-  q.basic.conn_state = 2;
-  memset(q.basic.peer, 0xff, 6);
-  q.basic.extra = 3; /* version, new */
-  q.he.tag = STA_REC_HE_V2;
-  q.he.len = sizeof q.he;
-  q.he.phy_cap[0] = 0x04; /* 40 and 80 MHz */
-  q.he.phy_cap[1] = 0x20; /* LDPC */
-  q.he.phy_cap[9] = 0x80; /* nominal padding 16 us */
-  q.he.pkt_ext = 2;
-  q.he.mcs[0] = 0xfffa; /* MCS 0-11 on two streams */
-  q.he.mcs[1] = q.he.mcs[2] = 0xffff;
+  q.basic = sta_basic(BIT(5) | BIT(16), all); /* broadcast, infrastructure */
+  q.he = sta_he();
   return uni(UNI_STA_REC, &q, sizeof q, "station record");
+}
+
+/* A unicast peer that is to acknowledge: a station record and, inside it, the
+ * chip's own table entry, as mt76_connac_mcu_sta_cmd sends for every station. The
+ * MT7922 opens each such frame with RTS and takes its address from that entry;
+ * without one the RTS goes to 00:00:00:00:00:00, up to 29 times per frame. */
+int Chip::peer_entry(const uint8_t mac[6]) {
+  Peer *p = nullptr;
+  for (Peer &x : _peers) {
+    if (x.used && !memcmp(x.mac, mac, 6)) {
+      x.used = ++_peer_clock;
+      return static_cast<int>(&x - _peers) + 1;
+    }
+    /* Frames in flight name an entry by number: it can't change under them. */
+    if (!x.flying && (!p || x.used < p->used))
+      p = &x;
+  }
+  if (!p)
+    return 0;
+  if (now_us() < _peer_hold)
+    return -1;
+  const uint8_t wlan = static_cast<uint8_t>(p - _peers + 1); /* 0: broadcast */
+  struct __attribute__((packed)) {
+    uint8_t bss, wlan_lo;
+    uint16_t tlvs;
+    uint8_t append, muar, wlan_hi, rsv;
+    StaBasic basic;
+    StaHe he;
+    struct __attribute__((packed)) {
+      uint16_t tag, len;
+      uint8_t wlan_lo, operation;
+      uint16_t tlvs;
+      uint8_t wlan_hi, rsv[3];
+      struct __attribute__((packed)) {
+        uint16_t tag, len;
+        uint8_t peer[6], muar, skip_tx, cf_ack, qos, mesh, adm;
+        uint16_t partial_aid;
+        uint8_t baf, aad_om;
+      } generic;
+      struct __attribute__((packed)) {
+        uint16_t tag, len;
+        uint8_t rcid, rca1, rca2, rv, rsv[4];
+      } rx;
+      struct __attribute__((packed)) {
+        uint16_t tag, len;
+        uint8_t to_ds, from_ds, no_rx_trans, rsv;
+      } trans;
+    } wtbl;
+  } q{};
+  static_assert(sizeof q == 8 + 20 + 28 + 12 + 20 + 12 + 8, "sta_rec_wtbl");
+  q.wlan_lo = q.wtbl.wlan_lo = wlan;
+  q.tlvs = 3;
+  q.append = 1;
+  q.basic = sta_basic(BIT(0) | BIT(16), mac); /* station, infrastructure */
+  q.basic.qos = 1;
+  q.basic.aid = wlan;
+  q.he = sta_he();
+  q.wtbl.tag = STA_REC_WTBL;
+  q.wtbl.len = sizeof q.wtbl;
+  q.wtbl.operation = 1; /* reset and set */
+  q.wtbl.tlvs = 3;
+  q.wtbl.generic.tag = WTBL_GENERIC;
+  q.wtbl.generic.len = sizeof q.wtbl.generic;
+  memcpy(q.wtbl.generic.peer, mac, 6);
+  q.wtbl.generic.qos = 1;
+  q.wtbl.generic.partial_aid = wlan;
+  q.wtbl.rx.tag = WTBL_RX;
+  q.wtbl.rx.len = sizeof q.wtbl.rx;
+  q.wtbl.rx.rca2 = q.wtbl.rx.rv = 1;
+  q.wtbl.trans.tag = WTBL_HDR_TRANS;
+  q.wtbl.trans.len = sizeof q.wtbl.trans;
+  q.wtbl.trans.from_ds = q.wtbl.trans.no_rx_trans = 1;
+  p->used = 0;
+  if (!uni(UNI_STA_REC, &q, sizeof q, "peer record", kQuickReplyMs)) {
+    if (_reply.empty()) /* silent, once or for good: not this wait for every frame */
+      _peer_hold = now_us() + (++_peer_silent > 1 ? 5000000 : 500000);
+    return -1;
+  }
+  _peer_silent = 0;
+  memcpy(p->mac, mac, 6);
+  p->used = ++_peer_clock;
+  return wlan;
+}
+
+bool Chip::device_info(const uint8_t mac[6], int wait_ms) {
+  struct __attribute__((packed)) {
+    uint8_t omac, band; uint16_t pad;
+    uint16_t tag, len; uint8_t active, link, addr[6];
+  } dev = {0, 0, 0, 0, 12, 1, 0, {}};
+  memcpy(dev.addr, mac, 6);
+  return uni(UNI_DEV_INFO, &dev, sizeof dev, "device info", wait_ms);
+}
+
+bool Chip::set_address(const uint8_t mac[6], int wait_ms) {
+  if (device_info(mac, wait_ms)) {
+    memcpy(_own, mac, 6);
+    return _own_known = true;
+  }
+  /* No answer: the chip may have taken it all the same. */
+  if (_reply.empty()) {
+    _own_known = device_info(_own, wait_ms);
+    if (!_own_known)
+      log('E', "the address the chip acknowledges is not known");
+  }
+  return false;
+}
+
+void Chip::tx_done(const TxDone &d) {
+  const uint32_t entry = d.tag >> 28;
+  if (entry && entry <= std::size(_peers) && _peers[entry - 1].flying)
+    _peers[entry - 1].flying--;
+  if (on_tx_done)
+    on_tx_done({d.tag & 0x0fffffff, d.status, d.attempts});
+}
+
+bool Chip::set_be_access(uint32_t aifsn, uint32_t cw_min, uint32_t cw_max) {
+  struct __attribute__((packed)) Edca {
+    uint16_t cw_min, cw_max, txop, aifs; /* the windows in slots */
+    uint8_t guard, acm;
+  };
+  struct __attribute__((packed)) {
+    Edca ac[4]; /* BE, BK, VI, VO */
+    uint8_t bss, qos, wmm, pad;
+  } q = {{{15, 1023, 0, 3, 0, 0}, {15, 1023, 0, 7, 0, 0},
+          {7, 15, 94, 2, 0, 0}, {3, 7, 47, 2, 0, 0}}, 0, 1, 0, 0};
+  static_assert(sizeof q == 44, "mt7921_mcu_tx");
+  q.ac[0].aifs = static_cast<uint16_t>(aifsn);
+  q.ac[0].cw_min = static_cast<uint16_t>(cw_min);
+  q.ac[0].cw_max = static_cast<uint16_t>(cw_max);
+  return command(CE, CE_SET_EDCA, &q, sizeof q, false);
 }
 
 bool Chip::monitor(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
@@ -737,12 +893,8 @@ bool Chip::monitor(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
     return false;
 
   /* An interface: the firmware only transmits for one that is active. */
-  struct __attribute__((packed)) {
-    uint8_t omac, band; uint16_t pad;
-    uint16_t tag, len; uint8_t active, link, addr[6];
-  } dev = {0, 0, 0, 0, 12, 1, 0, {}};
-  memcpy(dev.addr, _mac, 6);
-  if (!uni(UNI_DEV_INFO, &dev, sizeof dev, "device info"))
+  memcpy(_own, _mac, 6);
+  if (!set_address(_mac, kReplyMs))
     return false;
   struct __attribute__((packed)) {
     uint8_t bss, pad[3];
@@ -815,22 +967,37 @@ bool Chip::send(const uint8_t *f, size_t len, const TxOptions &o) {
   if (o.rate.stbc)
     rate |= RATE_STBC;
 
+  const bool ack = o.ack && !(f[4] & 1);
+  int entry = 0;
+  if (ack && (entry = peer_entry(f + 4)) <= 0)
+    return false;
+
   uint32_t t[8] = {};
   t[0] = PREP(TXD0_Q_IDX, o.queue);
   t[1] = TXD1_LONG_FORMAT | PREP(TXD1_HDR_FORMAT, HDR_FORMAT_802_11) |
-         PREP(TXD1_HDR_INFO, hdr / 2);
+         PREP(TXD1_HDR_INFO, hdr / 2) |
+         PREP(TXD1_WLAN_IDX, static_cast<uint32_t>(entry));
   t[2] = PREP(TXD2_FRAME_TYPE, type) | PREP(TXD2_SUB_TYPE, sub) |
          PREP(TXD2_FRAG, more ? (later ? 2 : 1) : later ? 3 : 0) |
-         (f[4] & 1 ? TXD2_MULTICAST : 0) | TXD2_FIX_RATE | TXD2_HTC_VLD |
+         /* Unicast without an ACK too: it stops the RTS and the retries. With an
+          * ACK it must not be set: the chip would not wait, and report success. */
+         (ack ? 0 : TXD2_MULTICAST) | TXD2_FIX_RATE | TXD2_HTC_VLD |
          PREP(TXD2_POWER_OFFSET, static_cast<uint32_t>(o.power_offset) & 0x3f);
-  t[3] = PREP(TXD3_REM_TX_COUNT, 1) | TXD3_NO_ACK | TXD3_BA_DISABLE |
-         TXD3_SN_VALID | PREP(TXD3_SEQ, seq);
+  t[3] = PREP(TXD3_REM_TX_COUNT, ack ? o.tries : 1) |
+         (ack ? 0 : TXD3_NO_ACK) | TXD3_BA_DISABLE | TXD3_SN_VALID |
+         PREP(TXD3_SEQ, seq);
   t[5] = PREP(TXD5_PID, o.pid) | (o.pid >= 3 ? TXD5_TX_STATUS_HOST : 0);
   t[6] = TXD6_FIXED_BW | PREP(TXD6_BW, o.rate.bw) | PREP(TXD6_TX_RATE, rate) |
          PREP(TXD6_SGI, o.rate.gi) | PREP(TXD6_HELTF, o.rate.ltf) |
          (o.rate.ldpc ? TXD6_LDPC : 0);
   t[7] = PREP(TXD7_SPE_IDX, o.spe);
-  return _bus.send_frame(t, f, len);
+  uint32_t none = 0, &flying = entry ? _peers[entry - 1].flying : none;
+  flying++;
+  if (_bus.send_frame(t, f, len,
+                      (o.tag & 0x0fffffff) | static_cast<uint32_t>(entry) << 28))
+    return true;
+  flying--;
+  return false;
 }
 
 } /* namespace mt7921 */

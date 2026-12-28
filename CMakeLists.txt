@@ -69,6 +69,7 @@ option(DEVOURER_MT7612U       "MediaTek MT7612U / MT7662U (2T2R 11ac USB)"      
 # factory's MediaTek id gate stays unconditional: with this OFF an MT76x0U
 # adapter is refused by name.
 option(DEVOURER_MT76X0U       "MediaTek MT7610U / MT7630U / MT7650U (1T1R 11ac USB, receive-only)" OFF)
+option(DEVOURER_MT7921U      "MediaTek MT7921AU: load a program through its boot ROM (raw IQ, no Wi-Fi)" OFF)
 
 # MediaTek MT7921 / MT7922 (Connac2, 2T2R 802.11ax) over vfio-pci. Compiles
 # src/mt7921 into libdevourer with Mt7921Radio, and builds its bench tool
@@ -394,13 +395,23 @@ if(DEVOURER_JAGUAR2_8821C)
 endif()
 
 # --- MediaTek USB transport (shared) ---
-# The USB transport both MediaTek backends share (src/mt76usb): compiled once
-# when either is on.
-if(DEVOURER_MT7612U OR DEVOURER_MT76X0U)
+# The USB transport the MediaTek subtrees share (src/mt76usb): compiled once
+# when any of them is on.
+if(DEVOURER_MT7612U OR DEVOURER_MT76X0U OR DEVOURER_MT7921U)
     target_sources(devourer PRIVATE
         src/mt76usb/usb.cpp
         src/mt76usb/ring.cpp
         src/mt76usb/mt76usb.h)
+endif()
+
+# --- MediaTek MT7921AU (MT7961): the boot ROM only ---
+# Loads a program of the caller's; no vendor firmware, no Wi-Fi, not an IRadio.
+if(DEVOURER_MT7921U)
+    target_sources(devourer PRIVATE src/mt7921u/boot.cpp src/mt7921u/internal.h
+        src/mt7921u/include/mt7921u/mt7921u.h)
+    set_source_files_properties(src/mt7921u/boot.cpp PROPERTIES
+        INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u/include)
+    target_compile_definitions(devourer PUBLIC DEVOURER_HAVE_MT7921U=1)
 endif()
 
 # --- MediaTek MT7612U (MT7662 MAC) ---
@@ -836,6 +847,15 @@ if(DEVOURER_MT76X0U)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/mt76x0u/include)
 endif()
 
+# mt7921uprobe — src/mt7921u on an adapter: adopt, ROM up, and optionally load
+# and start a program (examples/mt7921uprobe/main.cpp). C API only.
+if(DEVOURER_MT7921U)
+    add_executable(mt7921uprobe examples/mt7921uprobe/main.cpp)
+    target_link_libraries(mt7921uprobe PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(mt7921uprobe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u/include)
+endif()
+
 # reglat — register round-trip latency microbench (USB ctrl-xfer vs PCIe MMIO).
 # Times RtlAdapter::rtw_read32; the PCIe path compiles only with DEVOURER_PCIE
 # (inherited via the devourer PUBLIC DEVOURER_HAVE_PCIE define). See its header.
@@ -1252,6 +1272,21 @@ if(DEVOURER_MT7612U)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7612u/include)
     add_test(NAME mt7612u_rx_ring COMMAND Mt7612uRxRingSelftest)
     set_tests_properties(mt7612u_rx_ring PROPERTIES TIMEOUT 10)
+endif()
+
+# The MT7921AU's ROM commands, byte for byte, and the whole start-up against a
+# scripted chip.
+if(DEVOURER_MT7921U)
+    foreach(_t Frame Wire)
+        string(TOLOWER ${_t} _l)
+        add_executable(Mt7921u${_t}Selftest tests/mt7921u_${_l}_selftest.cpp)
+        target_link_libraries(Mt7921u${_t}Selftest PRIVATE devourer PkgConfig::libusb)
+        target_include_directories(Mt7921u${_t}Selftest PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/mt7921u/include)
+        add_test(NAME mt7921u_${_l} COMMAND Mt7921u${_t}Selftest)
+        set_tests_properties(mt7921u_${_l} PROPERTIES TIMEOUT 30)
+    endforeach()
 endif()
 
 # The MT76x0U RX ring's completion bookkeeping, through the same kind of test

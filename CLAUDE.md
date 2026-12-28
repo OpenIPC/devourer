@@ -98,6 +98,9 @@ A third is PCIe and shares nothing with those two: **MT7921 / MT7922**
 by PCI address (`WiFiDriver::CreateRadioMt7921`; `DEVOURER_PCIE_BDF` in the demos)
 and does not use `PcieTransport` or need `DEVOURER_PCIE`. `docs/mt7921.md`.
 
+`src/mt7921u/` (`DEVOURER_MT7921U`) is not a Wi-Fi backend: it only loads a
+caller's program into an MT7921AU through its boot ROM. `docs/mt7921u.md`.
+
 Naming traps: **RTL8821AU is Jaguar1** (not Jaguar2, despite the Jaguar2
 RTL8821C's similar name); RTL8822**B**U (Jaguar2) ≠ RTL8822**C**U (Jaguar3);
 the TP-Link TX50UH is RTL8832**C**U (8852C-family) despite lab lore calling it

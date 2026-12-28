@@ -3,8 +3,10 @@
 What `mt76/usb.c` is to the kernel's mt76x2u and mt76x0u: the chip-independent
 half of both MediaTek backends. `src/mt7612u/` and `src/mt76x0u/` derive their
 device from `mt76usb_dev` and call this through their own `mt_` / `mt0_`
-inline wrappers (`internal.h` of each), so a fix here lands in both. Compiled
-once when either backend option is on.
+inline wrappers (`internal.h` of each), so a fix here lands in both.
+`src/mt7921u/` (the MT7921AU's boot ROM, no Wi-Fi) uses `usb.cpp`'s transfers but
+has register requests of its own. Compiled once when any of the three options
+is on.
 
 - `usb.cpp`: synchronous control and bulk transfers built on libusb's **async**
   API with an acquire/release completion flag — never `libusb_control_transfer`

@@ -5,7 +5,8 @@
 /*
  * The USB transport the MediaTek backends share: what mt76/usb.c is to the
  * kernel's mt76x0u and mt76x2u. src/mt7612u and src/mt76x0u each derive their
- * device from mt76usb_dev and keep their own chip code; everything here is
+ * device from mt76usb_dev and keep their own chip code; src/mt7921u (boot ROM
+ * only) uses the transfers and the lifecycle. Everything here is
  * chip-independent:
  *
  *   usb.cpp   synchronous control and bulk transfers built on libusb's async
@@ -16,7 +17,7 @@
  *
  * Internal, C++ only. Each backend's public C ABI (include/<backend>/<backend>.h) is
  * unaffected. Nothing here is exported, and no symbol depends on which
- * backends are compiled in: both subtrees link these objects once.
+ * backends are compiled in: the subtrees link these objects once.
  */
 
 #if defined(__has_include)

@@ -353,6 +353,7 @@ bool PcieBus::start() {
   program(_cmd, false);
   memset(_cmd.buf, 0, size_t{_cmd.n} * _cmd.buf_size); /* loader_told() looks there */
   program(_rx_event, true);
+  memset(_rx_event.buf, 0, size_t{_rx_event.n} * _rx_event.buf_size); /* and there */
   program(_rx_data, true);
   program(_rx_wa, true);
   _free.clear();
@@ -550,10 +551,10 @@ bool PcieBus::loader_told() {
   for (const int64_t end = now_us() + 100000;;) {
     const bool late = now_us() > end;
     /* Not only the last: another event may follow. 14 back at most, for the numbers
-     * repeat after 15; the ring began at 0 and can't have gone round by then. */
-    const uint32_t dma = rr(_rx_event.regs + REG_DMA) % _rx_event.n;
-    for (uint32_t k = 1; k <= std::min(dma, 14u); k++) {
-      const uint8_t *p = _rx_event.buf + size_t{dma - k} * _rx_event.buf_size;
+     * repeat after 15, and round the ring's end: a small one is soon there. */
+    const uint32_t n = _rx_event.n, dma = rr(_rx_event.regs + REG_DMA) % n;
+    for (uint32_t k = 1; k <= std::min(n - 1, 14u); k++) {
+      const uint8_t *p = _rx_event.buf + size_t{(dma + n - k) % n} * _rx_event.buf_size;
       uint32_t rxd0;
       memcpy(&rxd0, p, 4);
       if (GET(RXD0_PKT_TYPE, rxd0) == PKT_RX_EVENT && p[29] == m[39])
@@ -570,8 +571,13 @@ int PcieBus::finish_load(uint32_t spare) {
     return -1;
   if (loader_idle(2))
     return 0; /* and the direction stays as the program has it */
-  if (rr(MT_PDA_STATUS) == MT_PDA_STATUS_ARMED && !loader_told())
+  const uint32_t before = rr(MT_PDA_STATUS);
+  if (before == MT_PDA_STATUS_ARMED && !loader_told())
     return 0;
+  if (before >> 8 > 1u << 20) { /* no count of bytes: 0xdead...., or all ones */
+    log('E', "pcie: the loader doesn't answer (0x%08x)", before);
+    return -1;
+  }
   wr(MT_MCU_DMA0_GLO_CFG, rr(MT_MCU_DMA0_GLO_CFG) | MT_MCU_DMA0_FROM_HOST);
   const uint32_t cpu = rr(_fwdl.regs + REG_CPU);
   if (!wait(_fwdl.regs + REG_DMA, ~0u, cpu, 300))

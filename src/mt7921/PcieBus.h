@@ -49,7 +49,7 @@ public:
 
   /* `len` bytes, a multiple of 128 and at most max_load(), into the chip's memory while
    * the program runs. Returns once all of it is there. False: perhaps only a part came,
-   * and finish_load() or a new start() has to follow. A program that turns the chip's DMA
+   * and finish_load() has to follow, before any reset: stop(), halt(), start(). A program that turns the chip's DMA
    * from the host off (MT_MCU_DMA0_FROM_HOST) has to turn it on again for this. */
   bool load(uint32_t addr, const uint8_t *data, size_t len);
   size_t max_load() const { return size_t{_fwdl.n - 1} * _fwdl.buf_size; }

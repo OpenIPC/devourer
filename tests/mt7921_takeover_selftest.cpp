@@ -332,6 +332,21 @@ static void loads() {
     f.as_forked();
     CHECK(f.finish_load(0x02044000) == 128 && !f.left && !f.armed);
   }
+  /* The answer wherever in the ring, round its end too. */
+  for (uint32_t before = 0; before < 2 * Card::kEntries; before++) {
+    Card f;
+    for (uint32_t k = 0; k < before; k++) f.event(0);
+    f.told(CMD_TARGET_ADDRESS_LEN, 5, true);
+    f.armed = true;
+    f.as_forked();
+    CHECK(f.finish_load(0x02044000) == 128 && !f.left && !f.armed);
+  }
+  for (uint32_t bad : {0xdead0003u, ~0u}) { /* the chip's bus is dead: nothing is written */
+    Card f;
+    f.reg[MT_PDA_STATUS] = bad;
+    const size_t n = f.order.size();
+    CHECK(f.finish_load(0) == -1 && f.order.size() == n);
+  }
   { /* A program runs, and was sent a command of its own since: the host may have armed it. */
     Card f;
     f.wr(MT_PDA_ADDR, 0);

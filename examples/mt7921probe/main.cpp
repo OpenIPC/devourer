@@ -548,25 +548,30 @@ bool run_program(ProbeBus &bus, Chip &chip, const Args &a, const std::string &ki
   return stream(bus, a, endless ? 0 : a.count_set ? a.count : 100000, nonce, kill);
 }
 
+/* Before a reset: the program is told to stop, and a transfer that was begun is ended, for
+ * the loader waits for the rest even through the reset. The bytes that were missing, or -1. */
+int settle(PcieBus &bus, uint32_t at, uint64_t &packets) {
+  const int64_t t = now_us();
+  if (at == kRunning) {
+    /* It looks at this between two blocks, and a full ring holds it there: empty that. */
+    bus.wr(kMailbox + kMbStop, 1);
+    for (int64_t quiet = now_us(); now_us() - quiet < 20000 && now_us() - t < 2000000;) {
+      const int n = bus.poll_events([](const uint8_t *, size_t) {});
+      packets += n;
+      if (n) quiet = now_us();
+      else sleep_us(50);
+    }
+  }
+  return bus.finish_load(kData);
+}
+
 /* The parent, once its child is dead: what that left on the card is ended. */
 bool clean_up(PcieBus &bus) {
   const int64_t t = now_us();
   const uint32_t at = *g_stage;
   uint64_t packets = 0;
   int missing = 0;
-  if (at >= kLoading && bus.take_over_events()) {
-    if (at == kRunning) {
-      /* It looks at this between two blocks, and a full ring holds it there: empty that. */
-      bus.wr(kMailbox + kMbStop, 1);
-      for (int64_t quiet = now_us(); now_us() - quiet < 20000 && now_us() - t < 2000000;) {
-        const int n = bus.poll_events([](const uint8_t *, size_t) {});
-        packets += n;
-        if (n) quiet = now_us();
-        else sleep_us(50);
-      }
-    }
-    missing = bus.finish_load(kData);
-  }
+  if (at >= kLoading && bus.take_over_events()) missing = settle(bus, at, packets);
   bool ok = at == kOpened || bus.halt();
   /* A start or a stop that was cut off: once more, undisturbed. */
   if (ok && (at == kStarting || at == kLoading)) {
@@ -593,6 +598,8 @@ int guarded(ProbeBus &bus, Chip &chip, const Args &a, const std::string &kill) {
     prctl(PR_SET_PDEATHSIG, SIGTERM); /* it then stops the card itself */
     if (getppid() != parent) _exit(1);
     const bool ok = a.cmd == "rom" ? rom_up(bus, chip) : run_program(bus, chip, a, kill);
+    uint64_t packets = 0;
+    if (!ok && *g_stage >= kLoading) settle(bus, *g_stage, packets);
     stage(kStarting); /* or stopping: the chip may be held in reset */
     if (kill == "stop" && !g_stop) { /* 20 ms into it, which is in the reset */
       signal(SIGALRM, end_stop);
@@ -639,7 +646,7 @@ int own_program(const Args &a) {
     }
     if (g_stop) return 1;
   }
-  return guarded(bus, chip, a, "") == 0 ? 0 : 1;
+  return guarded(bus, chip, a, "") == 0 && !g_stop ? 0 : 1;
 }
 } /* namespace */
 

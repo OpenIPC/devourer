@@ -242,20 +242,22 @@ the T3U's known cliff, and the reason both witnesses were up. A session
 after a SIGKILLed one takes the "MAC found powered" path (card-disable, then
 the normal flow) and delivers inside the clean-start band: 98.9% against
 98.6% over three rounds (`tests/sdio_unclean_exit.sh`). SDR occupancy at
-MCS7/20, 1500-byte frames, zero gap (`tests/sdio_bench_onair.sh`): ~45 Mbps
-on ch 6 and ~37 Mbps on ch 36 — the ch 6 figure with 22% of the channel
-already occupied before the DUT keyed up, the SDR across the room, and the
-USB sibling's 50 Mbps on ch 36 not explained (host SDIO rate against
-contention was not separated).
+MCS7/20, 1500-byte frames, zero gap (`tests/sdio_bench_onair.sh`), SDR
+occupancy: ~43 Mbps on ch 6, ~38 on ch 36, 36.4 on ch 149. The USB sibling
+on the same board, same sitting, read 46–51 / 47–49 / 50.2. Only ch 149 was
+idle before the DUT keyed up (0%; ch 6 21–25%, ch 36 6–44%), and there the
+duty is 56% over SDIO against 77% over USB — the SDIO path feeds the chip
+more slowly on this host, and which part of it was not separated. Two
+modules, two antennas, SDR across the room.
 
-**The same flood on ch 149 resets the host board**, four times out of four,
-within ~10 s and with nothing in the kernel log; ch 6 and ch 36 floods, the
-ch 149 flood at −40 qdB, and ch 149 at 500 fps all survive. It is not the
-SD slot or SDIO: an RTL8733BU on the same board's USB port, through the USB
-path, reset it the same way during repeated 1M bursts at 500 fps on ch 6
-(~50% PA duty). The common factor is a radio on that board keying its PA at
-high duty; supply sag and RF pickup are both unmeasured guesses. There is
-therefore no ch 149 throughput figure for this part.
+**The Hi3519DV500 board resets when it is hot, whatever the radio does.**
+Six resets with nothing in the kernel log (ch 149 floods, USB 1M bursts,
+and one receive-only run), all with the camera pipeline running and the
+SoC junction sensor at 94–100 °C (`ipcinfo --temp`). With `majestic`
+stopped it settles at 57–60 °C and every one of those cells runs clean.
+Temperature and supply load fall together when the pipeline stops, so this
+is a before-and-after, not an isolation — but it is not PA duty, which is
+what it first looked like. Stop majestic before a long run there.
 
 That USB module doubles as the USB-path regression on the same host: probe
 green with the USB queue profile, TX MCS0/20 96–98% at both witnesses, RX

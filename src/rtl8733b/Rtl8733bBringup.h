@@ -31,8 +31,8 @@ struct RegisterSnapshot {
   uint32_t ext_sys_func_en = 0;
 };
 
-/* Focused RTL8733B USB bring-up: identity, card-enable, and WLAN firmware
- * download only. It deliberately does not claim full device support; the
+/* Focused RTL8733B bring-up (USB, and SDIO for the RTL8733BS): identity,
+ * card-enable, and WLAN firmware download only. It deliberately does not claim full device support; the
  * chip-specific MAC/BB/RF tables and RF calibration remain to be ported. */
 class Rtl8733bBringup {
 public:
@@ -50,6 +50,9 @@ public:
 
 private:
   void pre_init_system_cfg();
+  bool leave_sdio_suspend();
+  bool power_on_sdio();
+  bool power_off_sdio();
   void init_system_cfg();
   bool download_firmware(const uint8_t *fw, size_t size);
   bool check_fw_size(const uint8_t *fw, size_t size);

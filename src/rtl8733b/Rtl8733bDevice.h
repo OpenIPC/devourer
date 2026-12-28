@@ -12,6 +12,7 @@
 #include "IRtlRadio.h"
 #include "Phy8733b.h"
 #include "Rtl8733bBringup.h"
+#include "SdioTxGate8733b.h"
 #include "RtlAdapter.h"
 #include "SelectedChannel.h"
 #include "logger.h"
@@ -177,6 +178,9 @@ private:
    * TXDMA_PQ_MAP (0xf5a0: HIQ/MGQ -> HIGH, VI/VO -> NORMAL, BE/BK -> LOW),
    * the vendor's rtw_get_ff_hwaddr -> halmac bulk-out id mapping. */
   uint8_t ep_for_qsel(uint8_t qsel) const;
+  /* SDIO only: host-side TX FIFO admission for one descriptor+frame block
+   * (src/rtl8733b/SdioTxGate8733b.h). Caller holds _reg_mu. */
+  bool sdio_tx_admit_locked(uint8_t qsel, size_t block_bytes);
   bool configure_tx_power(SelectedChannel channel);
   /* Fill one [txdesc][frame] block at `out`. `agg_num` is the USB TX
    * aggregation block count and belongs on the FIRST descriptor of a packed
@@ -192,6 +196,8 @@ private:
   rtl8733b::Halmac8733bMac _mac;
   rtl8733b::Phy8733b _phy;
   rtl8733b::EfuseInfo _efuse{};
+  rtl8733b::SdioFreeSpace8733b _sdio_fs{};
+  std::atomic<unsigned> _sdio_tx_full{0};
   SelectedChannel _channel{1, 0, CHANNEL_WIDTH_20};
   rtl8733b::ChipInfo _chip{};
   devourer::FwBootStatus _fw_boot{.supported = true};

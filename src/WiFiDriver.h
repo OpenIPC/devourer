@@ -14,6 +14,7 @@ struct libusb_context;
 namespace devourer {
 class UsbDeviceLock;
 class PcieTransport;
+class SdioTransport;
 }
 
 class WiFiDriver {
@@ -67,6 +68,19 @@ public:
   std::unique_ptr<IRadio>
   CreateRadioMt7921(const std::string &bdf,
                     const devourer::DeviceConfig &cfg = {});
+#endif
+
+#if defined(DEVOURER_HAVE_SDIO)
+  /* SDIO counterpart (DEVOURER_SDIO=ON, Linux only). The caller owns the SDIO
+   * function the same way it owns libusb or vfio: bind it to the
+   * devourer_sdio shim (kmod/devourer_sdio/, tests/sdio_shim_bind.sh), open
+   * devourer::SdioTransport::Open("/dev/devourer_sdio0", logger), and hand
+   * the transport in. Dispatch is on SYS_CFG2 (chip-id 0x16 = RTL8733BS on
+   * the RTL8733B HAL); anything else logs and returns nullptr. The shim
+   * allows one opener, so no advisory lock is needed. */
+  std::unique_ptr<IRadio>
+  CreateRadioSdio(std::shared_ptr<devourer::SdioTransport> transport,
+                  const devourer::DeviceConfig &cfg = {});
 #endif
 };
 

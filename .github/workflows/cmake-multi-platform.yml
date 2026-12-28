@@ -234,6 +234,10 @@ jobs:
             flags: "-DDEVOURER_PCIE=ON -DDEVOURER_JAGUAR1=OFF -DDEVOURER_8814=OFF -DDEVOURER_JAGUAR2_8822B=OFF -DDEVOURER_JAGUAR2_8821C=OFF -DDEVOURER_JAGUAR3_8822C=OFF -DDEVOURER_JAGUAR3_8822E=OFF -DDEVOURER_8733B=OFF -DDEVOURER_KESTREL_8852B=OFF"
           - name: pcie+all
             flags: "-DDEVOURER_PCIE=ON -DDEVOURER_MT7921=ON"
+          - name: sdio+8733b-only
+            flags: "-DDEVOURER_SDIO=ON -DDEVOURER_JAGUAR1=OFF -DDEVOURER_8814=OFF -DDEVOURER_JAGUAR2_8822B=OFF -DDEVOURER_JAGUAR2_8821C=OFF -DDEVOURER_JAGUAR3_8822C=OFF -DDEVOURER_JAGUAR3_8822E=OFF -DDEVOURER_KESTREL_8852B=OFF -DDEVOURER_KESTREL_8852C=OFF"
+          - name: sdio+pcie+all
+            flags: "-DDEVOURER_SDIO=ON -DDEVOURER_PCIE=ON -DDEVOURER_MT7921=ON"
           # Jaguar1 stays ON because it has to: MT7612U is deliberately not
           # counted as chip support, so an MT7612U-only configure is a
           # FATAL_ERROR. This proves the subtree is independent of the other
@@ -338,6 +342,14 @@ jobs:
             echo "ERROR: configure should have failed (PCIe without a PCIe-capable chip)"; cat err.log; exit 1
           fi
           grep -q "DEVOURER_PCIE=ON requires" err.log
+
+      - name: Reject "SDIO without the RTL8733B"
+        run: |
+          if cmake -B build-sdio-bad -DDEVOURER_SDIO=ON -DDEVOURER_8733B=OFF \
+                -S "${{ github.workspace }}" 2>err.log; then
+            echo "ERROR: configure should have failed (SDIO without the RTL8733B)"; cat err.log; exit 1
+          fi
+          grep -q "DEVOURER_SDIO=ON requires" err.log
 
       - name: Reject "8814 without jaguar1"
         run: |

@@ -2,7 +2,8 @@
 
 Deep per-backend facts for this subtree, loaded alongside the root CLAUDE.md.
 Chips: RTL8731BU / RTL8733BU, chip-id `0x16`, USB PIDs `0bda:f72b` and
-`0bda:b733`. 1T1R 802.11b/g/n.
+`0bda:b733`; and the RTL8733BS, the same die on SDIO (`024c:b733`), through
+the SDIO transport ("SDIO" below). 1T1R 802.11b/g/n.
 
 This is **not** a Jaguar variant. HALMAC 87xx has its own power sequence,
 firmware layout, MAC register map, descriptor geometry and PHY path, which is
@@ -16,7 +17,8 @@ enable/disable power sequence, system-cfg), `Halmac8733bMac` (MAC init,
 firmware download, EFUSE read + packed-map decode, monitor RX config),
 `Phy8733b` (BB/RF table apply, channel plan, TXAGC, TSSI), plus the header-only
 `FrameParser8733b` (RX descriptor + PHY status), `TxDescriptor8733b` (40-byte
-TX descriptor encoder and the modulation-admission predicates) and
+TX descriptor encoder and the modulation-admission predicates),
+`SdioTxGate8733b` (the RTL8733BS host-side TX page accounting, pure) and
 `Rtl8733bUsbIds`.
 
 BB/AGC/RF tables ride the shared `PhyTableLoader` (`check_positive` walker)
@@ -183,6 +185,80 @@ against, not as constants. (RF-domain quantities are measured on the
   writes already landed. `power_off()` is the full card-disable flow and is
   safe against a partially enabled card; latching the flag on success would
   skip rollback in exactly the case that needs it.
+
+## SDIO (RTL8733BS)
+
+One HAL, two buses: everything above the transport — firmware image, PHY
+tables, descriptors, the RX aggregate walk (`_RND8`, identical on both), TSSI —
+is shared, and the bus differences sit behind `_device.is_sdio()`. The vendor
+reference for all of it is `reference/rtl8733bs` (the USB drop has no SDIO
+sources). What is different:
+
+- **Register access has two modes, and the HAL tells the transport which.**
+  With the MAC off, its registers answer only through the SDIO-local indirect
+  window by CMD52; with it on, CMD53 reaches them directly.
+  `Rtl8733bBringup` calls `set_mac_power()` where the vendor flips
+  `mac_pwr` / `pwr_off_flow_flag`: on after the whole card-enable flow, off
+  before the first card-disable write. The transport starts in the off mode,
+  which is correct in either state and merely slow — that is what lets the
+  factory read the chip-id from a chip in any condition.
+- **Power sequence**: the `INTF_SDIO`/`INTF_ALL` rows of the vendor flows,
+  including the bus-suspend release (`HSUS_CTRL`) and the card-disable rows
+  addressed in the `0x1026xxxx` domain (MAC registers by direct CMD52 — the
+  only access that survives `0x0005[1]`).
+- **Queue map**: management rides the EXTRA DMA mapping (`TXDMA_PQ_MAP`
+  `0xc5a0`), EXTRA gets its own eight pages, and the public pool is 195 pages
+  instead of 203. Frames are written to the TX FIFO of their queue
+  (`sdio_fifo_for_qsel_8733b`); firmware pages go to HIGH.
+- **TX flow control is the host's job.** USB NAKs a full FIFO; on SDIO a
+  write the chip has no pages for is lost. `sdio_tx_admit_locked` keeps the
+  vendor's shadow of the free-page and OQT counters, debits it per frame and
+  re-reads `REG_SDIO_FREE_TXPG` only when the shadow says there is no room —
+  so the send path does no bus read while there is headroom, and one 13-byte
+  CMD53 per poll while the FIFO is full, for up to the 100 ms the USB path
+  gives a NAKing endpoint. The gate is strictly-greater, as the vendor has
+  it. No packet-offset shim (that exists for the USB max-packet boundary) and
+  no multi-frame aggregation on this bus.
+- **RX is interrupt-driven**: the shim's handler zeroes HIMR to quench the
+  level-triggered card interrupt, the transport reads HISR + RX_REQ_LEN in
+  one CMD53, drains the RX FIFO while a length is pending, and writes the
+  mask back. RX aggregation runs in DMA mode with the vendor's SDIO
+  threshold; an aggregate is bounded by the 16 KiB RX FIFO.
+- **EFUSE**: the MAC address is at logical `0x11A` (`0x108` on USB); the
+  VID/PID fields are USB-block contents and read zero.
+
+Measured on one unit (LB-LINK BL-M8733BS2, cut D, 50 MHz SD high-speed, on a
+Hi3519DV500 board), all figures 2000-frame bursts at 500 fps unless noted:
+TX to an external-antenna RTL8832CU witness 77–92% across CCK/OFDM/HT on
+ch 6 and 97–98% on ch 36 at 20 and 40 MHz (the ch 36 MCS7/20 cell read
+76–90% later the same day on the same binary, MCS0/4 unmoved, cause not
+isolated — 97% is that pairing's best, not its level); RX from an RTL8812BU 97–100%
+(MCS7/20 88% on ch 6, MCS7/40 79% on ch 36) with zero malformed aggregates;
+max-duty bursts of 20 000 frames complete with zero failed submissions at
+~4.0 k fps (6M, PHY-limited, the gate back-pressuring) and ~8.5 k fps
+(MCS7/20). The same TX runs read 0.8% at MCS7/20 and 30% at 54M on an
+internal-antenna Archer T3U on ch 6 while the 8832CU held 77–80% — that is
+the T3U's known cliff, and the reason both witnesses were up. A session
+after a SIGKILLed one takes the "MAC found powered" path (card-disable, then
+the normal flow) and delivers inside the clean-start band: 98.9% against
+98.6% over three rounds (`tests/sdio_unclean_exit.sh`). SDR occupancy at
+MCS7/20, 1500-byte frames, zero gap (`tests/sdio_bench_onair.sh`): ~45 Mbps
+on ch 6 and ~37 Mbps on ch 36 — the ch 6 figure with 22% of the channel
+already occupied before the DUT keyed up, the SDR across the room, and the
+USB sibling's 50 Mbps on ch 36 not explained (host SDIO rate against
+contention was not separated).
+
+**The same flood on ch 149 resets the host board**, four times out of four,
+within ~10 s and with nothing in the kernel log; ch 6 and ch 36 floods, the
+ch 149 flood at −40 qdB, and ch 149 at 500 fps all survive. That pattern is
+what a supply that cannot carry the PA at high duty in UNII-3 would look
+like — the module is fed from the SD slot — but the rail was not measured and
+the vendor driver was not driven the same way, so the cause is a hypothesis.
+There is therefore no ch 149 throughput figure for this part.
+
+Not exercised on this bus: 10 MHz narrowband, A-MPDU, the ACK responder, CCX
+TX reports, the CCA gates, FastRetune and UHS timing. Record and harnesses:
+`docs/rtl8733b.md` "RTL8733BS over SDIO".
 
 ## Admission contract
 

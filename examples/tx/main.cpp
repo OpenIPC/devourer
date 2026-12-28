@@ -66,6 +66,9 @@
 #if defined(DEVOURER_HAVE_KESTREL)
 #include "kestrel/KestrelUsb3Switch.h"
 #endif
+#if defined(DEVOURER_HAVE_SDIO)
+#include "SdioTransport.h"
+#endif
 #if defined(DEVOURER_HAVE_JAGUAR2_8822B)
 #include "jaguar2/Jaguar2Usb3Switch.h"
 #endif
@@ -469,6 +472,10 @@ static void packetProcessor(const Packet &packet) {
 }
 
 void usb_event_loop(Logger_t _logger, libusb_context *ctx) {
+  /* No context on the SDIO path: an SDIO host need not have a USB bus at
+   * all, and libusb_init fails outright on one that does not. */
+  if (ctx == nullptr)
+    return;
   /* Poll with a timeout (not the blocking libusb_handle_events) so the thread
    * notices g_devourer_should_stop and returns — letting main() join it before
    * libusb_exit. A still-running event thread inside libusb at exit time trips
@@ -526,8 +533,13 @@ int main(int argc, char **argv) {
    * demo). USB open/claim is skipped; libusb is still initialised so the
    * (idle) event thread below runs unchanged. */
   const char *pcie_bdf = std::getenv("DEVOURER_PCIE_BDF");
+  /* DEVOURER_SDIO_DEV=/dev/devourer_sdio0 — likewise for an SDIO adapter
+   * (RTL8733BS) behind the devourer_sdio shim (DEVOURER_SDIO builds). */
+  const char *sdio_dev = std::getenv("DEVOURER_SDIO_DEV");
 
-  if (pcie_bdf) {
+  if (sdio_dev) {
+    /* Nothing to open: libusb is never initialised on this path. */
+  } else if (pcie_bdf) {
     rc = libusb_init(&context);
     if (rc < 0)
       return rc;
@@ -640,7 +652,7 @@ int main(int argc, char **argv) {
   }
 
   std::shared_ptr<devourer::UsbDeviceLock> usb_lock;
-  if (!pcie_bdf) {
+  if (!pcie_bdf && !sdio_dev) {
     libusb_device *device = libusb_get_device(handle);
     libusb_device_descriptor desc{};
     libusb_get_device_descriptor(device, &desc);
@@ -870,7 +882,23 @@ int main(int argc, char **argv) {
                                                    devourer_config_from_env());
   } else
 #endif
+#if defined(DEVOURER_HAVE_SDIO)
+  if (sdio_dev) {
+    auto transport = devourer::SdioTransport::Open(sdio_dev, logger);
+    if (!transport)
+      return 1;
+    devourer::Ev(*g_ev, "init.timing")
+        .f("stage", "txdemo.open_device")
+        .f("ms", ms_since_start());
+    owned_device = wifi_driver.CreateRadioSdio(std::move(transport),
+                                               devourer_config_from_env());
+  } else
+#endif
   {
+    if (sdio_dev) {
+      logger->error("DEVOURER_SDIO_DEV set but this build has DEVOURER_SDIO=OFF");
+      return 1;
+    }
     if (pcie_bdf) {
       logger->error("DEVOURER_PCIE_BDF: no such card, or no driver for it in "
                     "this build (DEVOURER_PCIE is OFF)");

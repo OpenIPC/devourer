@@ -32,6 +32,7 @@ upstream history.
 | `rtl8852bu`      | `josephnef/rtl8852bu` (fork of morrownr/rtl8852bu-20250826) | default | Kestrel — 8852BU/8832BU (Wi-Fi 6) |
 | `rtl8852cu`      | `josephnef/rtl8852cu` (fork of morrownr/rtl8852cu-20251113) | default | Kestrel — 8852CU/8832CU (Wi-Fi 6) |
 | `rtl8733bu-20230626` | `libc0607/rtl8733bu-20230626` | `v5.13.0.1` | RTL8733B — 8731BU/8733BU (HALMAC 87xx) |
+| `rtl8733bs` | `openipc/realtek-wlan` (branch `rtl8733bs`) | `v5.15.17-113` | RTL8733BS — the SDIO sibling; the only drop here with the HALMAC SDIO sources |
 | `mt76`           | `openwrt/mt76` | `master` @ `be5ce79` | MediaTek — MT7612U (mainline, not a vendor drop) |
 
 ## Why these forks
@@ -86,6 +87,14 @@ upstream history.
   C2H/TX-tasklet); it is deliberately **not** a submodule because nothing in
   `hal/` is generated from it and the already hardware-validated artifacts were
   not replaced with untested ones. `docs/rtl8733b.md` records what was compared.
+- **openipc/realtek-wlan `rtl8733bs` for the SDIO transport.** The USB drop
+  above ships no SDIO code at all (no `halmac_sdio_87xx.c`), so the RTL8733BS
+  path needs its own reference: this is the vendor SDIO driver OpenIPC builds
+  as `8733bs.ko`, pinned at the commit the lab's SDIO board runs, which makes
+  it both the source the SDIO register access, power-sequence rows, queue map
+  and TX page accounting were ported from and the kernel-driver control for
+  the same hardware. Nothing under `hal/` is generated from it: the firmware
+  and PHY tables stay the USB drop's, which one HAL serves on both buses.
 
 - **openwrt/mt76 for MT7612U.** The MediaTek parts have no out-of-tree vendor
   drop to mirror: mt76 *is* the reference, maintained in mainline Linux and

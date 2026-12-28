@@ -148,7 +148,7 @@ struct AdapterCaps {
   uint8_t chip_id = 0;             /* SYS_CFG2 (0x00FC) dispatch byte */
   ChipGeneration generation = ChipGeneration::Unknown;
   const char *variant = "";        /* per-family variant tag ("C8822B", ICType) */
-  const char *transport = "";      /* "usb" | "pcie" */
+  const char *transport = "";      /* "usb" | "pcie" | "sdio" */
 
   /* --- chains (EFUSE RF-type on Jaguar1; per-variant on Jaguar2/3) --- */
   uint8_t tx_chains = 0;

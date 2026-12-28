@@ -14,6 +14,9 @@
 #if defined(DEVOURER_HAVE_PCIE)
 #include "PcieTransport.h"
 #endif
+#if defined(DEVOURER_HAVE_SDIO)
+#include "SdioTransport.h"
+#endif
 #if defined(DEVOURER_HAVE_JAGUAR1)
 #include "jaguar1/RtlJaguarDevice.h"
 #endif
@@ -527,3 +530,29 @@ WiFiDriver::CreateRadioMt7921(const std::string &bdf,
   return std::make_unique<Mt7921Radio>(bdf, chip, _logger, cfg);
 }
 #endif /* DEVOURER_HAVE_MT7921 */
+
+#if defined(DEVOURER_HAVE_SDIO)
+std::unique_ptr<IRadio> WiFiDriver::CreateRadioSdio(
+    std::shared_ptr<devourer::SdioTransport> transport,
+    const devourer::DeviceConfig &cfg) {
+  if (!transport) {
+    _logger->error("CreateRadioSdio: null transport");
+    return nullptr;
+  }
+  /* SYS_CFG2 through the transport's MAC-off register path (the SDIO-local
+   * indirect window), which answers whatever state the chip was left in. */
+  const uint8_t chip_id = transport->read8(0x00fc);
+  const devourer::SdioLinkInfo link = transport->sdio_info();
+  if (rtl8733b::is_chip_id(chip_id)) {
+    _logger->info("Creating Rtl8733bDevice over SDIO ({}; {:04x}:{:04x}, "
+                  "chip-id 0x{:02x})",
+                  transport->path(), link.vendor, link.device, chip_id);
+    return std::make_unique<Rtl8733bDevice>(
+        RtlAdapter(std::move(transport), _logger, cfg), _logger, cfg);
+  }
+  _logger->error("SDIO function {:04x}:{:04x} at {} reports chip-id 0x{:02x}; "
+                 "only the RTL8733BS (0x16) has an SDIO HAL",
+                 link.vendor, link.device, transport->path(), chip_id);
+  return nullptr;
+}
+#endif

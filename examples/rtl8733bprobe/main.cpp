@@ -1,4 +1,6 @@
-/* Staged RTL8731BU / RTL8733BU USB bring-up probe.
+/* Staged RTL8731BU / RTL8733BU USB bring-up probe; with --sdio <device> the
+ * same stages run against an RTL8733BS through the devourer_sdio shim
+ * (DEVOURER_SDIO builds).
  *
  *   id     USB/register-plane identity only
  *   off    vendor card-disable/RF-off from the current state
@@ -26,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -40,6 +43,9 @@
 #include "rtl8733b/Phy8733b.h"
 #include "rtl8733b/Rtl8733bBringup.h"
 #include "rtl8733b/Rtl8733bUsbIds.h"
+#if defined(DEVOURER_HAVE_SDIO)
+#include "SdioTransport.h"
+#endif
 
 namespace {
 class PowerDownGuard {
@@ -129,8 +135,13 @@ int main(int argc, char **argv) {
   uint16_t parsed_bus = 0, parsed_address = 0;
   int want_bus = -1, want_address = -1;
   uint16_t channel = 6, width = 20, offset = 0;
+  std::string sdio_path;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
+    if (arg == "--sdio" && i + 1 < argc) {
+      sdio_path = argv[++i];
+      continue;
+    }
     if (arg == "id" || arg == "off" || arg == "power" ||
         arg == "efuse" || arg == "fw" || arg == "mac" || arg == "phy" ||
         arg == "chan" || arg == "tssi" || arg == "tssi-bb" ||
@@ -162,6 +173,7 @@ int main(int argc, char **argv) {
                    "usage: %s [id|off|power|efuse|fw|mac|phy|chan|tssi|"
                    "tssi-bb|tssi-thermal|tssi-analog|tssi-enable] "
                    "[--vid N --pid N] [--bus N] [--address N] "
+                   "[--sdio /dev/devourer_sdioN] "
                    "[--channel N --width 5|10|20|40 --offset 0|1|2]\n",
                    argv[0]);
       return 2;
@@ -186,47 +198,65 @@ int main(int argc, char **argv) {
                                           : 0;
   auto logger = std::make_shared<Logger>();
   devourer::DeviceSession session(logger);
-  libusb_context *ctx = nullptr;
-  if (libusb_init(&ctx) < 0)
-    return 1;
-  session.adopt_context(ctx);
-
-  libusb_device_handle *handle = nullptr;
   uint16_t vid = want_vid, pid = want_pid;
-  if (want_vid) {
-    handle = open_matching(ctx, want_vid, want_pid, want_bus, want_address);
+  uint8_t bus = 0, address = 0;
+  std::optional<RtlAdapter> opened_adapter;
+  if (!sdio_path.empty()) {
+#if defined(DEVOURER_HAVE_SDIO)
+    auto transport = devourer::SdioTransport::Open(sdio_path, logger);
+    if (!transport)
+      return 1;
+    const devourer::SdioLinkInfo link = transport->sdio_info();
+    vid = link.vendor;
+    pid = link.device;
+    opened_adapter.emplace(std::move(transport), logger);
+#else
+    std::fprintf(stderr, "--sdio needs a -DDEVOURER_SDIO=ON build\n");
+    return 2;
+#endif
   } else {
-    for (const rtl8733b::UsbId &id : rtl8733b::kUsbIds) {
-      handle = open_matching(ctx, id.vid, id.pid, want_bus, want_address);
-      if (handle) {
-        vid = id.vid;
-        pid = id.pid;
-        break;
+    libusb_context *ctx = nullptr;
+    if (libusb_init(&ctx) < 0)
+      return 1;
+    session.adopt_context(ctx);
+
+    libusb_device_handle *handle = nullptr;
+    if (want_vid) {
+      handle = open_matching(ctx, want_vid, want_pid, want_bus, want_address);
+    } else {
+      for (const rtl8733b::UsbId &id : rtl8733b::kUsbIds) {
+        handle = open_matching(ctx, id.vid, id.pid, want_bus, want_address);
+        if (handle) {
+          vid = id.vid;
+          pid = id.pid;
+          break;
+        }
       }
     }
-  }
-  if (!handle) {
-    logger->error(
-        "no matching RTL8733B USB adapter found (expected 0bda:f72b or "
-        "0bda:b733; bus={} address={})",
-        want_bus, want_address);
-    return 1;
-  }
+    if (!handle) {
+      logger->error(
+          "no matching RTL8733B USB adapter found (expected 0bda:f72b or "
+          "0bda:b733; bus={} address={})",
+          want_bus, want_address);
+      return 1;
+    }
 
-  libusb_device *opened = libusb_get_device(handle);
-  const uint8_t bus = libusb_get_bus_number(opened);
-  const uint8_t address = libusb_get_device_address(opened);
+    libusb_device *opened = libusb_get_device(handle);
+    bus = libusb_get_bus_number(opened);
+    address = libusb_get_device_address(opened);
 
-  std::shared_ptr<devourer::UsbDeviceLock> lock;
-  if (devourer::claim_interface_then_reset(handle, 0, logger, true, lock, {}, ctx) !=
-      0) {
+    std::shared_ptr<devourer::UsbDeviceLock> lock;
+    if (devourer::claim_interface_then_reset(handle, 0, logger, true, lock, {}, ctx) !=
+        0) {
+      session.adopt_handle(handle, 0);
+      return 1;
+    }
     session.adopt_handle(handle, 0);
-    return 1;
-  }
-  session.adopt_handle(handle, 0);
-  session.adopt_lock(lock);
+    session.adopt_lock(lock);
 
-  RtlAdapter adapter(handle, logger, ctx, lock);
+    opened_adapter.emplace(handle, logger, ctx, lock);
+  }
+  RtlAdapter adapter = *opened_adapter;
   rtl8733b::Rtl8733bBringup dev(adapter, logger);
   PowerDownGuard power_down(dev);
   try {

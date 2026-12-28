@@ -45,3 +45,8 @@
 	url = https://github.com/openwrt/mt76.git
 	branch = master
 	shallow = true
+[submodule "reference/rtl8733bs"]
+	path = reference/rtl8733bs
+	url = https://github.com/openipc/realtek-wlan.git
+	branch = rtl8733bs
+	shallow = true

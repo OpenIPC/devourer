@@ -451,12 +451,16 @@ void die_at(const char *point, const std::string &kill) {
   if (kill == point && !g_stop) raise(SIGKILL); /* (stopped: the parent may be gone) */
 }
 
+uint32_t entry_of(const Chip &chip) { /* after rom_up() */
+  return chip.chip_id() == 0x7922 ? kEntryMt7922 : kEntryMt7921;
+}
+
 bool corrupt_image(PcieBus &bus, Chip &chip) {
   std::vector<uint8_t> bad(kProgram, kProgram + sizeof kProgram);
   bad[100] ^= 1;
   if (!rom_up(bus, chip)) return false;
   stage(kLoading);
-  const bool taken = chip.load_program(kEntryMt7921, bad.data(), bad.size());
+  const bool taken = chip.load_program(entry_of(chip), bad.data(), bad.size());
   printf("{\"ev\":\"mt.corrupt\",\"taken\":%s}\n", taken ? "true" : "false");
   return !taken;
 }
@@ -516,7 +520,7 @@ bool run_program(ProbeBus &bus, Chip &chip, const Args &a, const std::string &ki
   if (a.corrupt && !corrupt_image(bus, chip)) return false;
   if (!rom_up(bus, chip)) return false;
   die_at("rom", kill);
-  const uint32_t entry = chip.chip_id() == 0x7922 ? kEntryMt7922 : kEntryMt7921;
+  const uint32_t entry = entry_of(chip);
   const uint32_t nonce = static_cast<uint32_t>(now_us()) | 1;
   for (uint32_t at = 0; at <= kMbSent; at += 4) bus.wr(kMailbox + at, 0);
   bus.wr(kMailbox + kMbNonce, nonce);

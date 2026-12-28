@@ -20,8 +20,8 @@ class PcieBus : public Bus {
 public:
   /* `events`: entries of 2 KiB in the event ring, 2 to 4095 (tried: 8 to 2048). 8 is
    * the kernel's and enough for command replies; a program that streams through it
-   * needs more. **On an MT7922 take 1024 or more for that,** as a precaution: two streams
-   * through 8 left its internal bus dead until the machine was unplugged
+   * needs more. **On an MT7922 take 1024 or more for that,** as a precaution: a stream
+   * through a small ring can leave its internal bus dead until the machine is unplugged
    * (docs/mt7921.md, "Open"). */
   explicit PcieBus(std::string bdf, uint32_t events = 8)
       : _bdf(std::move(bdf)), _events(events) {}
@@ -51,8 +51,9 @@ public:
 
   /* `len` bytes, a multiple of 128 and at most max_load(), into the chip's memory while
    * the program runs. Returns once all of it is there. False: perhaps only a part came,
-   * and finish_load() has to follow, before any reset: stop(), halt(), start(). A program that turns the chip's DMA
-   * from the host off (MT_MCU_DMA0_FROM_HOST) has to turn it on again for this. */
+   * and finish_load() has to follow, before any reset: stop(), halt(), start(). A program
+   * that turns the chip's DMA from the host off (MT_MCU_DMA0_FROM_HOST) has to turn it on
+   * again for this. */
   bool load(uint32_t addr, const uint8_t *data, size_t len);
   size_t max_load() const { return size_t{_fwdl.n - 1} * _fwdl.buf_size; }
 

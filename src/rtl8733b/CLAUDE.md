@@ -250,11 +250,18 @@ contention was not separated).
 
 **The same flood on ch 149 resets the host board**, four times out of four,
 within ~10 s and with nothing in the kernel log; ch 6 and ch 36 floods, the
-ch 149 flood at −40 qdB, and ch 149 at 500 fps all survive. That pattern is
-what a supply that cannot carry the PA at high duty in UNII-3 would look
-like — the module is fed from the SD slot — but the rail was not measured and
-the vendor driver was not driven the same way, so the cause is a hypothesis.
-There is therefore no ch 149 throughput figure for this part.
+ch 149 flood at −40 qdB, and ch 149 at 500 fps all survive. It is not the
+SD slot or SDIO: an RTL8733BU on the same board's USB port, through the USB
+path, reset it the same way during repeated 1M bursts at 500 fps on ch 6
+(~50% PA duty). The common factor is a radio on that board keying its PA at
+high duty; supply sag and RF pickup are both unmeasured guesses. There is
+therefore no ch 149 throughput figure for this part.
+
+That USB module doubles as the USB-path regression on the same host: probe
+green with the USB queue profile, TX MCS0/20 96–98% at both witnesses, RX
+95–96% on ch 36. Its MCS7/20 TX read 60–66% at the 8832CU and 96% at the
+T3U while the SDIO module read 95–98% and 83–86% — two modules, two antenna
+positions, so a link comparison and not a bus one.
 
 Not exercised on this bus: 10 MHz narrowband, A-MPDU, the ACK responder, CCX
 TX reports, the CCA gates, FastRetune and UHS timing. Record and harnesses:

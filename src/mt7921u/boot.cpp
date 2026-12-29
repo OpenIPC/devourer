@@ -103,8 +103,11 @@ int run(struct mt7921u_dev *d, const Rmw *ops, size_t n)
 	return 0;
 }
 
-/* mt792xu_epctl_rst_opt(false): endpoint resets do not outlive the WF reset. */
-int ep_rst_opt(struct mt7921u_dev *d) { return uhw_rmw(d, MT_SSUSB_EP_RST_OPT, 0x007003f0, 0); }
+/* mt792xu_epctl_rst_opt(false): endpoint resets do not outlive the WF reset.
+ * mt76 uses the host wrapper's request, which WinUSB refuses here: it takes 0x5e's
+ * recipient for an endpoint, and 0x90 (wIndex's low byte) is none of the adapter's.
+ * The plain request reaches the same register. */
+int ep_rst_opt(struct mt7921u_dev *d) { return mt7921u_rmw(d, MT_SSUSB_EP_RST_OPT, 0x007003f0, 0); }
 
 /* mt792xu_dma_init. "TX" is host to chip: the ROM's commands. */
 int dma_init(struct mt7921u_dev *d)

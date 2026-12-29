@@ -38,6 +38,8 @@ BUSES="${BUSES:-usb sdio}"
 CH="${CH:-149}"
 REPS="${REPS:-2}"
 READS="${READS:-2000}"
+FLOOD_RATE="${FLOOD_RATE:-MCS7/20}"     # what the flood is sent at
+FLOOD_MIN_FPS="${FLOOD_MIN_FPS:-1000}"  # below this a flood cell is refused
 DEPART_SECS="${DEPART_SECS:-30}"
 DEPART_FRAMES="${DEPART_FRAMES:-2500}"
 DEPART_GAP_US="${DEPART_GAP_US:-8000}"
@@ -103,15 +105,20 @@ phase_tsf() {
     for load in quiet flood; do
       if [ "$load" = flood ]; then
         local_run flood env DEVOURER_VID="0x${FLOOD%:*}" DEVOURER_PID="0x${FLOOD#*:}" \
-          DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE=MCS7/20 DEVOURER_TX_GAP_US=0 $QUIET \
-          timeout --signal=INT 120 "$ROOT/build/txdemo" > /dev/null 2>&1 &
+          DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE="$FLOOD_RATE" DEVOURER_TX_GAP_US=0 $QUIET \
+          timeout --signal=INT $((REPS * 45 + 60)) "$ROOT/build/txdemo" > /dev/null 2>&1 &
         sleep 6
       fi
       for r in $(seq 1 "$REPS"); do
         printf -- '-- %s %s rep %s%s\n' "$bus" "$load" "$r" "$(temp)"
         local line
         line=$(on_board "$bus" ./tsf_under_rx "$READS" 2000 | grep -F '"ev":"tsf_under_rx"')
-        if [ -n "$line" ]; then
+        # A flood cell the flood did not reach is not a flood cell.
+        local fps
+        fps=$(echo "$line" | sed -n 's/.*"rx_fps":\([0-9]*\).*/\1/p')
+        if [ -n "$line" ] && [ "$load" = flood ] && [ "${fps:-0}" -lt "$FLOOD_MIN_FPS" ]; then
+          missing "tsf_under_rx $bus flood rep $r: only ${fps:-0} frames/s arrived"
+        elif [ -n "$line" ]; then
           echo "   $(echo "$line" | sed 's/.*"reads":/reads /; s/[{}"]//g; s/,/ /g')"
         else
           missing "tsf_under_rx $bus $load rep $r"

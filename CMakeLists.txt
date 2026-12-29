@@ -781,7 +781,7 @@ endif()
 # POSIX bench tools (unistd.h / _exit), so not on Windows.
 if(NOT WIN32)
 foreach(m0probe dl_departure_tx txegress_witness beacon_update_probe ue_rx_probe
-        tsf_under_rx)
+        tsf_under_rx beacon_steer_check)
     add_executable(${m0probe}
         tests/${m0probe}.cpp
         examples/common/env_config.cpp

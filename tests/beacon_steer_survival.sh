@@ -15,6 +15,7 @@
 # Usage: sudo -v; tests/beacon_steer_survival.sh [n_steers] [steer_us] [period_s]
 #   MASTER_VID/MASTER_PID  master USB ids   (default 0x2357/0x012d — 8812BU)
 #   OBS_PID                observer USB pid (default 0xc811 — 8811CU)
+#   OBS_VID                observer USB vid (default 0x0bda)
 #   STEER_MODE=coarse      use AdjustBeaconTiming instead of the fine variant
 #   OBS_ONLY=1             observer only (master runs elsewhere, e.g. PCIe rig)
 #   MASTER_CMD='ssh rig …' run this command as the master instead of the local
@@ -35,9 +36,9 @@ MLOG="$TMP/master.log"; OLOG="$TMP/obs.log"
 OBS_SECS=$(( 4 + PERIOD * (N + 2) + 6 ))
 
 cleanup() {
-  sudo pkill -9 -x bsteer_master 2>/dev/null
+  sudo pkill -9 -x beacon_steer_ch 2>/dev/null
   sudo pkill -9 -x bsteer_obs 2>/dev/null
-  rm -f /tmp/bsteer_master /tmp/bsteer_obs
+  rm -f /tmp/bsteer_obs
 }
 trap cleanup EXIT INT TERM
 
@@ -70,6 +71,7 @@ int main(int argc,char**argv){
   libusb_set_option(ctx,LIBUSB_OPTION_LOG_LEVEL,LIBUSB_LOG_LEVEL_WARNING);
   uint16_t vid=0x0bda,pid=0xc811;
   if(const char*p=std::getenv("OBS_PID")) pid=(uint16_t)strtoul(p,0,0);
+  if(const char*v=std::getenv("OBS_VID")) vid=(uint16_t)strtoul(v,0,0);
   uint8_t ch=36; if(const char*c=std::getenv("DEVOURER_CHANNEL")) ch=atoi(c);
   auto*h=libusb_open_device_with_vid_pid(ctx,vid,pid);
   if(!h){fprintf(stderr,"obs open %04x:%04x fail\n",vid,pid);return 1;}
@@ -99,12 +101,11 @@ echo "building observer + master ..."
 g++ $CXXFLAGS "$TMP/obs.cpp" examples/common/env_config.cpp "$LIB" $LDLIBS \
     -o /tmp/bsteer_obs || exit 1
 if [ -z "${OBS_ONLY:-}" ] && [ -z "${MASTER_CMD:-}" ]; then
-  g++ $CXXFLAGS tests/beacon_steer_check.cpp examples/common/env_config.cpp \
-      "$LIB" $LDLIBS -o /tmp/bsteer_master || exit 1
+  cmake --build build --target beacon_steer_check -j >/dev/null || exit 1
 fi
 
 echo "== observer pid=${OBS_PID:-0xc811} ch$CH for ${OBS_SECS}s =="
-sudo DEVOURER_CHANNEL="$CH" OBS_PID="${OBS_PID:-0xc811}" \
+sudo DEVOURER_CHANNEL="$CH" OBS_PID="${OBS_PID:-0xc811}" OBS_VID="${OBS_VID:-0x0bda}" \
     /tmp/bsteer_obs "$OBS_SECS" >"$OLOG" 2>/dev/null &
 OBS=$!
 sleep 3   # let observer RX settle
@@ -118,7 +119,7 @@ elif [ -z "${OBS_ONLY:-}" ]; then
   echo "== master ${MASTER_VID:-0x2357}:${MASTER_PID:-0x012d} — $N x ${STEER_US}us every ${PERIOD}s (${STEER_MODE:-fine}) =="
   sudo DEVOURER_CHANNEL="$CH" DEVOURER_VID="${MASTER_VID:-0x2357}" \
       DEVOURER_PID="${MASTER_PID:-0x012d}" ${STEER_MODE:+STEER_MODE="$STEER_MODE"} \
-      /tmp/bsteer_master "$N" "$STEER_US" "$PERIOD" >"$MLOG" 2>"$TMP/master.err" ||
+      build/beacon_steer_check "$N" "$STEER_US" "$PERIOD" >"$MLOG" 2>"$TMP/master.err" ||
       { echo "MASTER FAILED"; sed -n '$p' "$TMP/master.err"; }
   cat "$MLOG"
 else

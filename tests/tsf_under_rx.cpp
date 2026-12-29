@@ -10,6 +10,7 @@
 //
 //   DEVOURER_PID=0xb733 DEVOURER_CHANNEL=36 build/tsf_under_rx [reads] [gap_us]
 //   DEVOURER_SDIO_DEV=/dev/devourer_sdio0 DEVOURER_CHANNEL=36 build/tsf_under_rx
+//   TSF_NO_RX=1 ... build/tsf_under_rx [reads] [gap_us]   the control: no RX loop
 //
 // Run it twice per bus: on the channel as it is, and with a second adapter
 // flooding the channel (txdemo, DEVOURER_TX_GAP_US=0). The flood is the test.
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <unistd.h>
@@ -45,9 +47,17 @@ int main(int argc, char **argv) {
     return 1;
   IRadio *dev = radio.dev.get();
 
+  /* TSF_NO_RX=1: the same reads on a chip that is up with no RX loop, the
+   * control for what the loop itself adds to a read. */
+  const char *nr = std::getenv("TSF_NO_RX");
+  const bool no_rx = nr && *nr && std::strcmp(nr, "0") != 0;
   std::atomic<bool> rx_failed{false};
   std::thread rx([&] {
     try {
+      if (no_rx) {
+        dev->InitWrite(SelectedChannel{ch, 0, CHANNEL_WIDTH_20});
+        return;
+      }
       dev->Init(
           [](const Packet &p) {
             ++g_frames;
@@ -118,11 +128,12 @@ int main(int argc, char **argv) {
   auto q = [&](double p) {
     return us.empty() ? 0.0 : us[static_cast<size_t>(p * (us.size() - 1))];
   };
-  printf("{\"ev\":\"tsf_under_rx\",\"radio\":\"%s\",\"ch\":%u,\"reads\":%d,"
+  printf("{\"ev\":\"tsf_under_rx\",\"radio\":\"%s\",\"ch\":%u,\"rx_loop\":%d,"
+         "\"gap_us\":%d,\"reads\":%d,"
          "\"ok\":%zu,\"threw\":%d,\"zero\":%d,\"backwards\":%d,"
          "\"mean_us\":%.1f,\"p50_us\":%.1f,\"p99_us\":%.1f,\"max_us\":%.1f,"
          "\"rx_fps\":%.0f,\"rx_kbps\":%.0f}\n",
-         radio.label.c_str(), ch, reads, us.size(), threw, zero, backwards,
+         radio.label.c_str(), ch, no_rx ? 0 : 1, gap_us, reads, us.size(), threw, zero, backwards,
          us.empty() ? 0.0 : sum / us.size(), q(.50), q(.99),
          us.empty() ? 0.0 : us.back(), frames / secs, bytes * 8 / secs / 1000);
   fflush(stdout);

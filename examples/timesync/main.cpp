@@ -67,6 +67,9 @@
 #include "PcieTransport.h"
 #include "pcie_env.h"
 #endif
+#if defined(DEVOURER_HAVE_SDIO)
+#include "SdioTransport.h"
+#endif
 
 #define USB_VENDOR_ID 0x0bda
 static constexpr uint16_t kRealtekProductIds[] = {
@@ -399,10 +402,18 @@ static void run_ue(IRadio* dev, const timesync::Config& c) {
   // for a crisp TBTT departure. This is the closed-loop LTE timing advance.
   if (c.hwbeacon) {
     dev->SetCcaMode(true);
+    dev->SetBeaconBackoff(false); /* where the backend can: no random slots */
     int interval_tu = c.interval_ms * 1000 / 1024;
     if (interval_tu < 1) interval_tu = 1;
     auto up = tdma::build_frame(rt, static_cast<tdma::Class>(timesync::kClassUplink),
                                 0, 0, 0);
+    /* DEVOURER_TSYNC_UPLINK_BEACON=1: type the uplink as a beacon. Needed on
+     * the RTL8733B, whose engine airs a frame of any other type again and
+     * again through the TBTT hold time (about 24 copies in 3.6 ms). */
+    if (const char* b = std::getenv("DEVOURER_TSYNC_UPLINK_BEACON");
+        b && *b && std::strcmp(b, "0") != 0)
+      up = tdma::as_beacon_frame(up, rt.size(),
+                                 static_cast<uint16_t>(interval_tu));
     bool ok = dev->StartBeacon(up.data(), up.size(), interval_tu);
     fprintf(stderr, "timesync ue(HW-beacon uplink): StartBeacon(%d TU) -> %s; "
                     "steering via AdjustBeaconTimingFine\n",
@@ -513,6 +524,17 @@ int main() {
    * RX/TX demos). A PCIe master collapses the software-downlink stamp→air
    * floor from ~93 µs (USB submit path) to ~12 µs (the MAC TX pipeline). */
   const char* pcie_bdf = std::getenv("DEVOURER_PCIE_BDF");
+  /* DEVOURER_SDIO_DEV=/dev/devourer_sdio0 — an SDIO adapter (RTL8733BS) behind
+   * the devourer_sdio shim (DEVOURER_SDIO builds); libusb is never touched. */
+  const char* sdio_dev = std::getenv("DEVOURER_SDIO_DEV");
+#if defined(DEVOURER_HAVE_SDIO)
+  if (sdio_dev) {
+    auto transport = devourer::SdioTransport::Open(sdio_dev, logger);
+    if (!transport) return 1;
+    owned_device =
+        wifi.CreateRadioSdio(std::move(transport), devourer_config_from_env());
+  } else
+#endif
 #if defined(DEVOURER_HAVE_PCIE)
   if (pcie_bdf) {
     auto transport = devourer::PcieTransport::Open(
@@ -523,6 +545,10 @@ int main() {
   } else
 #endif
   {
+    if (sdio_dev) {
+      logger->error("DEVOURER_SDIO_DEV set but this build has DEVOURER_SDIO=OFF");
+      return 1;
+    }
     if (pcie_bdf) {
       logger->error("DEVOURER_PCIE_BDF: no such card, or no driver for it in "
                     "this build (DEVOURER_PCIE is OFF)");

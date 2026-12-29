@@ -13,7 +13,14 @@
 #   arq    copies of each frame at $WITNESS with nobody acknowledging, per
 #          retry limit, then at retry 12 with $RESPONDER answering
 #
-#   BOARD=root@board.example tests/sdio_features_onair.sh [hop] [cca] [ampdu] [arq]
+#   ccx    per-frame tx.report at retry 12, to $RESPONDER answering and to
+#          nobody: ACK rate, retries, and reports per frame sent (not in the
+#          default set)
+#
+#   pwr    burst level at a bench SDR per TX-power offset ($PWR_OFFSETS, qdB;
+#          $SDR_GAIN; not in the default set)
+#
+#   BOARD=root@board.example tests/sdio_features_onair.sh [hop] [cca] [ampdu] [arq] [ccx] [pwr]
 #
 # Run as yourself; only the bench adapters are raised ($SUDO). The board needs
 # txdemo in $BOARD_DIR, the SDIO function on the shim, and for BUSES to
@@ -33,6 +40,8 @@ RESPONDER="${RESPONDER:-2357:012d}"
 FLOOD="${FLOOD:-2357:012d}"
 BUSES="${BUSES:-sdio usb}"
 CH="${CH:-149}"
+PWR_OFFSETS="${PWR_OFFSETS:-0 -16 -32 -48 -64 -96}"
+SDR_GAIN="${SDR_GAIN:-50}"
 HOP_CHANNELS="${HOP_CHANNELS:-36,40,44,48}"
 OUT="${OUT:-/tmp/devourer-sdio-features}"
 SUDO="${SUDO-sudo}"
@@ -264,6 +273,83 @@ EOF
   done
 }
 
+# Per-frame TX reports (CCX over C2H, which arrives on the RX path): the DUT
+# sends unicast at retry 12 with its RX loop up, first to an armed responder
+# and then to nobody. The analyzer is the USB matrix's own.
+phase_ccx() {
+  echo "== tx.report per frame, ch $CH, 1000 frames at MCS3/20, retry 12"
+  local bus resp log
+  for bus in $BUSES; do
+    for resp in on off; do
+      log="$OUT/ccx_${bus}_$resp.jsonl"
+      if [ "$resp" = on ]; then
+        bench_rx responder "$RESPONDER" "$CH" "$OUT/ccx_${bus}_resp.jsonl" \
+          DEVOURER_ACK_RESPONDER="$RESP_MAC"
+        sleep 10
+        if ! grep -qF 'ACK responder armed' "$OUT/ccx_${bus}_resp.jsonl.err"; then
+          missing "ccx $bus: the responder never armed"
+          stop_bench responder
+          continue
+        fi
+      fi
+      dut "$bus" DEVOURER_CHANNEL="$CH" DEVOURER_TX_QOS_DATA=1 \
+        DEVOURER_TX_RA="$RESP_MAC" DEVOURER_TX_SA="$TX_SA" \
+        DEVOURER_TX_RATE=MCS3/20 DEVOURER_TX_PAYLOAD_BYTES=200 \
+        DEVOURER_TX_GAP_US=5000 DEVOURER_TX_FRAMES=1000 \
+        DEVOURER_TX_REPORT=1 DEVOURER_TX_WITH_RX=thread \
+        DEVOURER_TX_RETRY_LIMIT=12 DEVOURER_LOG_LEVEL=warn \
+        timeout -s INT 90 ./txdemo > "$log" 2> /dev/null
+      sleep 2
+      [ "$resp" = on ] && stop_bench responder
+      local sent
+      sent=$(grep -F '"ev":"tx.stats"' "$log" | tail -1 |
+             sed -n 's/.*"submitted":\([0-9]*\).*/\1/p')
+      if [ "${sent:-0}" -lt 1000 ]; then
+        missing "ccx $bus $resp: the transmitter submitted ${sent:-0} frames"
+        continue
+      fi
+      printf '   %-5s ' "$bus"
+      python3 "$HERE/ack_txreport_analyze.py" "$log" --sent "$sent" \
+        --cell "${bus}_$resp" --expect "$resp" --expect-retries 12 \
+        --min-coverage 0.9 --min-retry-pin-rate 0.9 ||
+        missing "ccx $bus $resp: the analyzer refused it"
+    done
+  done
+}
+
+# The TX-power offset at the antenna: an SDR on the bench reads the mean level
+# of the DUT's bursts (tests/sdr_obw.py) at each offset. Relative figures: the
+# step between offsets is the result, not the level, and the two modules sit
+# at different distances from the SDR.
+phase_pwr() {
+  local freq
+  if [ "$CH" -gt 14 ]; then freq=$((5000 + 5 * CH)); else freq=$((2407 + 5 * CH)); fi
+  echo "== burst level at the SDR per TX-power offset, ch $CH, MCS3/20 (dB, relative)"
+  local bus off sig
+  for bus in $BUSES; do
+    sig=$($SUDO python3 "$HERE/sdr_obw.py" --freq "${freq}e6" --rate 25e6 \
+            --secs 3 --gain "$SDR_GAIN" 2>/dev/null | grep -F sdr-obw | tail -1)
+    printf '   %-5s %-6s %s\n' "$bus" idle "${sig:-no SDR line}"
+    for off in $PWR_OFFSETS; do
+      dut "$bus" DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE=MCS3/20 \
+        DEVOURER_TX_PAYLOAD_BYTES=1500 DEVOURER_TX_GAP_US=2000 \
+        DEVOURER_TX_PWR_OFFSET_QDB="$off" DEVOURER_LOG_LEVEL=warn \
+        timeout -s INT 16 ./txdemo > /dev/null &
+      sleep 9
+      sig=$($SUDO python3 "$HERE/sdr_obw.py" --freq "${freq}e6" --rate 25e6 \
+              --secs 3 --gain "$SDR_GAIN" 2>/dev/null | grep -F sdr-obw |
+            grep -o 'sig=[-0-9.]*dB')
+      wait 2>/dev/null
+      if [ -n "$sig" ]; then
+        printf '   %-5s %-6s %s\n' "$bus" "$off" "$sig"
+      else
+        missing "pwr $bus offset $off: no burst level from the SDR"
+      fi
+      sleep 2
+    done
+  done
+}
+
 cd "$ROOT" || exit 2
 [ -x "$ROOT/build/rxdemo" ] && [ -x "$ROOT/build/txdemo" ] ||
   { echo "need build/rxdemo and build/txdemo on the bench host" >&2; exit 2; }
@@ -274,7 +360,9 @@ for phase in "$@"; do
   cca) phase_cca ;;
   ampdu) phase_ampdu ;;
   arq) phase_arq ;;
-  *) echo "unknown phase $phase (hop|cca|ampdu|arq)" >&2; exit 2 ;;
+  ccx) phase_ccx ;;
+  pwr) phase_pwr ;;
+  *) echo "unknown phase $phase (hop|cca|ampdu|arq|ccx|pwr)" >&2; exit 2 ;;
   esac
 done
 exit "$FAILED"

@@ -7,6 +7,12 @@
  *
  *   vendor_mon_inject <ifname> monitor            switch the interface type
  *   vendor_mon_inject <ifname> flood <mcs> <payload> <seconds> [gap_us]
+ *   vendor_mon_inject <ifname> listen <seconds>   count the canonical frame
+ *                                                 and report its radiotap dBm
+ *   vendor_mon_inject udp <ip> <payload> <seconds>
+ *                                                 flood UDP to a peer, for a
+ *                                                 station associated through
+ *                                                 the driver's own data path
  *
  * <mcs> is an HT MCS index at 20 MHz, or -1 for 6M legacy. The channel is the
  * driver's own business — Realtek's vendor drivers take it through
@@ -223,15 +229,119 @@ static int flood(const char *ifname, int mcs, int payload, double secs,
   return failed ? 1 : 0;
 }
 
+static int udp_flood(const char *ip, int payload, double secs) {
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(9)};
+  static uint8_t f[2048];
+  if (fd < 0 || inet_pton(AF_INET, ip, &to.sin_addr) != 1 || payload < 1 ||
+      (size_t)payload > sizeof(f)) {
+    fprintf(stderr, "udp: bad address or payload\n");
+    return 1;
+  }
+  memset(f, 0x5a, (size_t)payload);
+  unsigned long sent = 0, busy = 0;
+  const double t0 = now_s();
+  while (now_s() - t0 < secs) {
+    if (sendto(fd, f, (size_t)payload, 0, (struct sockaddr *)&to, sizeof(to)) ==
+        payload) {
+      ++sent;
+    } else {
+      ++busy;
+      struct pollfd p = {.fd = fd, .events = POLLOUT};
+      poll(&p, 1, 1);
+    }
+  }
+  const double dt = now_s() - t0;
+  printf("{\"ev\":\"vendor_udp\",\"payload\":%d,\"sent\":%lu,\"busy\":%lu,"
+         "\"secs\":%.2f,\"fps\":%.0f}\n",
+         payload, sent, busy, dt, (double)sent / dt);
+  return 0;
+}
+
+/* dBm antenna signal out of a radiotap header, or 127 if it carries none. */
+static int rt_signal(const uint8_t *p, size_t len) {
+  if (len < 8)
+    return 127;
+  const size_t hl = (size_t)p[2] | ((size_t)p[3] << 8);
+  if (hl > len)
+    return 127;
+  uint32_t present = (uint32_t)p[4] | ((uint32_t)p[5] << 8) |
+                     ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+  size_t off = 8;
+  for (uint32_t w = present; (w & 0x80000000u) && off + 4 <= hl; off += 4)
+    w = (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) |
+        ((uint32_t)p[off + 2] << 16) | ((uint32_t)p[off + 3] << 24);
+  /* size and alignment of fields 0..4, the ones ahead of the signal */
+  static const uint8_t size[5] = {8, 1, 1, 4, 2}, align[5] = {8, 1, 1, 2, 2};
+  for (int b = 0; b < 5; b++) {
+    if (!(present & (1u << b)))
+      continue;
+    off = (off + align[b] - 1) & ~(size_t)(align[b] - 1);
+    off += size[b];
+  }
+  if (!(present & (1u << 5)) || off >= hl)
+    return 127;
+  return (int8_t)p[off];
+}
+
+static int cmp_int(const void *a, const void *b) {
+  return *(const int *)a - *(const int *)b;
+}
+
+static int listen_canon(const char *ifname, double secs) {
+  unsigned ifindex = if_nametoindex(ifname);
+  int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+  struct sockaddr_ll ll = {.sll_family = AF_PACKET,
+                           .sll_protocol = htons(ETH_P_ALL),
+                           .sll_ifindex = (int)ifindex};
+  if (fd < 0 || bind(fd, (struct sockaddr *)&ll, sizeof(ll)) < 0) {
+    perror("packet socket");
+    return 1;
+  }
+  static const uint8_t sa[6] = {0x57, 0x42, 0x75, 0x05, 0xd6, 0x00};
+  static uint8_t f[4096];
+  static int sig[65536];
+  unsigned long all = 0, hits = 0, nsig = 0;
+  const double t0 = now_s();
+  while (now_s() - t0 < secs) {
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    if (poll(&p, 1, 100) <= 0)
+      continue;
+    ssize_t n = recv(fd, f, sizeof(f), 0);
+    if (n < 8)
+      continue;
+    ++all;
+    const size_t hl = (size_t)f[2] | ((size_t)f[3] << 8);
+    if ((size_t)n < hl + 16 || memcmp(f + hl + 10, sa, 6) != 0)
+      continue;
+    ++hits;
+    const int s = rt_signal(f, (size_t)n);
+    if (s != 127 && nsig < sizeof(sig) / sizeof(sig[0]))
+      sig[nsig++] = s;
+  }
+  qsort(sig, nsig, sizeof(sig[0]), cmp_int);
+  printf("{\"ev\":\"vendor_listen\",\"if\":\"%s\",\"frames\":%lu,\"hits\":%lu,"
+         "\"with_signal\":%lu,\"dbm_p10\":%d,\"dbm_p50\":%d,\"dbm_p90\":%d}\n",
+         ifname, all, hits, nsig, nsig ? sig[nsig / 10] : 0,
+         nsig ? sig[nsig / 2] : 0, nsig ? sig[nsig * 9 / 10] : 0);
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc == 3 && !strcmp(argv[2], "monitor"))
     return to_monitor(argv[1]);
   if (argc >= 6 && !strcmp(argv[2], "flood"))
     return flood(argv[1], atoi(argv[3]), atoi(argv[4]), atof(argv[5]),
                  argc > 6 ? atoi(argv[6]) : 0);
+  if (argc == 5 && !strcmp(argv[1], "udp"))
+    return udp_flood(argv[2], atoi(argv[3]), atof(argv[4]));
+  if (argc == 4 && !strcmp(argv[2], "listen"))
+    return listen_canon(argv[1], atof(argv[3]));
   fprintf(stderr,
           "usage: %s <ifname> monitor\n"
-          "       %s <ifname> flood <mcs|-1> <payload> <seconds> [gap_us]\n",
-          argv[0], argv[0]);
+          "       %s <ifname> flood <mcs|-1> <payload> <seconds> [gap_us]\n"
+          "       %s <ifname> listen <seconds>\n"
+          "       %s udp <ip> <payload> <seconds>\n",
+          argv[0], argv[0], argv[0], argv[0]);
   return 2;
 }

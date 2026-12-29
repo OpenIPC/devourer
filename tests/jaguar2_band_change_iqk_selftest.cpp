@@ -224,6 +224,21 @@ void when() {
     CHECK((r.chip->get(0x08ac, 4) & 0xc0) != (clock20 & 0xc0));
   }
 
+  /* and after a narrow channel 0x8ac is as if it had not been there, the ADC / DAC
+   * clock bits too: on silicon the IQK's TXK fails without them */
+  for (auto wide : {CHANNEL_WIDTH_20, CHANNEL_WIDTH_40, CHANNEL_WIDTH_80})
+    for (auto bw : {CHANNEL_WIDTH_5, CHANNEL_WIDTH_10}) {
+      CHECK(r.iqk(chan(1)) > 0);
+      CHECK(r.iqk(chan(36, wide)) > 0);
+      const uint32_t at_iqk = r.chip->clock_at_iqk, after = r.chip->get(0x08ac, 4);
+      CHECK((after & 0x10010000) == 0x10010000);
+      CHECK(r.iqk(chan(1, bw)) > 0);
+      CHECK((r.chip->get(0x08ac, 4) & 0x10010000) == 0);
+      CHECK(r.iqk(chan(36, wide)) > 0);
+      CHECK(r.chip->clock_at_iqk == at_iqk);
+      CHECK(r.chip->get(0x08ac, 4) == after);
+    }
+
   /* 0xc94[0], which applies the TX result, goes down and up again at the end of
    * every IQK, the bring-up's too: 1, 0, 1 as the last three values */
   const auto toggled = [](const std::vector<uint32_t> &v) {

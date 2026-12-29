@@ -1122,9 +1122,9 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
   /* The narrowband re-clock clears bits 28 and 16 of 0x8ac (ADC / DAC clock; at 5 MHz
    * 20 and 8 as well), and the vendor's masks for 20/40/80 leave 28 and 16 alone.
    * Without them the IQK of a band change, which runs at 20 MHz or wider, fails its
-   * TXK on both paths (8812BU: 14 of 14 changes, none of 14 with them). So they are
-   * kept on the way in and put back on the way out. [7:6] is the small-BW field: not
-   * 0 only while narrowband is set. */
+   * TXK on both paths (8812BU; tests/band_change_rxcheck.cpp 36 36/10 1 shows it). So
+   * they are kept on the way in and put back on the way out. [7:6] is the small-BW
+   * field: not 0 only while narrowband is set. */
   constexpr uint32_t kNbClock = (1u << 28) | (1u << 20) | (1u << 16) | (1u << 8);
   if (v8ac & 0xC0u) {
     if (bw != 5 && bw != 6 && _nb_clock_kept)

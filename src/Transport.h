@@ -143,6 +143,11 @@ public:
    * cleared bit cannot tell that zero from the register's. 0 where a failed
    * access is reported some other way. */
   virtual uint64_t io_errors() const { return 0; }
+  /* The same count for the calling thread's own transfers only, so a caller
+   * that differences it around one read is not told of a failure another
+   * thread (the RX loop) had meanwhile. The whole count where a transport
+   * does not keep it per thread. */
+  virtual uint64_t io_errors_thread() const { return io_errors(); }
 
   /* ---- frame plane ---- */
   /* Fire-and-forget data TX (the send_packet hot path). `ep` is the USB

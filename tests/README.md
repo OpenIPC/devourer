@@ -679,8 +679,24 @@ over a wired address.
   register round-trip latency on the live chip, `ReadTsf` while the RX loop
   runs (channel as found, then under a bench flood), and submit-to-air jitter
   against a bench witness. `TEMP_CMD` prints a board temperature with every
-  cell; `RT=1` times the registers under SCHED_FIFO. Results:
-  `docs/timing-accuracy.md` "One die on USB and on SDIO".
+  cell; `RT=1` times the registers under SCHED_FIFO. A flood cell that saw
+  fewer than `FLOOD_MIN_FPS` frames/s is refused. Results:
+  `docs/timing-accuracy.md` "One die on USB and on SDIO". The control for
+  what the RX loop itself adds to a read is `TSF_NO_RX=1 tsf_under_rx
+  [reads] [gap_us]` on the board (chip up, no RX loop).
+- `beacon_steer_check` (a CMake target; USB, PCIe or SDIO by environment) —
+  arms a bare beacon and steers it N times: `STEER_MODE=fine|coarse|pin|tsf`,
+  `BCN_BACKOFF=0` for no random backoff. With `MODE=rx BCN_ANY=1
+  beacon_update_probe` on a witness, each `bcn.rx` line carries the arrival
+  TSF and the beacon's own timestamp field (`bts`), so the step of each at
+  every steer is the actuator's error and its cost to the clock.
+- `timesync_ta_demo.sh` with `UE_SSH="ssh root@board"` (`UE_DIR`, `UE_SEL`)
+  runs the UE on another machine, e.g. the SDIO board; `UPLINK_BEACON=1`
+  types the uplink as a beacon (an RTL8733B UE needs it); `OUT=DIR` keeps
+  both logs. Use a slot the UE's beacon interval divides evenly
+  (`INT=128` with a 128 ms slot is 125 TU): at the defaults the 97 TU
+  interval walks 672 us per beacon against a 20 ms slot and the loop chases
+  that instead of the actuator.
 - `sdio_bench_onair.sh` — the README throughput metric, with the SDR here and
   the flood there. Prints the idle occupancy beside every figure. `BW=40`
   floods at 40 MHz on ch 36 and 149, the SDR at each pair's centre.

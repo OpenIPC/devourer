@@ -86,6 +86,28 @@ inline std::vector<uint8_t> build_frame(const std::vector<uint8_t>& radiotap,
   return f;
 }
 
+// The same frame typed as an 802.11 beacon: FC 0x80, the fixed beacon fields
+// (timestamp for the MAC to fill, interval, capability), then the TD tag as
+// the body of one vendor element. For a beacon engine that airs only a
+// beacon-typed frame once per TBTT (the RTL8733B repeats any other type for
+// the whole TBTT hold time). parse_frame reads both forms.
+static constexpr size_t kBeaconFixedLen = 12;
+inline std::vector<uint8_t> as_beacon_frame(const std::vector<uint8_t>& frame,
+                                            size_t radiotap_len,
+                                            uint16_t interval_tu) {
+  std::vector<uint8_t> f(frame.begin(), frame.begin() + radiotap_len + kHdrLen);
+  f[radiotap_len] = 0x80;
+  const size_t tag_len = frame.size() - radiotap_len - kHdrLen;
+  f.insert(f.end(), 8, 0); // timestamp
+  f.push_back(static_cast<uint8_t>(interval_tu));
+  f.push_back(static_cast<uint8_t>(interval_tu >> 8));
+  f.insert(f.end(), 2, 0); // capability
+  f.push_back(0xdd);
+  f.push_back(static_cast<uint8_t>(tag_len));
+  f.insert(f.end(), frame.begin() + radiotap_len + kHdrLen, frame.end());
+  return f;
+}
+
 struct Parsed {
   bool ok = false;
   uint8_t ver = 0;
@@ -102,6 +124,13 @@ inline Parsed parse_frame(const uint8_t* data, size_t len) {
   if (len < kMinData) return p;
   if (std::memcmp(data + 10, kSa, 6) != 0) return p;    // not our SA
   const uint8_t* t = data + kHdrLen;
+  if (data[0] == 0x80) { // beacon-typed form: the tag is a vendor element
+    const size_t el = kHdrLen + kBeaconFixedLen;
+    if (len < el + 2 + kTagLen || data[el] != 0xdd || data[el + 1] < kTagLen)
+      return p;
+    t = data + el + 2;
+    len -= kBeaconFixedLen + 2; // so the v2 length test below still holds
+  }
   if (t[0] != 'T' || t[1] != 'D') return p;
   p.ver = t[2];
   p.cls = static_cast<Class>(t[3]);

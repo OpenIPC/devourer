@@ -117,6 +117,7 @@ public:
   void set_mac_power(bool on) override { _mac_on.store(on); }
   uint64_t ctrl_xfers() const override { return _xfers.load(); }
   uint64_t io_errors() const override { return _io_errors.load(); }
+  uint64_t io_errors_thread() const override;
 
   /* ---- frame plane ---- */
   bool tx_async(uint8_t ep, uint8_t *buf, size_t len,
@@ -160,6 +161,8 @@ private:
   std::atomic<uint64_t> _tx_submitted{0}, _tx_failed{0};
   std::atomic<int> _tx_last_rc{0};
   std::atomic<unsigned> _io_errors{0};
+  /* Count one failed transfer; the count before it (for the log limit). */
+  unsigned note_io_error();
   std::atomic<int> _last_errno{0}; /* of the most recent failed CMD53 */
 };
 

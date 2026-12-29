@@ -200,7 +200,10 @@ cadence, unstable-to-worse at low cadence with matched loop gain: every pin
 re-rolls the ~1 ms USB placement error, so the noise the fine steer pays per
 correction the pin pays per pin) — the fine steer remains the right USB UE
 actuator, and the µs-class UE path is a PCIe UE. Harness:
-`tests/timesync_ta_demo.sh` with `HWBEACON=1`.
+`tests/timesync_ta_demo.sh` with `HWBEACON=1`. An RTL8733B UE needs
+`UPLINK_BEACON=1` as well: its beacon engine airs a frame that is not typed as
+a beacon many times per TBTT, so the uplink goes out as a beacon carrying the
+same tag in a vendor element.
 
 **Steering the TBTT.** The actuator is `AdjustBeaconTiming(microseconds)`, not a
 TSF write: on Jaguar2/3, `WriteTsf` moves the reported TSF (and the beacon-body
@@ -252,9 +255,12 @@ untouched FREERUN counter on an RTL8852CE as a read-add-write with no sleep
 On Kestrel the write also moves an active beacon's TBTT (see `PinBeaconTbtt`
 below). It stays false on Kestrel over USB (unmeasured). It is false on the
 MT7612U — its DW0/DW1 registers hold the counter and do not load it
-(`bringup tsfwrite`, `docs/mt7612u.md`) — and on the RTL8733B, where the source
-has no TSF write at all (a source fact, not a bench measurement). There `WriteTsf` returns false without touching
+(`bringup tsfwrite`, `docs/mt7612u.md`). There `WriteTsf` returns false without touching
 a register, so an adoption loop gets a refusal instead of a silent no-op.
+It is true on the RTL8733B over USB and SDIO, where the write is the
+vendor's load with the beacon function off around it and so moves an armed
+beacon's TBTT too (`tbtt_follows_tsf`; measured figures in
+`docs/timing-accuracy.md` "One die on USB and on SDIO").
 
 A one-shot
 beacon-interval tweak *does* steer the J2/J3 TBTT: running

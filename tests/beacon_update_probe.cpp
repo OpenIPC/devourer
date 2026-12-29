@@ -138,12 +138,27 @@ int main(int argc, char** argv) {
     auto cb = [](const Packet& p) {
       if (p.RxAtrib.crc_err) return;
       uint32_t ver = 0; bool crc_ok = false;
-      if (!parse_beacon(p.Data.data(), p.Data.size(), &ver, &crc_ok)) return;
+      if (!parse_beacon(p.Data.data(), p.Data.size(), &ver, &crc_ok)) {
+        /* BCN_ANY=1: also log a canonical-SA beacon that carries no grant-map
+         * IE (the steer and TBTT masters air a bare one), as version 0. */
+        static const bool any = [] {
+          const char* a = std::getenv("BCN_ANY");
+          return a && *a && std::strcmp(a, "0") != 0;
+        }();
+        if (!any || p.Data.size() < 36 || p.Data[0] != 0x80 ||
+            std::memcmp(p.Data.data() + 10, kSa, 6) != 0)
+          return;
+        crc_ok = true;
+      }
       uint16_t seq = (uint16_t)((p.Data[22] | (p.Data[23] << 8)) >> 4);
+      /* bts: low word of the beacon's own timestamp field, the transmitter's
+       * TSF as its MAC stamped it. */
+      const uint32_t bts = (uint32_t)p.Data[24] | ((uint32_t)p.Data[25] << 8) |
+                           ((uint32_t)p.Data[26] << 16) | ((uint32_t)p.Data[27] << 24);
       ++g_rx;
-      printf("{\"ev\":\"bcn.rx\",\"seq\":%u,\"tsfl\":%u,\"ver\":%u,"
+      printf("{\"ev\":\"bcn.rx\",\"seq\":%u,\"tsfl\":%u,\"bts\":%u,\"ver\":%u,"
              "\"crc_ok\":%s,\"host_ns\":%lld}\n",
-             seq, p.RxAtrib.tsfl, ver, crc_ok ? "true" : "false",
+             seq, p.RxAtrib.tsfl, bts, ver, crc_ok ? "true" : "false",
              (long long)host_ns());
       fflush(stdout);
     };

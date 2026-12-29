@@ -191,7 +191,7 @@ die on both buses — RTL8733BU and RTL8733BS — so `tests/sdio_usb_timing.sh`
 runs one of each from one host (a Hi3519DV500 camera board, two Cortex-A55
 cores, Linux 5.10; USB high speed, SDIO at 50 MHz through a pass-through
 kernel shim) with the same firmware, MAC and binaries. Two repeats per cell
-(three for the flood row), 3000 operations each, chip up on ch 149:
+(eight for the three `ReadTsf` rows), 3000 operations each, chip up on ch 149:
 
 | | USB | SDIO | PCIe (8821CE, above) |
 |---|---|---|---|
@@ -199,9 +199,13 @@ kernel shim) with the same firmware, MAC and binaries. Two repeats per cell
 | same, p99 | 66–83 µs | 27–28 µs | |
 | six reads in a row (the actuator's shape), p50 | 375–384 µs | 156 µs | |
 | same, p99 | 423–434 µs | 164–168 µs | |
-| `ReadTsf` with the RX loop running, idle channel, p50 / p99 | 378 / 613–642 µs | 89 / 197–209 µs | |
-| `ReadTsf` under a 9,260 frames/s flood, p50 / p99 | 395–398 / 627–1144 µs | 210–214 / 595–705 µs | |
-| `ReadTsf` reads that failed, went backwards or read 0 | 0 of 12000 | 0 of 12000 | |
+| `ReadTsf` with the RX loop running, idle channel, p50 / p99 | 370–374 / 453–479 µs | 87–88 / 151–160 µs | |
+| `ReadTsf` under a flood (USB 9,260 frames/s at MCS7, SDIO 7,777 at MCS3), p50 / p99 | 388–393 / 546–553 µs | 210–213 / 333–339 µs | |
+| `ReadTsf` reads that failed, went backwards or read 0 | 0 of 48000 | 0 of 48000 | |
+| `ReadTsf` with no RX loop, chip up, p50 / p99 | 198–200 / 219–263 µs | 79–85 / 82–110 µs | |
+| fine steer, error against the −5000 µs asked, no RX loop, 40 corrections: mean (sd; range) | +38.1 µs (3.7; 27..49) | +7.1 µs (1.3; 5..10) | |
+| same with the read-to-write time not made up for | +355.6 µs (6.6) | +145.1 µs (1.3) | |
+| closed timing-advance loop, settled arrival phase: mean / sd (two runs) | +420, +419 / 54, 46 µs | +90, +92 / 15, 15 µs | |
 | submit-to-air floor (RMS, host clock) | 12.7, 16.9 µs | 12.0, 12.2 µs | |
 | submit-to-air p99.9 above the median | 3.19, 3.28 ms | 3.20, 3.28 ms | |
 
@@ -219,14 +223,42 @@ Five things were expected of SDIO going in. What the table says about each:
   moved in opposite directions instead. On USB the read is nearly indifferent
   to traffic, because control and bulk are separate pipes. On SDIO there is
   one pipe: idle it is several times cheaper than USB, and under a flood it
-  waits behind the receive transfers and its p99 is in USB's range. The SDIO advantage
-  for a clock read is real only on a quiet channel.
-- **The timing-advance actuator's per-correction jitter tightens — not
-  tested, and the table has no row for it.** This chip's backend has no
-  beacon and no TSF write, so there is no `AdjustBeaconTimingFine` to close a
-  loop with on either bus. The six-read chain has the shape of its register
-  sequence and bounds what the bus would contribute; it is not a
-  per-correction measurement and decides nothing about the hypothesis.
+  waits behind the receive transfers: its median more than doubles and its
+  p99 goes from a third of USB's to six tenths of it. The SDIO floods are at
+  MCS3 because that module's link does not hold MCS7 for a whole run (the
+  frame rate at the receiver fell from 4,282 to 3 a second over eight repeats
+  while the USB module beside it kept 9,260), so the two flood figures are
+  under different loads. The eight repeats per cell agree to a few
+  microseconds; an earlier pair of runs had p99 up to 1.1 ms on USB and
+  0.7 ms on SDIO under the flood. That spread did not come back in these
+  sixteen, and what caused it is not established.
+- **The timing-advance actuator's per-correction jitter tightens —
+  confirmed in direction, but neither bus is where the hypothesis put it.**
+  The expectation was 0.5–1.2 ms per correction on USB (the figure from a
+  Jaguar3 UE on a desktop host) against tens of microseconds on SDIO. With
+  the beacon, the TSF write and `AdjustBeaconTimingFine` ported to this die,
+  `beacon_steer_check` steered an armed beacon 40 times per bus by −5000 µs
+  with the random beacon backoff off, and a bench witness read the step of
+  the arrival phase at each one. The scatter from one correction to the next
+  is 3.7 µs on USB and 1.3 µs on SDIO: three times tighter on SDIO, and both far
+  below the Jaguar3 figure - which was taken on another host with an RX loop
+  running and is not the same measurement. What a bus does contribute is a
+  constant, the time between reading the counter and loading it — four
+  register transfers, 356 µs on USB and 145 µs on SDIO, which every
+  correction lost until the backend made up for it from the host clock
+  (the row above it). A loop integrates a constant away only if it is not
+  paid again on every correction, and this one is.
+  The closed loop (`tests/timesync_ta_demo.sh`, `HWBEACON=1 UPLINK_BEACON=1
+  INT=128`, 128 ms slot, a T3U master, 60 s) shows that: with the UE's RX
+  loop running, the arrival phase settles +90 µs off the slot boundary on
+  SDIO and +420 µs off it on USB, with 15 and about 50 µs of scatter. At a
+  loop gain of 0.3 those offsets are 27 and 126 µs still lost per
+  correction, against 7 and 38 with no RX loop: the correction from the
+  host clock is worth less beside a receiver, and on USB every register
+  transfer costs twice as much while the RX loop runs (below).
+  Limits: one module per bus, one board, one master whose own arrival
+  timestamps carry about 20 µs of spread, and the uplink typed as a beacon
+  because this die's beacon engine repeats any other frame.
 - **Submit-to-air jitter stays where it is — confirmed, for these two
   modules.** Floor and tail agree across the buses to within the repeat
   spread, on a channel that was idle. The tail comes from the MAC's channel
@@ -238,6 +270,17 @@ Five things were expected of SDIO going in. What the table says about each:
   firmware, binaries and witness are common. The radio is not: two modules,
   two antennas. That leaves the register and clock-read rows a bus
   comparison and the submit-to-air rows a comparison of two links.
+
+**Why a USB clock read beside the RX loop costs twice the three transfers
+it makes.** `ReadTsf` is three register reads, and with no RX loop it costs
+three: 198–200 µs p50 on USB, 79–85 µs on SDIO (3000 reads each, back to
+back and 2 ms apart). Start the RX loop on an idle channel, no frames
+arriving, and the USB read is 374–375 µs either way while the SDIO read
+stays at 77–88 µs. So it is the loop and not the idle gap between reads or
+the traffic: with libusb events handled on the RX thread, each control
+transfer the reading thread makes costs about 125 µs instead of 66. That it
+is the hand-over between the two threads is the reading of that result, not
+something separately measured.
 
 Two more limits on all of it. It is one host: its SDIO controller and USB
 controller set these numbers as much as the buses do. And the host's own state moves the tails by

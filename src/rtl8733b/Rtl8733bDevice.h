@@ -110,9 +110,32 @@ public:
   bool GetPermanentMacAddress(uint8_t out[6]) override;
   devourer::EfuseStability ProbeEfuseStability(int reads) override;
   devourer::FwBootStatus GetFwBootStatus() override;
-  /* REG_TSFTR, the same register pair as the 11ac generations. Read-only on
-   * this backend: no WriteTsf, no beacon. 0 before bring-up. */
+  /* REG_TSFTR, the same register pair as the 11ac generations. 0 / false
+   * before bring-up. WriteTsf is the vendor's load, with the beacon function
+   * off around it, so an armed beacon's TBTT follows the write. */
   uint64_t ReadTsf() override;
+  bool WriteTsf(uint64_t tsf) override;
+  /* Hardware TBTT beacon from the driver's reserved pages (IRadio contract).
+   * The frame goes out at 6M with the MAC's own sequence numbers. Port 0's
+   * MAC address is taken from the frame's addr2 while the beacon runs and
+   * goes back to the adapter's own on StopBeacon, so a beacon and an ACK
+   * responder for a different address cannot be armed together. The frame
+   * and its descriptor must fit the 16 reserved pages: 2008 bytes of MPDU.
+   * Give it a beacon (FC 0x80): the engine airs one of those per TBTT, and
+   * a frame of any other type again and again through the TBTT hold time
+   * (CLAUDE.md "Beacon and TSF"). */
+  bool StartBeacon(const uint8_t *beacon, size_t len, int interval_tu) override;
+  bool UpdateBeaconPayload(const uint8_t *beacon, size_t len) override;
+  bool StopBeacon() override;
+  bool SetBeaconBackoff(bool random) override;
+  /* The three steers. Fine: a TSF shift, the TBTT with it. Pin: whole TU only (the returned offset is the one that
+   * holds), and each call moves the clock by tens of microseconds. Coarse:
+   * whole TU through one stretched interval, the TSF untouched. Each returns
+   * 0 when a register write was refused. Measured figures:
+   * src/rtl8733b/CLAUDE.md "Beacon and TSF". */
+  int32_t AdjustBeaconTiming(int32_t microseconds) override;
+  int32_t AdjustBeaconTimingFine(int32_t microseconds) override;
+  int32_t PinBeaconTbtt(int32_t offset_us) override;
 
 private:
   /* This generation's CCX map and register access, under its locks — see
@@ -184,6 +207,18 @@ private:
   /* SDIO only: host-side TX FIFO admission for one descriptor+frame block
    * (src/rtl8733b/SdioTxGate8733b.h). Caller holds _reg_mu. */
   bool sdio_tx_admit_locked(uint8_t qsel, size_t block_bytes);
+  /* Queue one beacon MPDU on the beacon queue (the vendor's send_beacon).
+   * Caller holds _reg_mu. */
+  bool download_beacon_locked(const uint8_t *mpdu, size_t len);
+  /* The StartBeacon enables, reversed; every write is attempted. Caller
+   * holds _reg_mu. */
+  bool disable_beacon_locked();
+  uint64_t read_tsf_locked();
+  /* TSF += delta, made up for the time the read and the write take. relatch:
+   * with the beacon function off around the write, so the TBTT grid follows. */
+  /* False if a write was refused; the beacon function is put back on
+   * whenever it was taken off, on a throw too. */
+  bool shift_tsf_locked(int64_t delta_us, bool relatch);
   bool configure_tx_power(SelectedChannel channel);
   /* Fill one [txdesc][frame] block at `out`. `agg_num` is the USB TX
    * aggregation block count and belongs on the FIRST descriptor of a packed
@@ -248,6 +283,20 @@ private:
    * bring-up left it; the mode zeroes its TXOP limit and restores it. */
   std::optional<std::pair<uint16_t, uint32_t>> _edca_orig;
   std::optional<uint32_t> _ack_disarm_after_ms;
+  /* Beacon state, under _reg_mu. _bcn_hw_touched is set before the first
+   * enabling write and cleared when the disable writes all landed, so a
+   * half-armed beacon is still something StopBeacon retires. _tbtt_off_us is
+   * where the TBTT grid sits against TSF % interval. */
+  int _bcn_interval_tu = 0;
+  bool _bcn_hw_touched = false;
+  bool _bcn_backoff_random = true;
+  /* Bumped on every arm and disarm: a steer that waits with the lock let go
+   * compares it to know its beacon is still the one armed. */
+  uint64_t _bcn_gen = 0;
+  int64_t _tbtt_off_us = 0;
+  /* REG_RD_CTRL+1 as bring-up left it; the beacon runs on the vendor's
+   * value and StopBeacon puts this one back. */
+  std::optional<uint8_t> _rd_ctrl1_orig;
 };
 
 #endif /* RTL8733B_DEVICE_H */

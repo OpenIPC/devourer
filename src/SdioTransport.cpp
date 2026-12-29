@@ -31,6 +31,17 @@ constexpr uint32_t kTimingUhsFirst = 3, kTimingUhsLast = 7;
 
 } /* namespace */
 
+namespace {
+thread_local uint64_t t_io_errors = 0;
+}
+
+unsigned SdioTransport::note_io_error() {
+  ++t_io_errors;
+  return _io_errors.fetch_add(1);
+}
+
+uint64_t SdioTransport::io_errors_thread() const { return t_io_errors; }
+
 std::shared_ptr<SdioTransport> SdioTransport::Open(const std::string &path,
                                                    Logger_t logger) {
   const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
@@ -83,7 +94,7 @@ bool SdioTransport::cmd52(uint32_t addr, bool write, uint8_t &val) {
   c.val = val;
   ++_xfers;
   if (::ioctl(_fd, DVR_SDIO_IOC_CMD52, &c) != 0) {
-    if (_io_errors.fetch_add(1) < 16)
+    if (note_io_error() < 16)
       _logger->error("SDIO: CMD52 {} 0x{:05x} failed: {}",
                      write ? "write" : "read", addr, std::strerror(errno));
     return false;
@@ -102,7 +113,7 @@ bool SdioTransport::cmd53(uint32_t addr, bool write, uint8_t *buf, size_t len) {
   ++_xfers;
   if (::ioctl(_fd, DVR_SDIO_IOC_CMD53, &c) != 0) {
     _last_errno.store(errno);
-    if (_io_errors.fetch_add(1) < 16)
+    if (note_io_error() < 16)
       _logger->error("SDIO: CMD53 {} 0x{:05x} len {} failed: {}",
                      write ? "write" : "read", addr, len,
                      std::strerror(_last_errno.load()));
@@ -138,7 +149,7 @@ uint8_t SdioTransport::indir_r8(uint16_t reg) {
     if (st & (1u << 4))
       break;
   }
-  if (!(st & (1u << 4)) && _io_errors.fetch_add(1) < 16)
+  if (!(st & (1u << 4)) && note_io_error() < 16)
     _logger->error("SDIO: indirect read of 0x{:04x} never became ready", reg);
   const uint8_t value = cmd52_r(kLocalIndirData);
   const uint8_t now = cmd52_r(kLocalIndirCfg + 2);
@@ -163,7 +174,7 @@ bool SdioTransport::indir_w(uint16_t reg, uint32_t val, unsigned size) {
       break;
   }
   if (!(st & (1u << 4))) {
-    if (_io_errors.fetch_add(1) < 16)
+    if (note_io_error() < 16)
       _logger->error("SDIO: indirect write of 0x{:04x} never became ready",
                      reg);
     return false;

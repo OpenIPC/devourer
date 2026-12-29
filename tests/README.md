@@ -671,8 +671,10 @@ over a wired address.
 - `vendor_mon_inject.c` — not a harness but the vendor-driver control for a
   board without `iw`: switches a kernel interface to monitor over raw
   nl80211 and injects the canonical frame through a packet socket. Build it
-  static with the board's toolchain. On the Hi3519DV500 the vendor driver's
-  flood took the board down (`docs/rtl8733b.md`).
+  static with the board's toolchain. On the Hi3519DV500 the vendor SDIO
+  driver's monitor transmit path sleeps in atomic context and a flood
+  panics the kernel (`docs/rtl8733b.md`) — log the console before trying it
+  on another board.
 - `sdio_usb_timing.sh` — the same die on SDIO and on USB from one board:
   register round-trip latency on the live chip, `ReadTsf` while the RX loop
   runs (channel as found, then under a bench flood), and submit-to-air jitter

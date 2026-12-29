@@ -14,6 +14,10 @@
  * interface is a monitor. The interface must be down for the type change and
  * nothing else may own it (stop wpa_supplicant first).
  *
+ * Log the board's console the first time: the RTL8733BS vendor driver writes
+ * to the card from its monitor transmit entry, which the kernel reports as
+ * "scheduling while atomic" per frame, and a flood panicked a 5.10 kernel.
+ *
  * Build: $CC -static -O2 -o vendor_mon_inject tests/vendor_mon_inject.c
  */
 #define _GNU_SOURCE

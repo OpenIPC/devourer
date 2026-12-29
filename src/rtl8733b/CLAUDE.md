@@ -260,13 +260,13 @@ sub-millisecond sleep in a per-frame path and assume it is one.
 **The Hi3519DV500 board goes down under radio work.** Six times with the
 camera pipeline running and the SoC at 94–100 °C (`ipcinfo --temp`) —
 floods, 1M bursts, one receive-only run — and none in hours with `majestic`
-stopped (57–60 °C). A seventh came cool, under the vendor driver's own
-monitor-mode injection flood, and with the kernel's panic reboot timer
-zeroed the board halted instead of rebooting: that one is a kernel panic
-(`panic_on_oops=1`, `panic=20`, no console, no log survives). Whether the
-hot ones are the same fault is not known. Not PA duty. Stop majestic before
-a long run there, and do not zero the panic timer on a board you cannot
-reach: it stays down until someone power-cycles it.
+stopped (57–60 °C). Those had no console and are unexplained; not PA duty.
+Stop majestic before a long run there and log the console (`ttyAMA0`,
+115200). A seventh came cool and is the vendor driver's: its monitor-mode
+injection writes CMD53 from the netdev transmit call (`BUG: scheduling while
+atomic` per frame) and a zero-gap flood ends in a kernel panic
+(`panic_on_oops=1`, `panic=20`). Do not zero the panic timer on a board you
+cannot reach: it stays down until someone power-cycles it.
 
 **The BL-M8733BS2 on that board is ~20 dB weaker than the USB module beside
 it, both directions** (witness RSSI 54 against 71–78 on ch 6; it hears a
@@ -293,7 +293,7 @@ positions, so a link comparison and not a bus one.
 gates and `FastRetune` were each run over SDIO beside the USB module and
 agree with it (table in `docs/rtl8733b.md` "RTL8733BS over SDIO"). Not
 exercised on this bus: CCX TX reports, UHS timing, and any vendor-driver
-control — the board panicked under the vendor's injection flood.
+control — the vendor's monitor injection panics that kernel.
 
 ## Admission contract
 

@@ -17,10 +17,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOARD="${BOARD:?set BOARD=user@host of the SDIO board}"
 BOARD_DIR="${BOARD_DIR:-/tmp/dvr}"
 SDIO_DEV="${SDIO_DEV:-/dev/devourer_sdio0}"
-BANDS="${BANDS:-6:2437e6 36:5180e6 149:5745e6}"   # channel:centre-Hz (at 40 MHz
-                                                  # the pair's centre: 36:5190e6)
+BW="${BW:-20}"   # 20 or 40
+# channel:centre-Hz. The SDR is tuned to the centre of what is transmitted,
+# which at 40 MHz is the pair's centre and not the primary channel's.
+if [ "$BW" = 40 ]; then
+  BANDS="${BANDS:-36:5190e6 149:5755e6}"
+else
+  BANDS="${BANDS:-6:2437e6 36:5180e6 149:5745e6}"
+fi
 MCS="${MCS:-7}"
-BW="${BW:-20}"                                    # 20 or 40
 SIZE="${SIZE:-1500}"
 SECS="${SECS:-4}"
 REPS="${REPS:-3}"

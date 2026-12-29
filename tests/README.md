@@ -683,7 +683,7 @@ over a wired address.
   `docs/timing-accuracy.md` "One die on USB and on SDIO".
 - `sdio_bench_onair.sh` — the README throughput metric, with the SDR here and
   the flood there. Prints the idle occupancy beside every figure. `BW=40`
-  floods at 40 MHz; give `BANDS` the pair's centre frequency then.
+  floods at 40 MHz on ch 36 and 149, the SDR at each pair's centre.
 
 ### `mt7612u_tsf_wrap.sh`: the MT7612U TSF read across the low-word wrap
 

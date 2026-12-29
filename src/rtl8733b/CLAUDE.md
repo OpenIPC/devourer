@@ -245,14 +245,15 @@ the normal flow) and delivers inside the clean-start band: 98.9% against
 after a kill mid-flood (`KILL=tx`) and after kills timed into power-on, the
 firmware download and the PHY tables (`KILL=early`), 2000/2000 each.
 
-MCS7/20, 1500-byte frames, zero gap (`tests/sdio_bench_onair.sh`), SDR
-occupancy: 52 Mbps on ch 6 (a fifth occupied beforehand), 48–49 on ch 36,
-64, 100 and 149. The USB sibling on the same board read 46–51 / 47–49 /
-50.2. Two modules, two antennas, SDR across the room.
+On-air throughput at zero gap (`tests/sdio_bench_onair.sh`, SDR occupancy)
+is within a few percent of the USB sibling on the same board at 20 MHz; the
+table, and a 40 MHz cell where the SDR under-reads this module, are in
+`docs/rtl8733b.md` "RTL8733BS over SDIO".
 
 **The page gate re-reads `REG_SDIO_FREE_TXPG` back to back and does not
 sleep per read** (`sdio_tx_admit_locked`; the vendor's cadence, a 1 ms yield
-every ~127 reads). With a 200 µs sleep per read this figure was 36 Mbps: the
+every ~127 reads). With a 200 µs sleep per read throughput was a quarter
+lower: the
 board's kernel has no high-resolution timers, the sleep was a ~6 ms tick,
 and one sleep per 25 frames ate 275 µs of a 398 µs frame period. Never put a
 sub-millisecond sleep in a per-frame path and assume it is one.
@@ -260,7 +261,9 @@ sub-millisecond sleep in a per-frame path and assume it is one.
 **The Hi3519DV500 board goes down under radio work.** Six times with the
 camera pipeline running and the SoC at 94–100 °C (`ipcinfo --temp`) —
 floods, 1M bursts, one receive-only run — and none in hours with `majestic`
-stopped (57–60 °C). Those had no console and are unexplained; not PA duty.
+stopped (57–60 °C). Those had no console and are unexplained: temperature
+and supply load fell together, none was re-provoked hot, and one was
+receive-only, so PA duty is not required for it.
 Stop majestic before a long run there and log the console (`ttyAMA0`,
 115200). A seventh came cool and is the vendor driver's: its monitor-mode
 injection writes CMD53 from the netdev transmit call (`BUG: scheduling while
@@ -269,10 +272,9 @@ atomic` per frame) and a zero-gap flood ends in a kernel panic
 cannot reach: it stays down until someone power-cycles it.
 
 **The BL-M8733BS2 on that board is ~20 dB weaker than the USB module beside
-it, both directions** (witness RSSI 54 against 71–78 on ch 6; it hears a
-bench transmitter at 41–46 against 64–66). Reciprocal, so the antenna or its
-feed. Its MCS7 cells sit on a cliff for that reason; do not chase their
-swings in the code.
+it, both directions** (RSSI readings in `docs/rtl8733b.md`). Reciprocal, so
+the antenna or its feed. Its MCS7 cells sit near a cliff; do not chase
+their swings in the code.
 
 Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`;
 the figures are the table in `docs/timing-accuracy.md` "One die on USB and
@@ -289,9 +291,11 @@ green with the USB queue profile, TX MCS0/20 96–98% at both witnesses, RX
 T3U while the SDIO module read 95–98% and 83–86% — two modules, two antenna
 positions, so a link comparison and not a bus one.
 
-10 MHz narrowband, A-MPDU, the retry limit and a hardware-ACK peer, the CCA
-gates and `FastRetune` were each run over SDIO beside the USB module and
-agree with it (table in `docs/rtl8733b.md` "RTL8733BS over SDIO"). Not
+A-MPDU, the retry limit and a hardware-ACK peer, the CCA gates and
+`FastRetune` were each run over SDIO beside the USB module and agree with
+it (`tests/sdio_features_onair.sh`; table in `docs/rtl8733b.md` "RTL8733BS
+over SDIO"). 10 MHz narrowband delivers over SDIO on ch 149; it has no USB
+cell beside it there. Not
 exercised on this bus: CCX TX reports, UHS timing, and any vendor-driver
 control — the vendor's monitor injection panics that kernel.
 

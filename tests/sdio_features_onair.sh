@@ -131,11 +131,22 @@ phase_cca() {
           DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE=MCS7/20 \
           DEVOURER_TX_PAYLOAD_BYTES=1500 DEVOURER_TX_GAP_US=0 \
           DEVOURER_LOG_LEVEL=error timeout -s INT 10 ./txdemo |
-          grep -F '"ev":"tx.stats"' | sed -n '1p;$p' | python3 -c '
-import json, sys
-r = [json.loads(l) for l in sys.stdin if l.startswith("{")]
-dt = (r[-1].get("t", 0)) / 1000.0 if len(r) == 2 else 0
-print("%.0f" % ((r[-1]["submitted"] - r[0]["submitted"]) / dt) if dt > 0 else "")')
+          grep --line-buffered -F '"ev":"tx.stats"' | python3 -c '
+# Rate between the first and last periodic tx.stats, timed as the lines
+# arrive: they carry no timestamp of their own, and the final tally (the one
+# with "t") counts from process start, bring-up included.
+import json, sys, time
+pts = []
+for l in iter(sys.stdin.readline, ""):
+    now = time.monotonic()
+    try:
+        e = json.loads(l)
+    except json.JSONDecodeError:
+        continue
+    if "t" not in e:
+        pts.append((now, e["submitted"]))
+if len(pts) >= 4 and pts[-1][0] - pts[0][0] > 2.0:
+    print("%.0f" % ((pts[-1][1] - pts[0][1]) / (pts[-1][0] - pts[0][0])))')
         [ -n "$r" ] || { missing "cca $bus $load $g"; r="-"; }
         line="$line $(printf '%8s' "$r")"
       done
@@ -217,11 +228,23 @@ phase_arq() {
         DEVOURER_TX_RATE=MCS3/20 DEVOURER_TX_PAYLOAD_BYTES=200 \
         DEVOURER_TX_GAP_US=5000 DEVOURER_TX_FRAMES=1000 \
         DEVOURER_TX_RETRY_LIMIT="$rl" DEVOURER_LOG_LEVEL=warn \
-        timeout -s INT 90 ./txdemo > /dev/null
+        timeout -s INT 90 ./txdemo > "$log.tx" 2> /dev/null
       sleep 2
       stop_bench witness responder
       python3 - "$log" "$bus" "$resp" "$rl" <<'EOF' || missing "arq $bus $resp $rl"
 import json, sys
+# A transmitter that stopped early must not print a per-frame figure over
+# frames it never sent. Its tally also counts the few frames txdemo sends
+# outside DEVOURER_TX_FRAMES, so it is a floor here and not the denominator.
+sent = 0
+for l in open(sys.argv[1] + ".tx", errors="replace"):
+    if l.startswith('{"ev":"tx.stats"'):
+        try:
+            sent = json.loads(l).get("submitted", sent)
+        except json.JSONDecodeError:
+            pass
+if sent < 1000:
+    sys.exit(1)
 hits = 0
 for l in open(sys.argv[1], errors="replace"):
     if not l.startswith('{"ev":"rx.seq"'):

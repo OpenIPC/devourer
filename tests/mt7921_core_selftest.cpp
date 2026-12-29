@@ -34,6 +34,7 @@ struct FakeBus final : Bus {
   uint8_t eid = 0; /* of the answers */
   uint8_t fail = 0; /* the unified command that gets a status of 1 */
   int refuse = -1;  /* the EXT command the queue doesn't take */
+  std::vector<uint8_t> nic; /* what it answers when asked for its capabilities */
   int strays = 0;   /* 3: before each answer, three events that are not it */
   uint32_t rr(uint32_t) override { return 0; }
   void wr(uint32_t, uint32_t) override {}
@@ -54,6 +55,10 @@ struct FakeBus final : Bus {
     if (p[43] == 7) { /* unified: its id, then a status */
       rx[36] = p[34];
       rx[40] = p[34] == fail;
+    }
+    if (p[43] != 7 && p[36] == 0x8a /* GET_NIC_CAPAB */ && !nic.empty()) {
+      rx.resize(36);
+      rx.insert(rx.end(), nic.begin(), nic.end());
     }
     left = strays;
     return true;
@@ -274,6 +279,7 @@ static void commands() {
   CHECK(chip.monitor(36, 20, false));
   CHECK(hex(&bus.sent[6][72], 4) == "64000080"); /* both switches */
   CHECK(bus.sent[8][48 + 16] == 0);
+  CHECK(bus.sent[0][41] == 0x4e && bus.sent[0][64 + 2] == 0); /* not the last one's 80 MHz */
 
   /* Events with an answer's number that name no or another command are passed
    * over; a status in the answer fails the command. */
@@ -558,7 +564,55 @@ static void acknowledged() {
   }
 }
 
-int main() {
+namespace mt7921 {
+struct Mt7921ChipTest {
+  static bool capabilities(Chip &c) { return c.capabilities(); }
+};
+} /* namespace mt7921 */
+
+/* Every command of a bring-up and of a monitor on these channels, a line each: what for,
+ * kind, number, bytes behind the header. For tests/mt7921_payloads_vs_mt76.py. */
+static int payloads() {
+  FakeBus bus;
+  Chip chip(bus);
+  const auto print = [&](const char *what) {
+    for (const auto &m : bus.sent) {
+      const bool uni = m[43] == 7, ext = !uni && m[36] == 0xed;
+      printf("%s %s 0x%02x %s\n", what, uni ? "UNI" : ext ? "EXT" : m[38] == 3 ? "CMD" : "CE",
+             uni ? m[34] : ext ? m[41] : m[36],
+             hex(m.data() + (uni ? 48 : 64), m.size() - (uni ? 48 : 64)).c_str());
+    }
+    bus.sent.clear();
+  };
+  bool ok = chip.init_mac();
+  print("init");
+  bus.nic = {1, 0, 0, 0, 0x18, 0, 0, 0, 1, 0, 0, 0, 1}; /* one entry: it has 6 GHz */
+  ok = ok && Mt7921ChipTest::capabilities(chip) && chip.has_6ghz();
+  bus.sent.clear();
+  ok = ok && chip.init_mac();
+  print("init-6g");
+  static constexpr struct { uint32_t ch, mhz, center; bool g6; } on[] = {
+      {1, 20, 1, false},     {13, 20, 13, false},   {14, 20, 14, false},
+      {6, 40, 8, false},     {11, 40, 9, false},    {36, 20, 36, false},
+      {36, 40, 38, false},   {40, 40, 38, false},   {44, 80, 42, false},
+      {149, 20, 149, false}, {149, 80, 155, false}, {161, 80, 155, false},
+      {64, 160, 50, false},  {100, 160, 114, false}, {177, 20, 177, false},
+      {1, 20, 1, true},      {5, 40, 3, true},      {37, 80, 39, true},
+      {37, 160, 47, true},   {233, 20, 233, true}};
+  for (const auto &t : on) { /* on one chip, so that nothing of the last one stays */
+    ok = ok && chip.monitor(t.ch, t.mhz, t.g6);
+    char what[48];
+    snprintf(what, sizeof what, "%s%u/%u@%u", t.g6 ? "6g-" : "", t.ch, t.mhz, t.center);
+    print(what);
+  }
+  chip.temperature();
+  print("temperature");
+  return ok ? 0 : 1;
+}
+
+int main(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "--payloads"))
+    return payloads();
   refusals();
   commands();
   descriptors();

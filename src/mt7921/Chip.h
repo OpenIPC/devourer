@@ -153,6 +153,7 @@ public:
   uint64_t rx_rejected = 0;
 
 private:
+  friend struct Mt7921ChipTest;
   enum Kind { CMD, EXT, CE, UNI };
   /* Replies start at the RXD. An empty reply means timeout. */
   static constexpr int kReplyMs = 3000;

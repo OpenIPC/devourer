@@ -1002,6 +1002,7 @@ bool Chip::set_be_access(uint32_t aifsn, uint32_t cw_min, uint32_t cw_max) {
 bool Chip::monitor(uint32_t ch, uint32_t mhz, bool band6, int ht40) {
   _tuned = false;
   _ch = _center = ch;
+  _bw = 0; /* 20 MHz until retune(), as the centre says */
   _band6 = band6;
   if (!channel_command(EXT_SET_RX_PATH))
     return false;

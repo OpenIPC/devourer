@@ -82,6 +82,7 @@ private:
   void set_rf0x8(uint8_t path);
 
   /* --- nctl (0x1b00 bank) LTE-coex gnt + measurement one-shots --- */
+  void ltec_wait();
   uint32_t ltec_read(uint16_t reg);
   void ltec_write(uint16_t reg, uint32_t mask, uint32_t val);
   bool check_cal(uint8_t path, uint8_t cmd); /* returns fail */

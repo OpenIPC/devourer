@@ -373,11 +373,22 @@ void Halrf8822b::set_rf0x8(uint8_t path) {
 }
 
 /* --- nctl LTE-coex gnt access (_iqk_ltec_read/write_8822b) --- */
+/* Wait for the mailbox's ready flag, 5 ms at most (vendor: 30000 reads).
+ * MEASURED on an RTL8812BU: it is there at the first read (4927 of 4927 waits),
+ * or stays away for a whole calibration (7 of 243 channel sets, between which a
+ * program on the chip's CPU was loaded and stopped). An IQK waits 49 times and
+ * more, so 30000 USB reads each held the channel set up for minutes. Without
+ * the flag the TX IQK fails (TXK retry 3/3), as it would after the long wait. */
+void Halrf8822b::ltec_wait() {
+  using Clock = std::chrono::steady_clock;
+  const auto end = Clock::now() + std::chrono::milliseconds(5);
+  for (int reads = 0; reads < 10 || Clock::now() < end; reads++)
+    if (_device.rtw_read8(0x1703) & (1u << 5))
+      return;
+}
 uint32_t Halrf8822b::ltec_read(uint16_t reg) {
   w32(0x1700, 0x800f0000u | reg);
-  uint32_t j = 0;
-  while (((_device.rtw_read8(0x1703) & (1u << 5)) == 0) && (j < 30000))
-    j++;
+  ltec_wait();
   return r32(0x1708);
 }
 void Halrf8822b::ltec_write(uint16_t reg, uint32_t mask, uint32_t val) {
@@ -390,9 +401,7 @@ void Halrf8822b::ltec_write(uint16_t reg, uint32_t mask, uint32_t val) {
     data = (cur & ~mask) | (val << bitpos);
   }
   w32(0x1704, data);
-  uint32_t j = 0;
-  while (((_device.rtw_read8(0x1703) & (1u << 5)) == 0) && (j < 30000))
-    j++;
+  ltec_wait();
   w32(0x1700, 0xc00f0000u | reg);
 }
 

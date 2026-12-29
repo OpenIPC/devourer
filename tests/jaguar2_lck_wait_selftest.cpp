@@ -1,6 +1,7 @@
 /* The 8822B's bring-up must not calibrate (IQK) while the LCK before it still
  * runs: RF18 bit 15 reads 1 until that is done, 199 ms on an 8812BU. On 2.4 GHz
  * the TX IQK of path A failed every time it was started earlier.
+ * And a coex mailbox that never gets ready must not hold the IQK up.
  *
  * The device's own bring-up, on a register file that answers its polls. Silicon
  * behaviour is not covered here. */
@@ -21,11 +22,13 @@ using Clock = std::chrono::steady_clock;
 
 class Chip final : public devourer::ITransport {
 public:
-  explicit Chip(int lck_ms) : _lck(lck_ms) {}
+  explicit Chip(int lck_ms, bool coex_ready = true)
+      : _lck(lck_ms), _coex_ready(coex_ready) {}
   std::vector<uint8_t> reg = std::vector<uint8_t>(65536 + 8, 0);
   int lcks = 0, iqk_shots = 0, shots_during_lck = 0;
   int lcks_at_first_shot = 0;
   int polls_during_lck = 0; /* reads of RF18 */
+  int coex_polls = 0, coex_accesses = 0; /* reads of the ready flag; commands */
 
   uint32_t get(uint16_t a, int n) const {
     uint32_t v = 0;
@@ -55,6 +58,7 @@ public:
 
 private:
   const std::chrono::milliseconds _lck;
+  const bool _coex_ready;
   Clock::time_point _lck_end{};
 
   bool lck_runs() const { return Clock::now() < _lck_end; }
@@ -62,8 +66,14 @@ private:
     uint32_t v = get(a, n);
     if (a == 0x0006)
       v |= 0x02; /* powered */
-    if (a == 0x1703)
-      v |= 0x20; /* the coex mailbox is ready */
+    if (a == 0x1703) { /* the coex mailbox is ready (but during the IQK, if not) */
+      const bool away = !_coex_ready && lcks == 2;
+      coex_polls += away;
+      /* as long as a USB read takes */
+      for (const auto t0 = Clock::now(); away && Clock::now() < t0 + std::chrono::microseconds(100);) {
+      }
+      v = (v & ~0x20u) | (away ? 0u : 0x20u);
+    }
     if (a == 0x2800 + 0x18 * 4) { /* path A's RF18 */
       polls_during_lck += lck_runs();
       v = (v & ~0x8000u) | (lck_runs() ? 0x8000u : 0u);
@@ -77,6 +87,8 @@ private:
     reg[0x0208] &= 0xFE;
     reg[0x120b] &= 0x77;
     const auto touched = [&](int x) { return a <= x && x < a + n; };
+    if (a == 0x1700 && !_coex_ready && lcks == 2)
+      coex_accesses++;
     if (touched(0x0003) && (reg[0x0003] & 4) && (reg[0x0081] & 0x40))
       set(0x0080, 0xC078, 2); /* the firmware is up */
     if (touched(0x0033) && !(reg[0x0033] & 0x80)) {
@@ -116,12 +128,13 @@ int failures = 0;
     }                                                                          \
   } while (0)
 
-std::shared_ptr<Chip> bring_up(int channel, int lck_ms) {
+std::shared_ptr<Chip> bring_up(int channel, int lck_ms,
+                               bool coex_ready = true) {
   auto log = std::make_shared<Logger>();
   log->set_level(Logger::Level::Silent);
   devourer::DeviceConfig cfg;
   cfg.tuning.thermal_track = false;
-  auto chip = std::make_shared<Chip>(lck_ms);
+  auto chip = std::make_shared<Chip>(lck_ms, coex_ready);
   chip->set(0x00f0, 1u << 27, 4); /* 2T2R */
   chip->set(0x00fc, 0x0a, 1);
   RtlJaguar2Device dev(RtlAdapter(chip, log, cfg), log,
@@ -135,12 +148,13 @@ std::shared_ptr<Chip> bring_up(int channel, int lck_ms) {
 
 int main() {
   /* side by side: a bring-up is mostly waiting */
-  auto on2 = std::async(std::launch::async, bring_up, 1, 199);
-  auto on5 = std::async(std::launch::async, bring_up, 36, 199);
+  auto on2 = std::async(std::launch::async, bring_up, 1, 199, true);
+  auto on5 = std::async(std::launch::async, bring_up, 36, 199, true);
   /* a slower one: the RF table's still runs when do_lck starts */
-  auto slower = std::async(std::launch::async, bring_up, 1, 450);
+  auto slower = std::async(std::launch::async, bring_up, 1, 450, true);
   /* one that does not end */
-  auto endless = std::async(std::launch::async, bring_up, 1, 1 << 30);
+  auto endless = std::async(std::launch::async, bring_up, 1, 1 << 30, true);
+  auto no_coex = std::async(std::launch::async, bring_up, 1, 199, false);
 
   for (const auto &chip : {on2.get(), on5.get()}) {
     CHECK(chip->lcks == 2); /* the RF table's own RF18 word starts one as well */
@@ -157,6 +171,10 @@ int main() {
   CHECK(stuck->get(0x0c00, 4) != 0x4 && stuck->get(0x0e00, 4) != 0x4);
   CHECK(stuck->lcks == 1);
   CHECK(stuck->iqk_shots > 0);
+  const auto coex = no_coex.get();
+  CHECK(coex->iqk_shots > 0);
+  CHECK(coex->coex_accesses > 0);
+  CHECK(coex->coex_polls <= 100 * coex->coex_accesses);
   std::puts(failures ? "jaguar2_lck_wait: FAILED" : "jaguar2_lck_wait: ok");
   return failures ? 1 : 0;
 }

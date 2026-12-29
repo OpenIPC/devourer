@@ -682,7 +682,8 @@ over a wired address.
   cell; `RT=1` times the registers under SCHED_FIFO. Results:
   `docs/timing-accuracy.md` "One die on USB and on SDIO".
 - `sdio_bench_onair.sh` — the README throughput metric, with the SDR here and
-  the flood there. Prints the idle occupancy beside every figure.
+  the flood there. Prints the idle occupancy beside every figure. `BW=40`
+  floods at 40 MHz; give `BANDS` the pair's centre frequency then.
 
 ### `mt7612u_tsf_wrap.sh`: the MT7612U TSF read across the low-word wrap
 

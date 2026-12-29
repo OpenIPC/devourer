@@ -676,8 +676,9 @@ over a wired address.
 - `sdio_vendor_sta_onair.sh` — the vendor-driver control on the same
   module: the board associates to an open access point devourer runs on a
   bench adapter (`ap_responder.cpp`) and floods UDP through the vendor data
-  path, then devourer sends the same acknowledged shape. One witness gives
-  frames per second, rates and level for both. Puts the shim back at the
+  path, then devourer sends the same acknowledged shape and frame length,
+  once on its default management queue and once on best-effort. One witness
+  gives frames per second, rates, length and level for each. Puts the shim back at the
   end.
 - `vendor_mon_inject.c` — not a harness but the vendor-driver control for a
   board without `iw`: switches a kernel interface to monitor over raw

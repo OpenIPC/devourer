@@ -12,9 +12,11 @@
 # the AP's hardware acknowledges, at whatever legacy rate the vendor's rate
 # control settles on (the AP advertises no HT).
 #
-# The devourer arm repeats that shape: unicast QoS data at $RATE to a hardware
+# The devourer arms repeat that shape: unicast QoS data at $RATE to a hardware
 # ACK responder on the same bench adapter, zero gap, the frame sized to the
-# length the witness saw the vendor arm send.
+# length the witness saw the vendor arm send. Once on the management queue,
+# devourer's default for injected data, and once on best-effort, the vendor
+# station's queue.
 #
 # Per arm, from the witness alone: frames decoded from the DUT's address, the
 # rates and length they carried, frames per second from their MAC timestamps,
@@ -199,30 +201,40 @@ $SSH "$BOARD" "cd $BOARD_DIR && ./sdio_shim_bind.sh bind $SHIM_KO" \
     >/dev/null 2>&1 && SHIM_BOUND=1
 $SSH "$BOARD" "test -c $SDIO_DEV" ||
   { echo "ABORT: the shim did not take the card back" >&2; exit 1; }
-local_run responder env DEVOURER_VID="0x${AP%:*}" DEVOURER_PID="0x${AP#*:}" \
-  DEVOURER_CHANNEL="$CH" DEVOURER_ACK_RESPONDER="$RESP_MAC" \
-  DEVOURER_LOG_LEVEL=info DEVOURER_EVENTS=off "$ROOT/build/rxdemo" \
-  > /dev/null 2> "$OUT/resp.err" &
-witness_up "$OUT/wit_devourer.jsonl" "$TX_SA"
-i=0
-until grep -qF 'ACK responder armed' "$OUT/resp.err" 2>/dev/null; do
-  i=$((i + 1))
-  [ "$i" -le 30 ] || { echo "ABORT: the responder never armed" >&2; exit 1; }
-  sleep 1
-done
-sleep 4
-# shellcheck disable=SC2046
-$SSH "$BOARD" "$(remote_cmd dut DEVOURER_SDIO_DEV="$SDIO_DEV" \
-    DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE="$RATE" \
-    DEVOURER_TX_PAYLOAD_BYTES="$DPAYLOAD" DEVOURER_TX_GAP_US=0 \
-    DEVOURER_TX_QOS_DATA=1 DEVOURER_TX_RA="$RESP_MAC" DEVOURER_TX_SA="$TX_SA" \
-    DEVOURER_TX_RETRY_LIMIT=12 DEVOURER_LOG_LEVEL=warn \
-    timeout -s INT "$SECS" ./txdemo)" 2>/dev/null |
-  grep -F '"ev":"tx.stats"' | tail -1 |
-  sed -n 's/.*"submitted":\([0-9]*\).*/\1/p' > "$OUT/devourer_sent"
-sleep 2
-local_signal witness INT
-local_signal responder INT
-wait 2>/dev/null
-report devourer "$OUT/wit_devourer.jsonl" "$(cat "$OUT/devourer_sent")" || FAILED=1
+# Two arms, because devourer's default is not the vendor's queue: injected
+# data rides the management queue unless DEVOURER_TX_DATA_BE puts it on
+# best-effort, which is where an associated station's data goes and the only
+# one of the two with a TXOP.
+devourer_arm() { # $1=label, rest = extra DUT env
+  local label="$1" i=0
+  shift
+  local_run responder env DEVOURER_VID="0x${AP%:*}" DEVOURER_PID="0x${AP#*:}" \
+    DEVOURER_CHANNEL="$CH" DEVOURER_ACK_RESPONDER="$RESP_MAC" \
+    DEVOURER_LOG_LEVEL=info DEVOURER_EVENTS=off "$ROOT/build/rxdemo" \
+    > /dev/null 2> "$OUT/resp_$label.err" &
+  witness_up "$OUT/wit_$label.jsonl" "$TX_SA"
+  until grep -qF 'ACK responder armed' "$OUT/resp_$label.err" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 30 ] || { echo "ABORT: the responder never armed" >&2; exit 1; }
+    sleep 1
+  done
+  sleep 4
+  # shellcheck disable=SC2046
+  $SSH "$BOARD" "$(remote_cmd dut DEVOURER_SDIO_DEV="$SDIO_DEV" \
+      DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE="$RATE" \
+      DEVOURER_TX_PAYLOAD_BYTES="$DPAYLOAD" DEVOURER_TX_GAP_US=0 \
+      DEVOURER_TX_QOS_DATA=1 DEVOURER_TX_RA="$RESP_MAC" DEVOURER_TX_SA="$TX_SA" \
+      DEVOURER_TX_RETRY_LIMIT=12 DEVOURER_LOG_LEVEL=warn "$@" \
+      timeout -s INT "$SECS" ./txdemo)" 2>/dev/null |
+    grep -F '"ev":"tx.stats"' | tail -1 |
+    sed -n 's/.*"submitted":\([0-9]*\).*/\1/p' > "$OUT/sent_$label"
+  sleep 2
+  local_signal witness INT
+  local_signal responder INT
+  wait 2>/dev/null
+  report "$label" "$OUT/wit_$label.jsonl" "$(cat "$OUT/sent_$label")" || FAILED=1
+  sleep 3
+}
+devourer_arm dvr-mgmt
+devourer_arm dvr-be DEVOURER_TX_DATA_BE=1
 exit "$FAILED"

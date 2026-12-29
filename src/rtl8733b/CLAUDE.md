@@ -284,9 +284,11 @@ their swings in the code.
 The vendor control on this bus is `tests/sdio_vendor_sta_onair.sh`: the
 vendor driver as an associated station of a devourer access point, then
 devourer in the same acknowledged shape and frame length. At 48M the
-vendor data path airs more frames per second than devourer (figures in
-`docs/rtl8733b.md`); the USB module under devourer is level with the SDIO
-one, so that is not the bus. Monitor-mode figures still have no vendor counterpart.
+vendor data path airs more frames per second than devourer's default, and
+most of that is the queue: a station's data rides best-effort with its
+TXOP, injected data rides MGMT unless `data_on_be` is set. With it set a
+few percent remain, unexplained, on both buses (figures in
+`docs/rtl8733b.md`). Monitor-mode figures still have no vendor counterpart.
 
 Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`;
 the figures are the table in `docs/timing-accuracy.md` "One die on USB and

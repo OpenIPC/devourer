@@ -659,6 +659,22 @@ over a wired address.
   counts from one DUT session per burst.
 - `sdio_unclean_exit.sh` — SIGKILLs a session and checks that the next one
   takes the recovery path and delivers inside the clean-start band.
+  `KILL=tx` kills a zero-gap flood instead of an idle receiver; `KILL=early`
+  kills during bring-up at `KILL_AFTER` seconds, timed on the board, and
+  prints the stage each kill landed in.
+- `sdio_features_onair.sh` — the features above the transport, each beside
+  the USB sibling on the same board: `hop` (FastRetune and full retune
+  timing), `cca` (TX rate per carrier-sense gate setting, idle and under a
+  co-channel flood), `ampdu` (distinct payloads per second, singles against
+  aggregated) and `arq` (airings per frame against the retry limit, then at
+  a hardware ACK responder). Needs two or three bench adapters.
+- `vendor_mon_inject.c` — not a harness but the vendor-driver control for a
+  board without `iw`: switches a kernel interface to monitor over raw
+  nl80211 and injects the canonical frame through a packet socket. Build it
+  static with the board's toolchain. On the Hi3519DV500 the vendor SDIO
+  driver's monitor transmit path sleeps in atomic context and a flood
+  panics the kernel (`docs/rtl8733b.md`) — log the console before trying it
+  on another board.
 - `sdio_usb_timing.sh` — the same die on SDIO and on USB from one board:
   register round-trip latency on the live chip, `ReadTsf` while the RX loop
   runs (channel as found, then under a bench flood), and submit-to-air jitter
@@ -666,7 +682,8 @@ over a wired address.
   cell; `RT=1` times the registers under SCHED_FIFO. Results:
   `docs/timing-accuracy.md` "One die on USB and on SDIO".
 - `sdio_bench_onair.sh` — the README throughput metric, with the SDR here and
-  the flood there. Prints the idle occupancy beside every figure.
+  the flood there. Prints the idle occupancy beside every figure. `BW=40`
+  floods at 40 MHz on ch 36 and 149, the SDR at each pair's centre.
 
 ### `mt7612u_tsf_wrap.sh`: the MT7612U TSF read across the low-word wrap
 

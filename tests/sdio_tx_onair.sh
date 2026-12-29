@@ -40,6 +40,7 @@ FRAMES="${FRAMES:-2000}"
 GAP_US="${GAP_US:-2000}"
 BW="${BW:-}"       # 40 -> a 40 MHz channel on both ends
 EXTRA_TX_ENV="${EXTRA_TX_ENV:-}"
+EXTRA_RX_ENV="${EXTRA_RX_ENV:-}"   # for the witnesses, e.g. DEVOURER_NB_BW=10
 OUT="${OUT:-/tmp/devourer-sdio-tx}"
 SUDO="${SUDO-sudo}"
 SSH="${SSH:-ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR}"
@@ -74,7 +75,7 @@ for w in $WITNESSES; do
   local_run "witness_${w/:/_}" env DEVOURER_VID="0x${w%:*}" \
     DEVOURER_PID="0x${w#*:}" DEVOURER_CHANNEL="$CH" \
     $rx_bw_env DEVOURER_RX_AGG_SA=canon DEVOURER_RX_ENERGY_MS=500 \
-    DEVOURER_LOG_LEVEL=warn \
+    DEVOURER_LOG_LEVEL=warn $EXTRA_RX_ENV \
     "$RXDEMO" > "$log" 2> "$OUT/witness_${w/:/_}.err" &
   RXPIDS="$RXPIDS $!"
 done

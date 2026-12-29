@@ -17,7 +17,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BOARD="${BOARD:?set BOARD=user@host of the SDIO board}"
 BOARD_DIR="${BOARD_DIR:-/tmp/dvr}"
 SDIO_DEV="${SDIO_DEV:-/dev/devourer_sdio0}"
-BANDS="${BANDS:-6:2437e6 36:5180e6 149:5745e6}"   # channel:centre-Hz
+BW="${BW:-20}"   # 20 or 40
+# channel:centre-Hz. The SDR is tuned to the centre of what is transmitted,
+# which at 40 MHz is the pair's centre and not the primary channel's.
+if [ "$BW" = 40 ]; then
+  BANDS="${BANDS:-36:5190e6 149:5755e6}"
+else
+  BANDS="${BANDS:-6:2437e6 36:5180e6 149:5745e6}"
+fi
 MCS="${MCS:-7}"
 SIZE="${SIZE:-1500}"
 SECS="${SECS:-4}"
@@ -44,7 +51,7 @@ duty() { # $1=freq [$2=floor dB] -> "<duty%> <noise dB> <Mbps>", empty on failur
   local floor=()
   [ $# -ge 2 ] && floor=(--noise-db "$2")
   $SUDO python3 "$HERE/sdr_duty.py" --freq "$1" --rate 25e6 --secs "$SECS" \
-      --mcs "$MCS" --bw 20 "${floor[@]}" 2>&1 |
+      --mcs "$MCS" --bw "$BW" "${floor[@]}" 2>&1 |
     sed -n 's/.*duty=\([0-9.]*\)%  noise=\([-0-9.]*\)dB.*on_air~=\([0-9.]*\)Mbps.*/\1 \2 \3/p'
 }
 
@@ -57,7 +64,7 @@ for b in $BANDS; do
   line=""
   for r in $(seq 1 "$REPS"); do
     $SSH "$BOARD" "$(remote_cmd tx DEVOURER_SDIO_DEV="$SDIO_DEV" \
-        DEVOURER_CHANNEL="$ch" DEVOURER_TX_RATE="MCS$MCS/20" \
+        DEVOURER_CHANNEL="$ch" DEVOURER_HOP_BW="$BW" DEVOURER_TX_RATE="MCS$MCS/$BW" \
         DEVOURER_TX_PAYLOAD_BYTES="$SIZE" DEVOURER_TX_GAP_US=0 \
         DEVOURER_LOG_LEVEL=warn DEVOURER_EVENTS=off ./txdemo)" \
       > /dev/null 2> "$OUT/tx_${ch}_$r.err" &

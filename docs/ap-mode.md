@@ -66,6 +66,12 @@ replies. So a station associates, `dhcpcd` **auto-leases 192.168.99.2**, and
 chain (beacon → auth → assoc → DHCP → ARP/ICMP → ping), like a hostapd+dnsmasq AP
 in one userspace process. `tests/ap_ping_demo.sh` runs it end to end.
 
+`DEVOURER_AP_HT=1` makes it advertise one-stream 802.11n at 20 MHz (HT
+Capabilities, HT Operation and the WMM element a station wants before it
+uses HT) and decline block-ack requests, so a station sends single MPDUs
+at HT rates. Checked with one station, an RTL8733BS under its vendor
+driver, which settled on MCS7 (`tests/sdio_vendor_sta_onair.sh`).
+
 ## WPA2-PSK (4-way handshake + CCMP)
 
 `tests/ap_wpa2.cpp` advertises an RSN IE and runs the WPA2 **4-way handshake**

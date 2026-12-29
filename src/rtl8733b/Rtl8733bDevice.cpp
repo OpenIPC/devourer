@@ -1995,7 +1995,9 @@ bool Rtl8733bDevice::disable_beacon_locked() {
    * EN_BCN_FUNCTION stays set: bring-up leaves it on and the TSF needs it. */
   bool ok = _device.rtw_write8(
       0x0422, static_cast<uint8_t>(_device.rtw_read8(0x0422) & ~(1u << 6)));
-  ok = _device.rtw_write8(0x0541, 0x64) && ok;
+  /* No beacon, no hold: see init_edca on why the vendor's idle value is not
+   * put back. */
+  ok = _device.rtw_write8(0x0541, 0x00) && ok;
   ok = _device.rtw_write8(0x0542, static_cast<uint8_t>(
                                       _device.rtw_read8(0x0542) & 0xf0)) && ok;
   ok = _device.rtw_write8(0x05aa, static_cast<uint8_t>(

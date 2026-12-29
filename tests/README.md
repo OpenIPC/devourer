@@ -678,7 +678,10 @@ over a wired address.
   bench adapter (`ap_responder.cpp`) and floods UDP through the vendor data
   path, then devourer sends the same acknowledged shape and frame length,
   once on its default management queue and once on best-effort. One witness
-  gives frames per second, rates, length and level for each. Puts the shim back at the
+  gives frames per second, rates, length and level for each. `AP_HT=1`
+  makes the access point advertise 802.11n (`DEVOURER_AP_HT` in
+  `ap_responder.cpp`) so the vendor arm runs an HT rate; set `RATE` to
+  match. Puts the shim back at the
   end.
 - `vendor_mon_inject.c` — not a harness but the vendor-driver control for a
   board without `iw`: switches a kernel interface to monitor over raw

@@ -233,8 +233,9 @@ TX to an external-antenna RTL8832CU witness 77–92% across CCK/OFDM/HT on
 ch 6 and 97–98% on ch 36 at 20 and 40 MHz (the ch 36 MCS7/20 cell read
 76–90% later the same day on the same binary, MCS0/4 unmoved, cause not
 isolated — 97% is that pairing's best, not its level; with the board's
-temperature held, one witness read every burst high while a second swung
-widely on the same bursts, `docs/rtl8733b.md`); RX from an RTL8812BU 97–100%
+temperature held and the module's thermal meter flat, one witness read
+every burst high while a second swung widely on the same bursts,
+`docs/rtl8733b.md`); RX from an RTL8812BU 97–100%
 (MCS7/20 88% on ch 6, MCS7/40 79% on ch 36) with zero malformed aggregates;
 max-duty bursts of 20 000 frames complete with zero failed submissions at
 ~4.0 k fps (6M, PHY-limited, the gate back-pressuring) and ~8.5 k fps
@@ -277,18 +278,28 @@ cannot reach: it stays down until someone power-cycles it.
 **The BL-M8733BS2 on that board is ~20 dB weaker than the USB module beside
 it, both directions** (RSSI readings in `docs/rtl8733b.md`). Reciprocal, so
 the antenna or its feed. The vendor driver on the same module reaches a
-witness within 1–2 dB of devourer; its receive level was read on its own
-scale and shows only the same step between channels. Its MCS7 cells sit near a cliff; do not chase
+witness within 1–2 dB of devourer, and its receive level in dBm is
+devourer's reading less 110 to a dB. Its MCS7 cells sit near a cliff; do not chase
 their swings in the code.
 
 The vendor control on this bus is `tests/sdio_vendor_sta_onair.sh`: the
 vendor driver as an associated station of a devourer access point, then
-devourer in the same acknowledged shape and frame length. At 48M the
-vendor data path airs more frames per second than devourer's default, and
-most of that is the queue: a station's data rides best-effort with its
-TXOP, injected data rides MGMT unless `data_on_be` is set. With it set a
-few percent remain, unexplained, on both buses (figures in
-`docs/rtl8733b.md`). Monitor-mode figures still have no vendor counterpart.
+devourer in the same acknowledged shape and frame length (`AP_HT=1` for
+an HT rate). On the same queue the two are level. Devourer's default is
+not the vendor's queue: a station's data rides best-effort with its TXOP,
+injected data rides MGMT unless `data_on_be` is set. MGMT is the right
+default all the same — unacknowledged or contended, best-effort's
+exponential backoff costs far more than the TXOP gives (tables in
+`docs/rtl8733b.md`).
+
+**The TBTT hold time is zero unless a beacon is armed** (`init_edca`,
+`disable_beacon_locked`). The beacon function stays on for the TSF, and
+with the vendor's 3.2 ms hold the MAC withholds every queue for that long
+after each TBTT of the idle 100 TU timer: a hole in every flood, a few
+percent of airtime, on both buses and both queues. `StartBeacon` writes
+its own hold. The vendor's associated station runs the vendor word
+without the hole; why is not known. The same hole was seen on an
+RTL8812BU (Jaguar2), which this change does not touch. Monitor-mode figures still have no vendor counterpart.
 
 Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`;
 the figures are the table in `docs/timing-accuracy.md` "One die on USB and

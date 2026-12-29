@@ -9,8 +9,9 @@
 # vendor arm goes through its ordinary data path: the board associates as a
 # station to an open AP that devourer runs on a bench adapter
 # (tests/ap_responder.cpp) and floods UDP at it. Those are unicast data frames
-# the AP's hardware acknowledges, at whatever legacy rate the vendor's rate
-# control settles on (the AP advertises no HT).
+# the AP's hardware acknowledges, at whatever rate the vendor's rate control
+# settles on: a legacy one, or with AP_HT=1 an HT one (the AP then advertises
+# one-stream 802.11n and declines block-ack sessions, so frames stay single).
 #
 # The devourer arms repeat that shape: unicast QoS data at $RATE to a hardware
 # ACK responder on the same bench adapter, zero gap, the frame sized to the
@@ -46,6 +47,7 @@ AP="${AP:-2357:012d}"            # bench AP, then ACK responder (vid:pid)
 WITNESS="${WITNESS:-35bc:0101}"
 CH="${CH:-149}"
 RATE="${RATE:-48M}"              # the devourer arm's rate
+AP_HT="${AP_HT:-0}"              # 1: the AP advertises 802.11n (HT rates)
 PAYLOAD="${PAYLOAD:-1400}"        # the vendor arm's UDP payload
 SECS="${SECS:-12}"
 OUT="${OUT:-/tmp/devourer-sdio-vendor-sta}"
@@ -102,6 +104,7 @@ import collections, json, sys
 arm, path, sent = sys.argv[1], sys.argv[2], int(sys.argv[3] or 0)
 RATES = {0: "1M", 1: "2M", 2: "5.5M", 3: "11M", 4: "6M", 5: "9M", 6: "12M",
          7: "18M", 8: "24M", 9: "36M", 10: "48M", 11: "54M"}
+RATES.update({0x80 + i: f"MCS{i}" for i in range(8)})
 rates, lens, a, b, ts = collections.Counter(), collections.Counter(), [], [], []
 for l in open(path, errors="replace"):
     if not l.startswith('{"ev":"rx.frame"'):
@@ -149,6 +152,7 @@ case "$STA_MAC" in
 esac
 local_run ap env DEVOURER_VID="0x${AP%:*}" DEVOURER_PID="0x${AP#*:}" \
   DEVOURER_CHANNEL="$CH" DEVOURER_BCN_TU=25 DEVOURER_TX_WITH_RX=thread \
+  DEVOURER_AP_HT="$AP_HT" \
   "$OUT/apr" $((SECS + 110)) > "$OUT/ap.log" 2>&1 &
 witness_up "$OUT/wit_vendor.jsonl" "$STA_MAC"
 i=0

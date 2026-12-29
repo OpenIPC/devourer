@@ -123,17 +123,16 @@ public:
    * and its descriptor must fit the 16 reserved pages: 2008 bytes of MPDU.
    * Give it a beacon (FC 0x80): the engine airs one of those per TBTT, and
    * a frame of any other type again and again through the TBTT hold time
-   * (measured: about 24 copies of a probe request in 3.6 ms, every
-   * interval). */
+   * (CLAUDE.md "Beacon and TSF"). */
   bool StartBeacon(const uint8_t *beacon, size_t len, int interval_tu) override;
   bool UpdateBeaconPayload(const uint8_t *beacon, size_t len) override;
   bool StopBeacon() override;
   bool SetBeaconBackoff(bool random) override;
-  /* The three steers. Fine: a TSF shift, the TBTT with it, short of the
-   * request by 7 us (SDIO) and 38 us (USB) as measured. Pin: whole TU only (the returned offset is the one that
+  /* The three steers. Fine: a TSF shift, the TBTT with it. Pin: whole TU only (the returned offset is the one that
    * holds), and each call moves the clock by tens of microseconds. Coarse:
-   * whole TU through one stretched interval, the TSF untouched. Measured
-   * figures: src/rtl8733b/CLAUDE.md "Beacon and TSF". */
+   * whole TU through one stretched interval, the TSF untouched. Each returns
+   * 0 when a register write was refused. Measured figures:
+   * src/rtl8733b/CLAUDE.md "Beacon and TSF". */
   int32_t AdjustBeaconTiming(int32_t microseconds) override;
   int32_t AdjustBeaconTimingFine(int32_t microseconds) override;
   int32_t PinBeaconTbtt(int32_t offset_us) override;
@@ -217,7 +216,9 @@ private:
   uint64_t read_tsf_locked();
   /* TSF += delta, made up for the time the read and the write take. relatch:
    * with the beacon function off around the write, so the TBTT grid follows. */
-  uint64_t shift_tsf_locked(int64_t delta_us, bool relatch);
+  /* False if a write was refused; the beacon function is put back on
+   * whenever it was taken off, on a throw too. */
+  bool shift_tsf_locked(int64_t delta_us, bool relatch);
   bool configure_tx_power(SelectedChannel channel);
   /* Fill one [txdesc][frame] block at `out`. `agg_num` is the USB TX
    * aggregation block count and belongs on the FIRST descriptor of a packed
@@ -289,6 +290,9 @@ private:
   int _bcn_interval_tu = 0;
   bool _bcn_hw_touched = false;
   bool _bcn_backoff_random = true;
+  /* Bumped on every arm and disarm: a steer that waits with the lock let go
+   * compares it to know its beacon is still the one armed. */
+  uint64_t _bcn_gen = 0;
   int64_t _tbtt_off_us = 0;
   /* REG_RD_CTRL+1 as bring-up left it; the beacon runs on the vendor's
    * value and StopBeacon puts this one back. */

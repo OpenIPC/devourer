@@ -482,8 +482,10 @@ vendor's AP-mode port-0 set (`set_opmode_port0`, `beacon_function_enable`,
   loop runs.
 - `PinBeaconTbtt` holds whole TU only: the write that puts the counter back
   carries its sub-TU part into the TBTT, so a 97400 us pin sits at 97280 and
-  that is what the call returns. Each pin moved the clock by +31 us (SDIO)
-  and +45 us (USB), and on USB 1 pin in 12 landed one TU short.
+  that is what the call returns. Each pin moved the clock by +31 and +62..67
+  us (SDIO) and +45 and +68..91 us (USB) in two sessions, the second with
+  the board at 94 C, and on USB a pin landed one TU short in 1 of 12 and
+  1 of 4.
 - `AdjustBeaconTiming(-5000)` (one interval at 95 TU): the timestamp field
   moved -5120 us and the arrival phase -5194..-5231, on both buses. The
   88-103 us between the two is not explained.

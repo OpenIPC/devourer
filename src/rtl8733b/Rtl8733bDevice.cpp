@@ -1387,6 +1387,23 @@ void Rtl8733bDevice::Stop() {
     busy_window_reset();
   }
   _rx_stop = true;
+  /* A beacon dies with the session: the enables come off while the chip
+   * still answers (it would go on airing where teardown leaves the MAC
+   * powered), and the bookkeeping goes whether or not they did, so nothing
+   * after a Stop can update or steer a beacon that is no longer armed. */
+  if (_bcn_interval_tu > 0 || _bcn_hw_touched) {
+    try {
+      if (!disable_beacon_locked())
+        _logger->warn("RTL8733B beacon: a disable write was refused at Stop");
+    } catch (const std::exception &e) {
+      _logger->warn("RTL8733B beacon: disable failed at Stop: {}", e.what());
+    }
+  }
+  _bcn_interval_tu = 0;
+  _bcn_hw_touched = false;
+  _rd_ctrl1_orig.reset();
+  _tbtt_off_us = 0;
+  ++_bcn_gen;
   _device.quiesce_tx();
   _tx_ready = false;
   if (_tssi_tracking) {
@@ -1782,8 +1799,19 @@ bool Rtl8733bDevice::WriteTsf(uint64_t tsf) {
   if (!_phy_ready)
     return false;
   const uint8_t bc = _device.rtw_read8(0x0550 /* REG_BCN_CTRL */);
-  _device.rtw_write8(0x0550, static_cast<uint8_t>(bc & ~(1u << 3)));
-  const bool ok = devourer::write_tsftr(_device, tsf);
+  if (!_device.rtw_write8(0x0550, static_cast<uint8_t>(bc & ~(1u << 3))))
+    return false; /* with the function left on the write would not take */
+  bool ok = false;
+  try {
+    ok = devourer::write_tsftr(_device, tsf);
+  } catch (...) {
+    /* The function bit goes back on whatever the write did. */
+    try {
+      _device.rtw_write8(0x0550, bc);
+    } catch (...) {
+    }
+    throw;
+  }
   const bool back = _device.rtw_write8(0x0550, bc);
   if (ok && back)
     _tbtt_off_us = 0; /* the re-latch puts the TBTT grid on the new TSF */
@@ -1827,7 +1855,13 @@ bool Rtl8733bDevice::download_beacon_locked(const uint8_t *mpdu, size_t len) {
 
   /* BCN_VALID is write-1-to-clear; the chip sets it once the frame is in
    * the beacon queue. */
-  _device.rtw_write8(0x020a, static_cast<uint8_t>(_device.rtw_read8(0x020a) | 0x01));
+  if (!_device.rtw_write8(0x020a, static_cast<uint8_t>(
+                                      _device.rtw_read8(0x020a) | 0x01)) ||
+      (_device.rtw_read8(0x020a) & 0x01)) {
+    /* A bit left over from the last download would pass for this one's. */
+    _logger->error("RTL8733B beacon: BCN_VALID did not clear");
+    return false;
+  }
 
   const uint8_t ep = ep_for_qsel(cfg.qsel);
   const int sent =
@@ -1940,6 +1974,7 @@ bool Rtl8733bDevice::StartBeacon(const uint8_t *beacon, size_t len,
   }
   _bcn_interval_tu = interval_tu;
   _tbtt_off_us = 0;
+  ++_bcn_gen;
   _logger->info("RTL8733B beacon: {} bytes, interval {} TU", mpdu_len,
                 interval_tu);
   return true;
@@ -1983,6 +2018,7 @@ bool Rtl8733bDevice::StopBeacon() {
     return false;
   const bool off = disable_beacon_locked();
   _bcn_interval_tu = 0;
+  ++_bcn_gen;
   _bcn_hw_touched = !off;
   if (!off) {
     _logger->error("RTL8733B beacon: a disable write was refused; retry "
@@ -2005,23 +2041,24 @@ bool Rtl8733bDevice::SetBeaconBackoff(bool random) {
 
 int32_t Rtl8733bDevice::AdjustBeaconTiming(int32_t microseconds) {
   /* One beacon period at interval +- delta moves every later TBTT by delta
-   * whole TU without touching the TSF. */
+   * whole TU without touching the TSF. The lock is let go for the waits, so
+   * each block checks that the beacon it started on is still the one armed. */
   int nominal;
+  uint64_t gen;
   {
     std::lock_guard<std::recursive_mutex> lock(_reg_mu);
     nominal = _bcn_interval_tu;
+    gen = _bcn_gen;
   }
   if (nominal <= 0)
     return 0;
-  int delta_tu =
-      (microseconds >= 0 ? microseconds + 512 : microseconds - 512) / 1024;
+  const int64_t want = microseconds;
+  int64_t delta_tu = (want >= 0 ? want + 512 : want - 512) / 1024;
+  /* The stretched interval has to fit its 16-bit register. */
+  delta_tu = std::clamp<int64_t>(delta_tu, 1 - nominal, 0xffff - nominal);
   if (delta_tu == 0)
     return 0;
-  int one = nominal + delta_tu;
-  if (one < 1) {
-    one = 1;
-    delta_tu = one - nominal;
-  }
+  const int one = nominal + static_cast<int>(delta_tu);
   const int64_t period_us = static_cast<int64_t>(nominal) * 1024;
   auto grid_pos = [&]() {
     const int64_t p = static_cast<int64_t>(
@@ -2031,6 +2068,8 @@ int32_t Rtl8733bDevice::AdjustBeaconTiming(int32_t microseconds) {
   int64_t pos;
   {
     std::lock_guard<std::recursive_mutex> lock(_reg_mu);
+    if (_bcn_gen != gen)
+      return 0;
     pos = grid_pos();
   }
   if (pos > period_us - 20000)
@@ -2038,31 +2077,42 @@ int32_t Rtl8733bDevice::AdjustBeaconTiming(int32_t microseconds) {
         std::chrono::microseconds(period_us - pos + 5000));
   {
     std::lock_guard<std::recursive_mutex> lock(_reg_mu);
-    if (_bcn_interval_tu != nominal)
+    if (_bcn_gen != gen)
       return 0;
     pos = grid_pos();
-    _device.rtw_write16(0x0554, static_cast<uint16_t>(one));
+    if (!_device.rtw_write16(0x0554, static_cast<uint16_t>(one))) {
+      /* Refused: put the nominal back in case part of it landed. */
+      _device.rtw_write16(0x0554, static_cast<uint16_t>(nominal));
+      return 0;
+    }
   }
   std::this_thread::sleep_for(std::chrono::microseconds(
       (period_us - pos) + static_cast<int64_t>(one) * 512));
   {
     std::lock_guard<std::recursive_mutex> lock(_reg_mu);
-    _device.rtw_write16(0x0554, static_cast<uint16_t>(nominal));
-    _tbtt_off_us = ((_tbtt_off_us + static_cast<int64_t>(delta_tu) * 1024) %
-                        period_us + period_us) % period_us;
+    if (_bcn_gen != gen)
+      return 0; /* stopped or re-armed meanwhile: that beacon's interval is its own */
+    if (!_device.rtw_write16(0x0554, static_cast<uint16_t>(nominal))) {
+      /* The stretched interval is still programmed and the beacon is
+       * drifting by delta every period. Stop it rather than report a steer. */
+      _logger->error("RTL8733B beacon: interval restore refused after a "
+                     "coarse steer; stopping the beacon");
+      StopBeacon();
+      return 0;
+    }
+    _tbtt_off_us = ((_tbtt_off_us + delta_tu * 1024) % period_us + period_us) %
+                   period_us;
   }
-  return delta_tu * 1024;
+  return static_cast<int32_t>(delta_tu * 1024);
 }
 
-uint64_t Rtl8733bDevice::shift_tsf_locked(int64_t delta_us, bool relatch) {
+bool Rtl8733bDevice::shift_tsf_locked(int64_t delta_us, bool relatch) {
   /* The counter runs on between the read and the write, so a plain
-   * read-modify-write loses that time on every call: 145 us on SDIO and
-   * 356 us on USB high speed, measured on air, the same to a few us from one
-   * call to the next. The host clock gives it back: the low word is the
-   * middle one of read_tsf_locked's three reads, the counter loads on
-   * the second (high-word) write - one write's time short without it, on
-   * both buses - and each write is taken to last as long as the one just
-   * before them. */
+   * read-modify-write loses that time on every call (four register
+   * transfers; figures in CLAUDE.md "Beacon and TSF"). The host clock gives
+   * it back: the low word is the middle one of read_tsf_locked's three
+   * reads, the counter loads on the second (high-word) write, and each write
+   * is taken to last as long as the one just before them. */
   using clock = std::chrono::steady_clock;
   auto us = [](clock::duration d) {
     return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
@@ -2072,25 +2122,46 @@ uint64_t Rtl8733bDevice::shift_tsf_locked(int64_t delta_us, bool relatch) {
   const auto r1 = clock::now();
   const uint8_t bc = _device.rtw_read8(0x0550);
   const auto w0 = clock::now();
-  _device.rtw_write8(0x0550, relatch ? static_cast<uint8_t>(bc & ~(1u << 3)) : bc);
+  if (!_device.rtw_write8(
+          0x0550, relatch ? static_cast<uint8_t>(bc & ~(1u << 3)) : bc))
+    return false; /* nothing moved yet */
   const auto w1 = clock::now();
   const int64_t elapsed = us(w1 - r0) - us(r1 - r0) / 2 + us(w1 - w0) * 3 / 2;
   const uint64_t nt = tsf + static_cast<uint64_t>(elapsed + delta_us);
-  _device.rtw_write32(0x0560, static_cast<uint32_t>(nt));
-  _device.rtw_write32(0x0564, static_cast<uint32_t>(nt >> 32));
-  if (relatch)
-    _device.rtw_write8(0x0550, static_cast<uint8_t>(bc | (1u << 3)));
-  return nt;
+  bool ok = false;
+  try {
+    /* Both words are attempted: half a TSF is worse than a reported failure. */
+    const bool lo = _device.rtw_write32(0x0560, static_cast<uint32_t>(nt));
+    ok = _device.rtw_write32(0x0564, static_cast<uint32_t>(nt >> 32)) && lo;
+  } catch (...) {
+    /* The beacon function goes back on whatever the writes did: left off,
+     * the beacon stops with nobody told. */
+    if (relatch) {
+      try {
+        _device.rtw_write8(0x0550, static_cast<uint8_t>(bc | (1u << 3)));
+      } catch (...) {
+      }
+    }
+    throw;
+  }
+  if (relatch &&
+      !_device.rtw_write8(0x0550, static_cast<uint8_t>(bc | (1u << 3)))) {
+    _logger->error("RTL8733B beacon: the beacon function did not come back "
+                   "on after a TSF shift; the beacon is not airing");
+    return false;
+  }
+  return ok;
 }
 
 int32_t Rtl8733bDevice::AdjustBeaconTimingFine(int32_t microseconds) {
   /* Shift the TSF by the correction with the beacon function off around the
    * write (the vendor's TSF load); the function coming back on re-derives
-   * the TBTT grid from the shifted counter. */
+   * the TBTT grid from the shifted counter. 0 if a write was refused. */
   std::lock_guard<std::recursive_mutex> lock(_reg_mu);
   if (_bcn_interval_tu <= 0)
     return 0;
-  shift_tsf_locked(-static_cast<int64_t>(microseconds), true);
+  if (!shift_tsf_locked(-static_cast<int64_t>(microseconds), true))
+    return 0;
   _tbtt_off_us = 0;
   return microseconds;
 }
@@ -2106,12 +2177,18 @@ int32_t Rtl8733bDevice::PinBeaconTbtt(int32_t offset_us) {
   const int64_t period_us = static_cast<int64_t>(_bcn_interval_tu) * 1024;
   /* Whole TU only: the write that puts the counter back carries its
    * sub-TU part into the TBTT too, so that part of an offset does not
-   * survive (measured: a 97400 us pin sits at 97280). */
+   * survive. */
   const int64_t off =
       (((static_cast<int64_t>(offset_us) % period_us) + period_us) % period_us) /
       1024 * 1024;
-  shift_tsf_locked(-off, true);
-  shift_tsf_locked(off, false);
+  if (!shift_tsf_locked(-off, true))
+    return 0;
+  /* The grid is latched at the pulled-back counter now. If the counter does
+   * not go back, the TBTT still sits where it was asked to, and the clock is
+   * `off` behind: say so, as a pin of 0 would hide it. */
+  if (!shift_tsf_locked(off, false))
+    _logger->error("RTL8733B beacon: pinned, but the TSF was left {} us "
+                   "behind (the write that restores it was refused)", off);
   _tbtt_off_us = off;
   return static_cast<int32_t>(off);
 }

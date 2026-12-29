@@ -525,7 +525,7 @@ struct AdapterCaps {
    * (unmeasured). FALSE on the MT7612U (measured: its DW0/DW1 registers
    * do not load the counter, docs/mt7612u.md). RTL8733B: true on both buses,
    * measured on air - the beacon's own timestamp field steps by the write
-   * (docs/timing-accuracy.md).
+   * (src/rtl8733b/CLAUDE.md "Beacon and TSF").
    *
    * tbtt_follows_tsf: an active hardware beacon's TBTT moves with a WriteTsf
    * (the TBTT is hardware-locked to the TSF grid), so disciplining the TSF
@@ -536,7 +536,7 @@ struct AdapterCaps {
    * TSF-locked from the PinBeaconTbtt bench, but not measured through
    * WriteTsf. True on the RTL8733B, USB and SDIO: its WriteTsf is the vendor's
    * load with the beacon function off around it, and the airing phase at a
-   * witness stepped with the write, 4 of 4 on each bus.
+   * witness stepped with the write.
    *
    * hw_injected_mgmt_txtsf: the MAC ALSO overwrites the timestamp field of a
    * management frame the HOST injects through send_packet (a probe response or
@@ -565,9 +565,8 @@ struct AdapterCaps {
    * beacon queue is ecw_min 2 / ecw_max 3, AIFS 25 us, measured on an
    * RTL8852CE as departures at exactly 22/30/39/48 us after TBTT (~equal
    * shares); with the backoff off, 568/569 beacons left at 22 us. RTL8733B:
-   * the vendor's window is 0..15 slots of 9 us (the beacon's own timestamp
-   * spread over 135 us); with it off every beacon was stamped 28 us after
-   * its TBTT, on both buses. */
+   * true on both buses, measured on air (src/rtl8733b/CLAUDE.md "Beacon and
+   * TSF"). */
   bool beacon_backoff_ctl = false;
   /* 802.11ax scheduled UL (Kestrel/RTL8852 only). trigger_ul_ok: the adapter
    * can air an HE Trigger frame (UL-OFDMA grant) and program the fw UL-OFDMA

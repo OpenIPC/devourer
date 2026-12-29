@@ -230,7 +230,8 @@ Five things were expected of SDIO going in. What the table says about each:
   while the USB module beside it kept 9,260), so the two flood figures are
   under different loads. The eight repeats per cell agree to a few
   microseconds; an earlier pair of runs had p99 up to 1.1 ms on USB and
-  0.7 ms on SDIO under the flood, which is the host's state and not the bus.
+  0.7 ms on SDIO under the flood. That spread did not come back in these
+  sixteen, and what caused it is not established.
 - **The timing-advance actuator's per-correction jitter tightens —
   confirmed in direction, but neither bus is where the hypothesis put it.**
   The expectation was 0.5–1.2 ms per correction on USB (the figure from a

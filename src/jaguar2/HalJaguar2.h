@@ -417,6 +417,8 @@ private:
   bool _fbw_cache_valid = false; /* rf18/cch/g2/r2t2r current; a fw hop clears it */
   bool _fbw_8ac_valid = false;   /* _fbw_8ac_20m holds a real 20 MHz snapshot */
   uint8_t _fbw_cur_bw = 0xff;    /* bw of the last full/fast set (0/5/6/...) */
+  uint32_t _nb_clock = 0;        /* 0x8ac's clock bits from before a 5/10 MHz tune */
+  bool _nb_clock_kept = false;
 
   /* kfree (efuse power-trim) state — see kfree_init/kfree_apply. bb_gain rows:
    * 0=2G, 1..5 = 5G L1/L2/M1/M2/H per the PHYDM_5G* channel groups. */

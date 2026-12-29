@@ -57,7 +57,7 @@ struct Chip {
 			return LIBUSB_ERROR_PIPE;
 		}
 		/* the host wrapper's requests are for these alone */
-		bad += uhw != (a == 0x74011890 || a == 0x70002600 || a == 0x74000a20 || a == 0x74000a24);
+		bad += uhw != (a == 0x70002600 || a == 0x74000a20 || a == 0x74000a24);
 		if (in) {
 			const uint32_t v = reg[a];
 			for (int i = 0; i < 4; i++)

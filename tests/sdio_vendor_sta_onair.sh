@@ -13,10 +13,11 @@
 # control settles on (the AP advertises no HT).
 #
 # The devourer arm repeats that shape: unicast QoS data at $RATE to a hardware
-# ACK responder on the same bench adapter, zero gap, the same payload.
+# ACK responder on the same bench adapter, zero gap, the frame sized to the
+# length the witness saw the vendor arm send.
 #
 # Per arm, from the witness alone: frames decoded from the DUT's address, the
-# rates they carried, frames per second from their MAC timestamps,
+# rates and length they carried, frames per second from their MAC timestamps,
 # and the median level on each witness chain. The level answers "is a weak
 # module the driver or the hardware"; the frame rate answers "does devourer
 # leave airtime unused that the vendor data path takes". Set RATE to the rate
@@ -43,7 +44,7 @@ AP="${AP:-2357:012d}"            # bench AP, then ACK responder (vid:pid)
 WITNESS="${WITNESS:-35bc:0101}"
 CH="${CH:-149}"
 RATE="${RATE:-48M}"              # the devourer arm's rate
-PAYLOAD="${PAYLOAD:-1400}"
+PAYLOAD="${PAYLOAD:-1400}"        # the vendor arm's UDP payload
 SECS="${SECS:-12}"
 OUT="${OUT:-/tmp/devourer-sdio-vendor-sta}"
 SUDO="${SUDO-sudo}"
@@ -99,7 +100,7 @@ import collections, json, sys
 arm, path, sent = sys.argv[1], sys.argv[2], int(sys.argv[3] or 0)
 RATES = {0: "1M", 1: "2M", 2: "5.5M", 3: "11M", 4: "6M", 5: "9M", 6: "12M",
          7: "18M", 8: "24M", 9: "36M", 10: "48M", 11: "54M"}
-rates, a, b, ts = collections.Counter(), [], [], []
+rates, lens, a, b, ts = collections.Counter(), collections.Counter(), [], [], []
 for l in open(path, errors="replace"):
     if not l.startswith('{"ev":"rx.frame"'):
         continue
@@ -110,6 +111,7 @@ for l in open(path, errors="replace"):
     if e.get("crc") or e.get("len", 0) < 1000:
         continue
     rates[RATES.get(e["rate"], str(e["rate"]))] += 1
+    lens[e["len"]] += 1
     a.append(e["rssi"][0])
     b.append(e["rssi"][1])
     ts.append(e["tsfl"])
@@ -124,8 +126,10 @@ b.sort()
 lo, hi = n // 20, n - n // 20 - 1
 span = ((ts[hi] - ts[lo]) & 0xFFFFFFFF) / 1e6
 top = ", ".join(f"{r} {c}" for r, c in rates.most_common(3))
+size = lens.most_common(1)[0][0]
 print(f"   {arm:<9} sent {sent:>6}  decoded {n:>6}  {(hi - lo) / span:6.0f} fps  "
-      f"level A/B {a[n // 2]}/{b[n // 2]}  rates: {top}")
+      f"{size} bytes  level A/B {a[n // 2]}/{b[n // 2]}  rates: {top}")
+open(path + ".len", "w").write(str(size))
 EOF
 }
 
@@ -182,6 +186,14 @@ local_signal ap TERM
 wait 2>/dev/null
 report vendor "$OUT/wit_vendor.jsonl" "$(tail -1 "$OUT/vendor_sent")" || FAILED=1
 
+# The same frame on the air: the vendor's UDP payload gains IP, UDP, LLC and
+# 802.11 headers, so the devourer frame is sized from what the witness saw
+# the vendor send (its length counts the 4-byte FCS, the demo's knob does not).
+VLEN=$(cat "$OUT/wit_vendor.jsonl.len" 2>/dev/null)
+case "$VLEN" in
+'' | *[!0-9]*) echo "ABORT: no vendor frame length to match" >&2; exit 1 ;;
+esac
+DPAYLOAD=$((VLEN - 4))
 echo "== devourer, unicast $RATE to a hardware ACK responder on $AP, ch $CH"
 $SSH "$BOARD" "cd $BOARD_DIR && ./sdio_shim_bind.sh bind $SHIM_KO" \
     >/dev/null 2>&1 && SHIM_BOUND=1
@@ -202,7 +214,7 @@ sleep 4
 # shellcheck disable=SC2046
 $SSH "$BOARD" "$(remote_cmd dut DEVOURER_SDIO_DEV="$SDIO_DEV" \
     DEVOURER_CHANNEL="$CH" DEVOURER_TX_RATE="$RATE" \
-    DEVOURER_TX_PAYLOAD_BYTES="$PAYLOAD" DEVOURER_TX_GAP_US=0 \
+    DEVOURER_TX_PAYLOAD_BYTES="$DPAYLOAD" DEVOURER_TX_GAP_US=0 \
     DEVOURER_TX_QOS_DATA=1 DEVOURER_TX_RA="$RESP_MAC" DEVOURER_TX_SA="$TX_SA" \
     DEVOURER_TX_RETRY_LIMIT=12 DEVOURER_LOG_LEVEL=warn \
     timeout -s INT "$SECS" ./txdemo)" 2>/dev/null |

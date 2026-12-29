@@ -656,8 +656,9 @@ over a wired address.
   per-rate delivery with repeats. Use two witnesses: an internal-antenna one
   alone reads its own cliff at 64-QAM.
 - `sdio_rx_onair.sh` — a bench adapter transmits, the DUT decodes; exact hit
-  counts from one DUT session per burst. `EXTRA_TX_ENV` / `EXTRA_RX_ENV`
-  reach both ends (`DEVOURER_NB_BW=10` for a narrowband cell).
+  counts from one DUT session per burst. `EXTRA_TX_ENV` reaches
+  the bench transmitter and `EXTRA_RX_ENV` the board's rxdemo; a narrowband
+  cell needs `DEVOURER_NB_BW=10` in each.
 - `sdio_unclean_exit.sh` — SIGKILLs a session and checks that the next one
   takes the recovery path and delivers inside the clean-start band.
   `KILL=tx` kills a zero-gap flood instead of an idle receiver; `KILL=early`

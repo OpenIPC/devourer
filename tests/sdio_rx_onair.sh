@@ -26,7 +26,8 @@ REPS="${REPS:-3}"
 FRAMES="${FRAMES:-2000}"
 GAP_US="${GAP_US:-2000}"
 BW="${BW:-}"
-# For both ends, e.g. DEVOURER_NB_BW=10 for a 10 MHz narrowband cell.
+# EXTRA_TX_ENV reaches the bench transmitter and EXTRA_RX_ENV the board's
+# rxdemo; a narrowband cell needs DEVOURER_NB_BW=10 in each.
 EXTRA_TX_ENV="${EXTRA_TX_ENV:-}"
 EXTRA_RX_ENV="${EXTRA_RX_ENV:-}"
 OUT="${OUT:-/tmp/devourer-sdio-rx}"

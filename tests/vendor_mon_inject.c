@@ -290,6 +290,10 @@ static int cmp_int(const void *a, const void *b) {
 
 static int listen_canon(const char *ifname, double secs) {
   unsigned ifindex = if_nametoindex(ifname);
+  if (!ifindex) { /* index 0 would bind every interface */
+    fprintf(stderr, "%s: no such interface\n", ifname);
+    return 1;
+  }
   int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
   struct sockaddr_ll ll = {.sll_family = AF_PACKET,
                            .sll_protocol = htons(ETH_P_ALL),
@@ -312,7 +316,9 @@ static int listen_canon(const char *ifname, double secs) {
       continue;
     ++all;
     const size_t hl = (size_t)f[2] | ((size_t)f[3] << 8);
-    if ((size_t)n < hl + 16 || memcmp(f + hl + 10, sa, 6) != 0)
+    /* a beacon (frame control 0x80 0x00) from the canonical address */
+    if ((size_t)n < hl + 16 || f[hl] != 0x80 || f[hl + 1] != 0x00 ||
+        memcmp(f + hl + 10, sa, 6) != 0)
       continue;
     ++hits;
     const int s = rt_signal(f, (size_t)n);

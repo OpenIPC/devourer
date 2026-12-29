@@ -48,6 +48,9 @@
 #if defined(DEVOURER_HAVE_8733B)
 #include "rtl8733b/Rtl8733bDevice.h"
 #endif
+#if defined(DEVOURER_HAVE_MT7921)
+#include "mt7921/Mt7921Radio.h"
+#endif
 #if defined(DEVOURER_HAVE_KESTREL)
 #include "kestrel/RtlKestrelDevice.h"
 #endif
@@ -1459,6 +1462,71 @@ static void packetProcessor(const Packet &packet) {
   }
 }
 
+/* Backend-scoped measurement hook. Scheduling belongs to each measured
+ * concrete backend so the delay starts after its arm/bring-up rather than
+ * racing Init from a generic side thread. Refuse unmeasured paths: a green
+ * run that cleared a cold port before Init armed it is false evidence. */
+static bool schedule_ack_disarm(const Logger_t &logger, IRadio *radio) {
+  if (const char *d = std::getenv("DEVOURER_ACK_DISARM_AFTER_MS")) {
+    const char *responder = std::getenv("DEVOURER_ACK_RESPONDER");
+    if (responder == nullptr) {
+      logger->warn("DEVOURER_ACK_DISARM_AFTER_MS ignored: no "
+                   "DEVOURER_ACK_RESPONDER was configured");
+    } else if (!devourer::parse_mac(responder)) {
+      logger->error("DEVOURER_ACK_DISARM_AFTER_MS requires a valid "
+                    "DEVOURER_ACK_RESPONDER MAC");
+      return false;
+    } else {
+      char *end = nullptr;
+      errno = 0;
+      const unsigned long long ms = std::strtoull(d, &end, 10);
+      if (errno != 0 || end == d || *end != '\0' || d[0] == '-' ||
+          ms > (std::numeric_limits<uint32_t>::max)()) {
+        logger->error("DEVOURER_ACK_DISARM_AFTER_MS='{}' is not a valid "
+                      "non-negative 32-bit millisecond delay",
+                      d);
+        return false;
+      }
+      bool scheduled = false;
+#if defined(DEVOURER_HAVE_JAGUAR1)
+      if (auto *jaguar1 = dynamic_cast<RtlJaguarDevice *>(radio))
+        scheduled = jaguar1->ScheduleAckResponderDisarmForTest(
+            static_cast<uint32_t>(ms));
+#endif
+#if defined(DEVOURER_HAVE_8733B)
+      if (auto *rtl8733b = dynamic_cast<Rtl8733bDevice *>(radio)) {
+        rtl8733b->ScheduleAckResponderDisarmForTest(
+            static_cast<uint32_t>(ms));
+        scheduled = true;
+      }
+#endif
+#if defined(DEVOURER_HAVE_KESTREL)
+      if (auto *kestrel = dynamic_cast<RtlKestrelDevice *>(radio)) {
+        kestrel->ScheduleAckResponderDisarmForTest(static_cast<uint32_t>(ms));
+        scheduled = true;
+      }
+#endif
+#if defined(DEVOURER_HAVE_MT7921)
+      if (auto *mt7921 = dynamic_cast<Mt7921Radio *>(radio)) {
+        mt7921->ScheduleAckResponderDisarmForTest(static_cast<uint32_t>(ms));
+        scheduled = true;
+      }
+#endif
+      if (!scheduled) {
+        logger->error(
+            "DEVOURER_ACK_DISARM_AFTER_MS is supported only by RTL8733B, "
+            "the Jaguar1/CHIP_8812 path (measured on RTL8812AU), Kestrel "
+            "(measured on RTL8852BU and RTL8832CU) and the MT7921/MT7922; "
+            "refusing {}",
+            devourer::generation_name(
+                radio->GetAdapterCaps().generation));
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 int main(int argc, char **argv) {
   libusb_context *ctx;
   int rc;
@@ -1619,6 +1687,19 @@ int main(int argc, char **argv) {
       logger->error("DEVOURER_STA_IDENTITY is wired on the USB path only - "
                     "refusing rather than running an unarmed station");
       return 1;
+    }
+    if (const char *d = std::getenv("DEVOURER_ACK_DISARM_AFTER_MS")) {
+      bool measured = false; /* of the PCIe chips */
+#if defined(DEVOURER_HAVE_MT7921)
+      measured = dynamic_cast<Mt7921Radio *>(dev) != nullptr;
+#endif
+      if (!measured) {
+        logger->error("DEVOURER_ACK_DISARM_AFTER_MS='{}': over PCIe only the "
+                      "MT7921 and MT7922", d);
+        return 1;
+      }
+      if (!schedule_ack_disarm(logger, dev))
+        return 1;
     }
     int pch = 36;
     /* DEVOURER_BAND=6 -> 6 GHz (the RTL8852CE is tri-band like the 8852CU);
@@ -1839,60 +1920,8 @@ int main(int argc, char **argv) {
   const auto sta_req = devourer::station_arm_request_from_env(logger, sta_bad);
   if (sta_bad)
     return 1;
-  /* Backend-scoped measurement hook. Scheduling belongs to each measured
-   * concrete backend so the delay starts after its arm/bring-up rather than
-   * racing Init from a generic side thread. Refuse unmeasured paths: a green
-   * run that cleared a cold port before Init armed it is false evidence. */
-  if (const char *d = std::getenv("DEVOURER_ACK_DISARM_AFTER_MS")) {
-    const char *responder = std::getenv("DEVOURER_ACK_RESPONDER");
-    if (responder == nullptr) {
-      logger->warn("DEVOURER_ACK_DISARM_AFTER_MS ignored: no "
-                   "DEVOURER_ACK_RESPONDER was configured");
-    } else if (!devourer::parse_mac(responder)) {
-      logger->error("DEVOURER_ACK_DISARM_AFTER_MS requires a valid "
-                    "DEVOURER_ACK_RESPONDER MAC");
-      return 1;
-    } else {
-      char *end = nullptr;
-      errno = 0;
-      const unsigned long long ms = std::strtoull(d, &end, 10);
-      if (errno != 0 || end == d || *end != '\0' || d[0] == '-' ||
-          ms > (std::numeric_limits<uint32_t>::max)()) {
-        logger->error("DEVOURER_ACK_DISARM_AFTER_MS='{}' is not a valid "
-                      "non-negative 32-bit millisecond delay",
-                      d);
-        return 1;
-      }
-      bool scheduled = false;
-#if defined(DEVOURER_HAVE_JAGUAR1)
-      if (auto *jaguar1 = dynamic_cast<RtlJaguarDevice *>(rtlDevice))
-        scheduled = jaguar1->ScheduleAckResponderDisarmForTest(
-            static_cast<uint32_t>(ms));
-#endif
-#if defined(DEVOURER_HAVE_8733B)
-      if (auto *rtl8733b = dynamic_cast<Rtl8733bDevice *>(rtlDevice)) {
-        rtl8733b->ScheduleAckResponderDisarmForTest(
-            static_cast<uint32_t>(ms));
-        scheduled = true;
-      }
-#endif
-#if defined(DEVOURER_HAVE_KESTREL)
-      if (auto *kestrel = dynamic_cast<RtlKestrelDevice *>(rtlDevice)) {
-        kestrel->ScheduleAckResponderDisarmForTest(static_cast<uint32_t>(ms));
-        scheduled = true;
-      }
-#endif
-      if (!scheduled) {
-        logger->error(
-            "DEVOURER_ACK_DISARM_AFTER_MS is supported only by RTL8733B, "
-            "the Jaguar1/CHIP_8812 path (measured on RTL8812AU) and Kestrel "
-            "(measured on RTL8852BU and RTL8832CU); refusing {}",
-            devourer::generation_name(
-                rtlDevice->GetAdapterCaps().generation));
-        return 1;
-      }
-    }
-  }
+  if (!schedule_ack_disarm(logger, rtlDevice))
+    return 1;
   /* The BB-debug-port / queue-depth research helpers are Jaguar1-only, so
    * they live on RtlJaguarDevice rather than the IRadio interface. The
    * whole block compiles out when Jaguar1 support isn't built; when it is, the

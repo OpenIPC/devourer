@@ -25,7 +25,7 @@ static int g_fail = 0;
 
 /* Records what the core sends and answers every command. */
 struct FakeBus final : Bus {
-  uint32_t txd[8] = {}, tag = 0; /* tag: without the core's own bits */
+  uint32_t txd[8] = {};
   int left = 0;
   uint8_t temp = 0;   /* in every answer that isn't unified */
   bool twice = false; /* each answer again at once, with another value */
@@ -61,7 +61,6 @@ struct FakeBus final : Bus {
   bool send_firmware(const uint8_t *, size_t) override { return true; }
   bool send_frame(const uint32_t t[8], const uint8_t *, size_t, uint32_t g) override {
     memcpy(txd, t, 32);
-    tag = g & 0x0fffffff;
     if (hold)
       held.push_back(g);
     else if (on_tx_done)
@@ -403,7 +402,10 @@ static void acknowledged() {
   o.ack = true;
   o.tries = 8;
   o.tag = 77;
-  CHECK(chip.send(f.data(), f.size(), o) && bus.tag == 77);
+  uint32_t back = 0;
+  chip.on_tx_done = [&](const TxDone &d) { back = d.tag; };
+  CHECK(chip.send(f.data(), f.size(), o) && back == 77);
+  chip.on_tx_done = nullptr;
   CHECK(!(t[2] & TXD2_MULTICAST) && !(t[3] & TXD3_NO_ACK) && (t[2] & TXD2_FIX_RATE) &&
         GET(TXD3_REM_TX_COUNT, t[3]) == 8 && entry() == 1);
   CHECK(bus.sent.size() == 1 && bus.sent[0][34] == STA_REC);
@@ -469,7 +471,7 @@ static void acknowledged() {
   f[9] = 3;
   CHECK(chip.send(f.data(), f.size(), o) && entry() == 3);
   bus.on_tx_done({bus.held[1], 0, 1}); /* the one to 0x77 */
-  CHECK(told == 77);                   /* the caller's tag, without the entry */
+  CHECK(told == 77);                   /* the caller's tag */
   f[9] = 0x66;
   CHECK(chip.add_peer(&f[4]) == P::Ready && chip.send(f.data(), f.size(), o) &&
         entry() == 5);

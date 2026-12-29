@@ -3,6 +3,7 @@
  * address and the station table the driver gives it, and hands frames back one at
  * a time, so that it can tell a frame that left under the wrong one. */
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -30,9 +31,12 @@ struct Model final : Bus {
   std::deque<std::vector<uint8_t>> events;
   std::atomic<int64_t> air_us{20};
   std::atomic<bool> stuck{false};  /* no frame leaves */
+  bool full = false;               /* no frame is taken */
   std::atomic<bool> silent{false}; /* no command is answered */
   std::atomic<int> mute_address{0}; /* so many addresses are taken, not answered */
   size_t lost_slots = 0;
+  int lose = 0;            /* so many of the next frames are never given back */
+  std::vector<Frame> lost; /* those */
   uint8_t own[6] = {}, table[16][6] = {};
   int64_t last = 0;
   std::atomic<uint64_t> wrong_peer{0}, wrong_own{0}, done{0};
@@ -68,12 +72,18 @@ struct Model final : Bus {
     return true;
   }
   bool send_frame(const uint32_t t[8], const uint8_t *f, size_t, uint32_t tag) override {
-    if (frames_in_flight() >= 256)
+    if (full || frames_in_flight() >= 256)
       return false;
     Frame x{tag, GET(TXD1_WLAN_IDX, t[1]), GET(TXD3_REM_TX_COUNT, t[3]),
             !(t[3] & TXD3_NO_ACK), {}, {}};
     memcpy(x.ra, f + 4, 6);
     memcpy(x.ta, f + 10, 6);
+    if (lose > 0) {
+      lose--;
+      lost_slots++;
+      lost.push_back(x);
+      return true;
+    }
     if (queue.empty())
       last = now_us();
     queue.push_back(x);
@@ -91,6 +101,12 @@ struct Model final : Bus {
     }
     for (; !stuck && !queue.empty() && now_us() - last >= air_us; n++) {
       last += air_us;
+      give_back(1);
+    }
+    return n;
+  }
+  void give_back(size_t n) {
+    while (n--) {
       const Frame x = queue.front();
       queue.pop_front();
       uint32_t status = 0;
@@ -102,7 +118,6 @@ struct Model final : Bus {
       if (on_tx_done)
         on_tx_done({x.tag, status, 1});
     }
-    return n;
   }
 };
 
@@ -143,6 +158,10 @@ struct Mt7921RadioTest {
     return v;
   }
   bool send(const std::vector<uint8_t> &f) { return r->send_packet(f.data(), f.size()); }
+  template <class F> void locked(F f) {
+    auto lock = r->lock_chip();
+    f(*r->_chip);
+  }
   bool lost_one_slot() {
     auto lock = r->lock_chip();
     m->lost_slots = 1;
@@ -214,6 +233,149 @@ static void many_peers() {
   CHECK(g.m->wrong_peer == 0 && g.r->GetTxStats().failed == 0);
 }
 
+/* The chip alone, step by step: the pump stands still, and frames come back only when
+ * the test says so. */
+struct Steps {
+  Chip &c;
+  Model &m;
+  Rig &g;
+  bool ready(uint8_t peer) {
+    const auto f = g.frame(peer);
+    return c.add_peer(&f[9 + 4]) == Chip::PeerState::Ready;
+  }
+  bool send(uint8_t peer, uint32_t queue = LMAC_ALTX0) {
+    const auto f = g.frame(peer);
+    TxOptions o;
+    o.ack = true;
+    o.queue = queue;
+    return ready(peer) && c.send(&f[9], f.size() - 9, o);
+  }
+  /* Each of these hands a frame over before the last ones come back. */
+  void round(uint8_t from, uint8_t to, int sent[]) {
+    const size_t before = m.queue.size();
+    for (uint8_t p = to; p >= from; p--)
+      sent[p] += send(p);
+    m.give_back(before);
+  }
+};
+static constexpr int64_t kNever = INT64_MAX;
+template <class F> static void steps(F f) {
+  Rig g;
+  g.locked([&](Chip &c) {
+    g.m->stuck = true;
+    c.peer_lost_us = c.peer_silent_us = kNever;
+    Steps s{c, *g.m, g};
+    f(s);
+    g.m->give_back(g.m->queue.size());
+    CHECK(g.m->wrong_peer == 0);
+  });
+}
+static void a_while() { /* so that an age is above 0 */
+  for (const int64_t t = now_us(); now_us() <= t;) {
+  }
+}
+
+/* Ten peers that never pause share eight places. */
+static void ten_peers() {
+  steps([](Steps &s) {
+    int sent[11] = {};
+    for (int i = 0; i < 100; i++)
+      s.round(1, 10, sent);
+    for (int p = 1; p <= 10; p++)
+      CHECK(sent[p] >= 20);
+  });
+}
+
+/* A new peer that no longer asks gives the place it waited for back. */
+static void gives_up() {
+  steps([](Steps &s) {
+    for (uint8_t p = 1; p <= 8; p++)
+      CHECK(s.send(p));
+    CHECK(!s.ready(9) && s.ready(2));
+    CHECK(soon([&] { return s.ready(1); }));
+  });
+}
+
+/* Frames the bus has no room for leave nothing behind, nor does one that the chip
+ * gives back twice or that never was. */
+static void no_room() {
+  steps([](Steps &s) {
+    CHECK(s.send(1) && s.send(1));
+    const auto twice = s.m.queue;
+    s.m.give_back(2);
+    for (const auto &x : twice)
+      s.m.on_tx_done({x.tag, 0, 1});
+    s.m.on_tx_done({256, 0, 1});
+    s.m.on_tx_done({UINT32_MAX, 0, 1});
+    s.m.full = true;
+    for (int i = 0; i < 300; i++)
+      CHECK(!s.send(1));
+    s.m.full = false;
+    for (uint8_t p = 11; p <= 18; p++)
+      CHECK(s.send(p));
+    for (int i = 8; i < 256; i++)
+      CHECK(s.send(11));
+    CHECK(!s.send(11));
+  });
+}
+
+/* One frame to each of eight peers is kept by the chip, and all eight stay in use. */
+static void frames_lost() {
+  steps([](Steps &s) {
+    int sent[10] = {};
+    s.m.lose = 8;
+    for (uint8_t p = 1; p <= 8; p++)
+      CHECK(s.send(p));
+    for (int i = 0; i < 20; i++)
+      s.round(1, 9, sent);
+    CHECK(sent[9] == 0); /* not old enough */
+    s.c.peer_lost_us = 0;
+    a_while();
+    s.round(1, 9, sent);
+    s.round(1, 9, sent);
+    CHECK(sent[9] >= 1);
+    s.c.peer_lost_us = kNever;
+    /* They come back after all, and are not taken for later ones: with a frame to
+     * each of eight in flight there is no place. */
+    s.m.give_back(s.m.queue.size());
+    for (uint8_t p = 11; p <= 18; p++) /* one place may be promised for a while */
+      CHECK(soon([&] { return s.ready(p); }) && s.send(p));
+    for (const auto &x : s.m.lost)
+      s.m.on_tx_done({x.tag, 0, 1});
+    CHECK(!s.ready(19) && !s.ready(19));
+  });
+}
+
+/* A channel too busy to send on is not a chip that keeps frames: old ones hold their
+ * place while no later one of the same queue has come back, or for much longer. */
+static void busy_channel() {
+  steps([](Steps &s) {
+    for (uint8_t p = 1; p <= 8; p++)
+      CHECK(s.send(p, LMAC_BE));
+    const auto f = s.g.frame(0);
+    TxOptions o; /* no ACK, on the queue that overtakes */
+    CHECK(s.c.send(&f[9], f.size() - 9, o));
+    s.m.queue.push_front(s.m.queue.back());
+    s.m.queue.pop_back();
+    s.m.give_back(1);
+    s.c.peer_lost_us = 0;
+    a_while();
+    for (int i = 0; i < 3; i++)
+      CHECK(!s.ready(9));
+    s.m.give_back(1); /* the first of them: a place, and it proves nothing */
+    CHECK(s.send(9, LMAC_BE) && !s.ready(10) && !s.ready(10));
+  });
+  steps([](Steps &s) {
+    s.m.lose = 8;
+    for (uint8_t p = 1; p <= 8; p++)
+      CHECK(s.send(p));
+    CHECK(!s.ready(9) && !s.ready(9));
+    s.c.peer_silent_us = 0;
+    a_while();
+    CHECK(soon([&] { return s.ready(9); }));
+  });
+}
+
 /* A firmware that stops answering costs one short wait, not one for every frame; one
  * that only missed an answer gets new peers again. */
 static void silent_firmware() {
@@ -267,9 +429,14 @@ static void sinks() {
     CHECK(ms_since(t) < 8000); /* 99 sends that wait would be 20 s */
   }
   {
-    std::atomic<int> thrown{0}, stops{0}, odd{0};
+    std::atomic<int> thrown{0}, stops{0}, odd{0}, rx{0};
     Rig g(1);
     g.r->SetTxReportSink([&](const devourer::TxReport &) {
+      try {
+        g.r->StartRxLoop([](const Packet &) {});
+      } catch (const std::exception &) {
+        rx++;
+      }
       try {
         g.r->InitWrite(Rig::channel(149));
       } catch (const std::exception &) {
@@ -287,7 +454,7 @@ static void sinks() {
     CHECK(g.send(g.frame(1)));
     CHECK(soon([&] { return odd == 1; }));
     g.r->Stop();
-    CHECK(thrown == 3 && stops == 1 && odd == 1);
+    CHECK(thrown == 3 && rx == 3 && stops == 1 && odd == 1);
   }
 }
 
@@ -435,6 +602,11 @@ int main() {
   address_change();
   address_answer_lost();
   many_peers();
+  ten_peers();
+  gives_up();
+  no_room();
+  frames_lost();
+  busy_channel();
   silent_firmware();
   slow_frames();
   sinks();

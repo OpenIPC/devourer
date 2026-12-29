@@ -232,7 +232,7 @@ bool PcieBus::rings(int cfg, uint64_t cfg_off) {
       !carve(_rx_data, MT_WFDMA0_RX_RING(2), 1536, 2048) ||
       !carve(_rx_wa, MT_WFDMA0_RX_RING(4), 512, 2048))
     return false;
-  _slots = 256;
+  _slots = kTxSlots;
   if (_slab_used + _slots * kSlotSize > _slab_len)
     return false;
   _slot = _slab + _slab_used;

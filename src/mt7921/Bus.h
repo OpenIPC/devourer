@@ -30,6 +30,7 @@ struct TxDone {
 
 class Bus {
 public:
+  static constexpr size_t kTxSlots = 256; /* frames in flight at most */
   virtual ~Bus() = default;
 
   virtual uint32_t rr(uint32_t addr) = 0;

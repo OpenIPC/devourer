@@ -90,9 +90,15 @@ std::unique_lock<std::mutex> Mt7921Radio::lock_chip() {
 
 /* --- bring-up and tuning --------------------------------------------------- */
 
+/* A Stop() would wait for this thread, and this for it; an RX loop here would keep
+ * the pump from filling its queue. */
+void Mt7921Radio::not_on_pump() const {
+  if (on_pump())
+    throw std::runtime_error("MT7921: a TX report sink can't start the radio or an RX loop");
+}
+
 void Mt7921Radio::bring_up(SelectedChannel channel, bool for_rx) {
-  if (on_pump()) /* a Stop() would wait for this thread, and this for it */
-    throw std::runtime_error("MT7921: a TX report sink can't start the radio");
+  not_on_pump();
   std::lock_guard<std::mutex> life(_life_mu);
   if (for_rx && _rx_stop.load())
     return; /* a Stop() that is over already would leave the chip running */
@@ -325,14 +331,26 @@ void Mt7921Radio::InitWrite(SelectedChannel channel) {
 
 void Mt7921Radio::Init(Action_ParsedRadioPacket packetProcessor,
                        SelectedChannel channel) {
+  not_on_pump();
   if (_rx_active.load())
     throw std::runtime_error("MT7921: the RX loop is already running");
   _rx_stop = false; /* a stop from here on is for this session */
   bring_up(channel, true);
+  std::jthread disarm; /* ends with this call */
+  if (const auto ms = std::exchange(_ack_disarm_after_ms, std::nullopt))
+    disarm = std::jthread([this, ms = *ms](std::stop_token stop) {
+      for (const int64_t end = now_us() + int64_t{ms} * 1000; now_us() < end;
+           sleep_us(5000))
+        if (stop.stop_requested())
+          return;
+      if (disarm_responder())
+        _logger->info("MT7921: ACK responder cleared, {} ms after bring-up", ms);
+    });
   run_rx(std::move(packetProcessor));
 }
 
 void Mt7921Radio::StartRxLoop(Action_ParsedRadioPacket packetProcessor) {
+  not_on_pump();
   /* Before the wait for _mu: a stop during that wait is for this loop. */
   if (_rx_active.load())
     throw std::runtime_error("MT7921: the RX loop is already running");
@@ -651,11 +669,17 @@ bool Mt7921Radio::SetAckResponder(const devourer::MacAddr &mac) {
   return _chip && !_lost.load() && respond_as(mac.data());
 }
 
-void Mt7921Radio::ClearAckResponder() {
+bool Mt7921Radio::disarm_responder() {
   auto lock = lock_chip();
-  if (_chip && !_lost.load() && !change_address(_chip->mac()))
-    _logger->warn("MT7921: the ACK responder may still answer");
+  if (!_chip || _lost.load())
+    return false;
+  if (change_address(_chip->mac()))
+    return true;
+  _logger->warn("MT7921: the ACK responder may still answer");
+  return false;
 }
+
+void Mt7921Radio::ClearAckResponder() { disarm_responder(); }
 
 void Mt7921Radio::Stop() {
   if (on_pump()) {

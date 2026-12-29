@@ -283,11 +283,10 @@ struct AdapterCaps {
    * over 2032 bytes use the long limit, 31 - the knob sets both), one run
    * each (docs/mt7612u-tx-retry.md); a global register there, not per
    * frame, programmed from retry_limit at every bring-up; the MT7921 and
-   * MT7922 by the same harness, limit 7: 7.98 and 7.99 copies heard without an ACK,
-   * 1.00 with one, but only for frames with NOACK clear that come from the chip's
-   * own address, see Mt7921Radio.h). FALSE on the 8814A die (the vendor
-   * DATA_RETRY_LIMIT=0 carve-out is kept — knob inert) and
-   * false-as-unmeasured on the 8821C. */
+   * MT7922 by the copies heard (the table in docs/mt7921.md), but only for
+   * frames with NOACK clear that come from the chip's own address, see
+   * Mt7921Radio.h). FALSE on the 8814A die (the vendor DATA_RETRY_LIMIT=0
+   * carve-out is kept — knob inert) and false-as-unmeasured on the 8821C. */
   bool ack_responder_ok = false;
   bool tx_retry_limit_ok = false;
 
@@ -411,7 +410,8 @@ struct AdapterCaps {
    * tx_be_fast_retry_ok is, and on the MT7612U (MT_EDCA_CFG_AC0, in slots).
    * On the MT7612U only the AIFS was measured on air; be_cw there is
    * written and read back, not measured. On the MT7921 / MT7922 both need
-   * tx.data_on_be, and be_cw above 15 did little (docs/mt7921.md). */
+   * tx.data_on_be and were measured on air; on the MT7922 be_cw above 15 did
+   * little (docs/mt7921.md). */
   bool tx_be_aifs_ok = false;
   /* DeviceConfig::Tx::response_rates is applied, at a receive-only
    * bring-up too: the RTL8733B, Jaguar3 (RTL8822C, RTL8822E) and the

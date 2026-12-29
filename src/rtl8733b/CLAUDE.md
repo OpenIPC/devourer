@@ -232,7 +232,9 @@ Hi3519DV500 board), all figures 2000-frame bursts at 500 fps unless noted:
 TX to an external-antenna RTL8832CU witness 77–92% across CCK/OFDM/HT on
 ch 6 and 97–98% on ch 36 at 20 and 40 MHz (the ch 36 MCS7/20 cell read
 76–90% later the same day on the same binary, MCS0/4 unmoved, cause not
-isolated — 97% is that pairing's best, not its level); RX from an RTL8812BU 97–100%
+isolated — 97% is that pairing's best, not its level; with the board's
+temperature held, one witness read every burst high while a second swung
+widely on the same bursts, `docs/rtl8733b.md`); RX from an RTL8812BU 97–100%
 (MCS7/20 88% on ch 6, MCS7/40 79% on ch 36) with zero malformed aggregates;
 max-duty bursts of 20 000 frames complete with zero failed submissions at
 ~4.0 k fps (6M, PHY-limited, the gate back-pressuring) and ~8.5 k fps
@@ -243,7 +245,8 @@ after a SIGKILLed one takes the "MAC found powered" path (card-disable, then
 the normal flow) and delivers inside the clean-start band: 98.9% against
 98.6% over three rounds (`tests/sdio_unclean_exit.sh`); so do sessions
 after a kill mid-flood (`KILL=tx`) and after kills timed into power-on, the
-firmware download and the PHY tables (`KILL=early`), 2000/2000 each.
+firmware download and the PHY tables (`KILL=early`), 2000/2000 each; kills
+swept through the download alone recover the same way.
 
 On-air throughput at zero gap (`tests/sdio_bench_onair.sh`, SDR occupancy)
 is within a few percent of the USB sibling on the same board at 20 MHz; the
@@ -273,8 +276,19 @@ cannot reach: it stays down until someone power-cycles it.
 
 **The BL-M8733BS2 on that board is ~20 dB weaker than the USB module beside
 it, both directions** (RSSI readings in `docs/rtl8733b.md`). Reciprocal, so
-the antenna or its feed. Its MCS7 cells sit near a cliff; do not chase
+the antenna or its feed. The vendor driver on the same module reaches a
+witness within 1–2 dB of devourer; its receive level was read on its own
+scale and shows only the same step between channels. Its MCS7 cells sit near a cliff; do not chase
 their swings in the code.
+
+The vendor control on this bus is `tests/sdio_vendor_sta_onair.sh`: the
+vendor driver as an associated station of a devourer access point, then
+devourer in the same acknowledged shape and frame length. At 48M the
+vendor data path airs more frames per second than devourer's default, and
+most of that is the queue: a station's data rides best-effort with its
+TXOP, injected data rides MGMT unless `data_on_be` is set. With it set a
+few percent remain, unexplained, on both buses (figures in
+`docs/rtl8733b.md`). Monitor-mode figures still have no vendor counterpart.
 
 Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`;
 the figures are the table in `docs/timing-accuracy.md` "One die on USB and
@@ -297,10 +311,13 @@ positions, so a link comparison and not a bus one.
 A-MPDU, the retry limit and a hardware-ACK peer, the CCA gates and
 `FastRetune` were each run over SDIO beside the USB module and agree with
 it (`tests/sdio_features_onair.sh`; table in `docs/rtl8733b.md` "RTL8733BS
-over SDIO"). 10 MHz narrowband delivers over SDIO on ch 149; it has no USB
-cell beside it there. Not
-exercised on this bus: CCX TX reports, UHS timing, and any vendor-driver
-control — the vendor's monitor injection panics that kernel.
+over SDIO"). Three more cells have a row each in that table, one run per
+cell: per-frame CCX `tx.report` (`ccx`) matches USB; the TX-power offset
+(`pwr`) moves the level at an SDR by the same step on both buses until the
+SDIO module's burst nears the SDR's floor; the 10 MHz cell on ch 36
+delivers a few points less over SDIO than over USB at MCS7. Not exercised
+on this bus: UHS timing, which that board's slot cannot run (3.3 V,
+50 MHz).
 
 ## Admission contract
 

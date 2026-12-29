@@ -26,6 +26,10 @@ REPS="${REPS:-3}"
 FRAMES="${FRAMES:-2000}"
 GAP_US="${GAP_US:-2000}"
 BW="${BW:-}"
+# EXTRA_TX_ENV reaches the bench transmitter and EXTRA_RX_ENV the board's
+# rxdemo; a narrowband cell needs DEVOURER_NB_BW=10 in each.
+EXTRA_TX_ENV="${EXTRA_TX_ENV:-}"
+EXTRA_RX_ENV="${EXTRA_RX_ENV:-}"
 OUT="${OUT:-/tmp/devourer-sdio-rx}"
 SUDO="${SUDO-sudo}"
 SSH="${SSH:-ssh -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR}"
@@ -59,7 +63,7 @@ fi
 probe() { # $1=rate $2=frames $3=tag -> "<submitted> <hits> <malformed>"
   local rate="$1" frames="$2" tag="$3" sent hit bad
   $SSH "$BOARD" "$(remote_cmd rx DEVOURER_SDIO_DEV="$SDIO_DEV" \
-      DEVOURER_CHANNEL="$CH" $rx_bw_env DEVOURER_LOG_LEVEL=info ./rxdemo)" \
+      DEVOURER_CHANNEL="$CH" $rx_bw_env $EXTRA_RX_ENV DEVOURER_LOG_LEVEL=info ./rxdemo)" \
     > "$OUT/rx_$tag.jsonl" 2> "$OUT/rx_$tag.err" &
   SSHPID=$!
   sleep 8
@@ -71,7 +75,7 @@ probe() { # $1=rate $2=frames $3=tag -> "<submitted> <hits> <malformed>"
   local_run tx env DEVOURER_VID="0x${TX%:*}" DEVOURER_PID="0x${TX#*:}" \
     DEVOURER_CHANNEL="$CH" $tx_bw_env DEVOURER_TX_RATE="$rate" \
     DEVOURER_TX_GAP_US="$GAP_US" DEVOURER_TX_FRAMES="$frames" \
-    DEVOURER_LOG_LEVEL=warn timeout --signal=INT 120 "$TXDEMO" \
+    DEVOURER_LOG_LEVEL=warn $EXTRA_TX_ENV timeout --signal=INT 120 "$TXDEMO" \
     > "$OUT/tx_$tag.jsonl" 2> "$OUT/tx_$tag.err"
   sleep 1
   remote_signal rx INT

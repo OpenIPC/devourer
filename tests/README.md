@@ -656,7 +656,9 @@ over a wired address.
   per-rate delivery with repeats. Use two witnesses: an internal-antenna one
   alone reads its own cliff at 64-QAM.
 - `sdio_rx_onair.sh` — a bench adapter transmits, the DUT decodes; exact hit
-  counts from one DUT session per burst.
+  counts from one DUT session per burst. `EXTRA_TX_ENV` reaches
+  the bench transmitter and `EXTRA_RX_ENV` the board's rxdemo; a narrowband
+  cell needs `DEVOURER_NB_BW=10` in each.
 - `sdio_unclean_exit.sh` — SIGKILLs a session and checks that the next one
   takes the recovery path and delivers inside the clean-start band.
   `KILL=tx` kills a zero-gap flood instead of an idle receiver; `KILL=early`
@@ -667,10 +669,22 @@ over a wired address.
   timing), `cca` (TX rate per carrier-sense gate setting, idle and under a
   co-channel flood), `ampdu` (distinct payloads per second, singles against
   aggregated) and `arq` (airings per frame against the retry limit, then at
-  a hardware ACK responder). Needs two or three bench adapters.
+  a hardware ACK responder). Needs two or three bench adapters. Two more
+  cells are not in the default set: `ccx` (per-frame `tx.report` with and
+  without a responder, graded by `ack_txreport_analyze.py`) and `pwr`
+  (burst level at a bench SDR per TX-power offset).
+- `sdio_vendor_sta_onair.sh` — the vendor-driver control on the same
+  module: the board associates to an open access point devourer runs on a
+  bench adapter (`ap_responder.cpp`) and floods UDP through the vendor data
+  path, then devourer sends the same acknowledged shape and frame length,
+  once on its default management queue and once on best-effort. One witness
+  gives frames per second, rates, length and level for each. Puts the shim back at the
+  end.
 - `vendor_mon_inject.c` — not a harness but the vendor-driver control for a
   board without `iw`: switches a kernel interface to monitor over raw
-  nl80211 and injects the canonical frame through a packet socket. Build it
+  nl80211 and injects the canonical frame through a packet socket. `listen`
+  counts that frame and reports the driver's own radiotap level instead,
+  and `udp` floods a peer through an associated station. Build it
   static with the board's toolchain. On the Hi3519DV500 the vendor SDIO
   driver's monitor transmit path sleeps in atomic context and a flood
   panics the kernel (`docs/rtl8733b.md`) — log the console before trying it

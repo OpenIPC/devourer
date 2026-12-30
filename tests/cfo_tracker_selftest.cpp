@@ -54,8 +54,8 @@ struct Pair {
       if (write_ok) {
         moves += nc != cap;
         cap = nc;
-        lo = std::min(lo, nc);
-        hi = std::max(hi, nc);
+        lo = (std::min)(lo, nc);
+        hi = (std::max)(hi, nc);
       }
       t.applied(write_ok);
     }

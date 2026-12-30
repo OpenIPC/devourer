@@ -143,24 +143,24 @@ class CfoTracker {
     const double prev = _avg;
     _avg = avg;
     const double mag = std::fabs(avg);
-    const double per_code = _t.raw_per_code_5mhz * 5.0 / std::max(bw_mhz, 5);
+    const double per_code = _t.raw_per_code_5mhz * 5.0 / (std::max)(bw_mhz, 5);
 
     if (_step != 0) {
       /* The sign that lowers a positive offset is the same on every die
        * measured, but the vendor does not promise it: a step that made things
        * clearly worse turns it round. */
-      if (mag > std::fabs(prev) + std::max(1.0, per_code * std::abs(_step) / 2))
+      if (mag > std::fabs(prev) + (std::max)(1.0, per_code * std::abs(_step) / 2))
         _invert = !_invert;
       /* One code crossed zero: this is as near as the crystal gets. */
       else if (std::abs(_step) == 1 && (avg > 0) != (prev > 0))
-        _band = std::max(kEnable, std::max(mag, std::fabs(prev)) + 1);
+        _band = (std::max)(kEnable, (std::max)(mag, std::fabs(prev)) + 1);
       _step = 0;
     }
-    _adjust = mag > (_adjust ? std::min(kStop, _band) : _band);
+    _adjust = mag > (_adjust ? (std::min)(kStop, _band) : _band);
     if (_band > kEnable && mag <= _band)
       _adjust = false;
     if (!_adjust) {
-      _good = std::min(_good + 1, 2);
+      _good = (std::min)(_good + 1, 2);
       _home = cap;
       return -1;
     }
@@ -188,7 +188,7 @@ class CfoTracker {
     static constexpr int kN = sizeof(kAt) / sizeof(kAt[0]);
     if (_home < 0)
       _home = cap;
-    if (_quiet < std::max(_rest, _good == 2 ? kLostTicks
+    if (_quiet < (std::max)(_rest, _good == 2 ? kLostTicks
                                  : _heard   ? kHeardTicks
                                             : kLookTicks))
       return -1;
@@ -198,7 +198,7 @@ class CfoTracker {
       if (_looks == kN) { /* back home */
         _looks = 0;
         _rest = _rest_next;
-        _rest_next = std::min(_rest_next * 2, kRestMaxTicks);
+        _rest_next = (std::min)(_rest_next * 2, kRestMaxTicks);
         _quiet = 0;
         return nc == cap ? -1 : nc;
       }

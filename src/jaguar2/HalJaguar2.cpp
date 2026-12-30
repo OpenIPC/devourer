@@ -745,9 +745,6 @@ template <typename T> void HalJaguar2::put(uint16_t reg, T value) {
                 static_cast<uint32_t>(value));
 }
 
-/* A field that is right already is not written, which makes up for part of the
- * reading back: most are, within a band. `always` is for a write that counts
- * although the value is the same. */
 bool HalJaguar2::write_crystal_cap(uint8_t cap) {
   bool ok = true;
   for (const uint16_t reg : {uint16_t{0x0027}, uint16_t{0x0028}}) {
@@ -772,6 +769,9 @@ int HalJaguar2::take_crystal_cap(uint8_t factory) {
   return write_crystal_cap(factory) ? factory : -1;
 }
 
+/* A field that is right already is not written, which makes up for part of the
+ * reading back: most are, within a band. `always` is for a write that counts
+ * although the value is the same. */
 void HalJaguar2::bb_update(uint16_t reg, uint32_t mask, uint32_t value,
                            bool always) {
   uint32_t was = ~value;

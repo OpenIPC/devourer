@@ -49,7 +49,10 @@ echo
 echo "--- verdict ---"
 if grep -q "cfo.track.* -> " "$RXLOG"; then
   echo "PASS: loop ENGAGED — receiver stepped its crystal cap to reduce inter-crystal CFO"
-elif grep -q "cfo.track.*hold" "$RXLOG"; then
+elif grep -q "cfo.track.*hold" "$RXLOG" ||
+     { grep -qF '"ev":"rx.txhit"' "$RXLOG" && ! grep -q "cfo.track.*\(off\|failed\)$" "$RXLOG"; }; then
+  # The hold lines are debug and a Release build has none: frames decoded and
+  # no step is a hold too.
   echo "HOLD: loop ran but inter-crystal offset is within deadband (well-matched pair)"
 else
   echo "NO-TICK: no frames decoded to drive the loop (check TX/decode above)"

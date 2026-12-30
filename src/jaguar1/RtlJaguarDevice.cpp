@@ -2012,8 +2012,7 @@ void RtlJaguarDevice::start_rx_loop(Action_ParsedRadioPacket packetProcessor, bo
    * it since the bring-up. */
   std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
-    _cfo.emplace(devourer::CfoTuning{
-        .cap_max = 0x3f});
+    _cfo.emplace(devourer::kCfoJaguar1);
     try {
       _xtal_cap = static_cast<int>(
           (_device.rtw_read32(0x002C) >> xtal_cap_shift()) & 0x3F);

@@ -222,18 +222,22 @@ chip-specific traps. The ones this port paid for, current-state:
    `src/CfoTracker.h`): the receiver averages the CFO tail of the OFDM
    phy-status and trims its own crystal until it is gone. It runs on a thread
    of its own, because libusb refuses a synchronous transfer from the thread
-   that drives its events: ticked from the RX callback, as it was until the
-   end of 2026, its register writes never reached a USB chip.
+   that drives its events: ticked from the RX callback, its register writes
+   never reach a USB chip.
 
    - **Steps.** At 5 and 10 MHz it judges every 100 ms, over 5 frames or more,
      and Jaguar3 and the 8822B step in proportion to the offset; the 8821C and
      Jaguar1, where a code's reach is not measured, go one at a time. From 20 MHz up it is one code every 2 s on all of them,
      as the vendor does, since the frames there come from every network around.
-     A step that makes things worse turns the direction round.
+     A step that makes things worse turns the direction round. A code's reach
+     differs from card to card of one kind: 3.7 of the tail on one RTL8812BU,
+     about 7.5 on another. The loop assumes 6 there, which comes to rest up
+     to 9 in a model of it.
    - **Search** (Jaguar2 and Jaguar3, 5 and 10 MHz). A pair can be too far apart to hear one
      frame, and then there is nothing to measure. After 0.4 s of silence it
      looks 12, 24 and 36 codes to either side of where it was, half a second
-     each, then goes back and rests: 5 s, doubling to a minute. A single frame
+     each and at a rail only once, then goes back and rests: 5 s, doubling to
+     a minute. A single frame
      makes it wait 3 s, a lock 10 s. A sender below about 2.5 frames a second
      can cost it a round before it is heard.
    - **Where it starts.** At the code in the chip. On Jaguar2 the crystal does
@@ -285,13 +289,26 @@ chip-specific traps. The ones this port paid for, current-state:
 
    - It settled at 46 to 48 within a second and a half in all ten. The one
      that does not count had 97 % in its last half second.
+   - That was at 5 a code. At 6, another evening: seven of seven settled at 41
+     to 44 within about a second of hearing the sender (untouched, 5, 15 and
+     58), one of them after a real replug. The untouched crystal was then 31 to
+     40 off.
    - **Its factory code is worse for this pair than the untouched crystal:** a
      tail of 115 to 119 against 57 to 60. Before the tracker had the search
      here, a start after a real replug loaded the factory code and heard
-     nothing for 19 s. That start was not repeated after a real replug.
+     nothing for 19 s.
    - The 8821C and Jaguar1 were not run.
 
-   The tail wraps: it is a signed byte, and one crystal code moved it by 5.6 to
+   The tail wraps: it is a signed byte, and a sender heard more than 127 off
+   reads with the other sign. The loop cannot see that in the tail. It sees it
+   in what follows: the step such a tail asks for ends in silence, and it then
+   looks as far to the other side of where it heard the sender. That costs
+   about a second. At a rail, where there is no step to make, a wrapped tail is
+   taken at its word and the code stays there. All of this is from a model: no
+   card was seen to hear that far, nor whether the chip wraps there or stops
+   at 127 (then the tail is right, and none of this acts).
+
+   One crystal code moved the tail by 5.6 to
    6.4 at 5 MHz on an RTL8812CU. By the vendor's scale (2.5 kHz a code at
    20 MHz, so a quarter at 5 MHz) that is about 3.6 kHz per crystal code. This
    does not agree with the 51 Hz per code measured with the SDR above, and

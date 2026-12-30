@@ -76,6 +76,12 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
 - **5/10 MHz narrowband**: the re-clock lives in the `0x9b0`/`0x9b4`
   dividers (vs the `0x8ac` block the Jaguar1/2 chips share). 80 MHz works,
   incl. a 40-in-80 frame via TX-descriptor DATA_SC. See `docs/narrowband.md`.
+- **5 MHz at 5 GHz is CFO-limited**: at the factory trims an RTL8812CU heard
+  about half of an RTL8822CE's starts. `tuning.cfo_track` trims the receiver's
+  crystal (`0x1040[23:17]` and `[16:10]`; EFUSE 0xB9) from a thread of its own;
+  a register write from the RX callback never reaches a USB chip. The trim
+  survives a bring-up; after a power cycle the register read the module's own
+  value on both cards looked at, and the bring-up does not write it.
 - halrf calibration: DACK/IQK/TXGAPK/thermal tracking.
 - **RX DC calibration (8822C)**: RF 0x92[0], pulsed once more as the last
   calibration of a bring-up (`Halrf8822c::rx_dc_calibrate`), at the lowest gain.

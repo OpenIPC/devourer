@@ -218,25 +218,39 @@ chip-specific traps. The ones this port paid for, current-state:
    during cold-start warm-up (this is *why* 5 MHz/5 GHz is bimodal per
    power-up), which is larger and faster than the trim step, so a fixed trim is
    a per-link qualification lever, not fire-and-forget. The production answer is
-   the **closed loop** (`DEVOURER_CFO_TRACK`, all three generations): the receiver reads the
-   per-frame CFO tail from the OFDM phy-status (offset differs per generation —
-   see below), and a
-   bang-bang controller (`src/CfoTracker.h`, ported from phydm
-   `phydm_cfo_tracking`) steps the crystal cap on a ~2 s cadence to drive the
-   CFO toward its minimum, tracking the warm-up drift live. It auto-detects the
-   cap→LO polarity (which flips per silicon) and holds at the CFO-minimizing
-   cap; bench-verified to converge (measured CFO monotonically reduced as it
-   trims) while the link stays decoding. Caveats: the loop needs a
-   marginally-decoding link to bootstrap (no frames → no CFO error signal), it
-   runs on the receiver only, and where a pair's absolute offset exceeds the
-   ~1 ppm crystal-cap authority it converges to the rail (the best it can do)
-   rather than the deadband. The cfo_tail→kHz scale is the coarse vendor macro
-   (see `CfoTracker.h`) — the loop uses the CFO sign + deadband, not a
-   calibrated kHz. Wired on all three generations: Jaguar2/Jaguar3 share the
-   jgr2/jgr3 type1 phy-status (CFO tail at DW5), while Jaguar1's 11AC
-   phy-status carries it as the named `cfotail[0]` field of
-   `_phy_status_rpt_8812` (DW2 byte 1) — the same `CfoTracker` control law
-   feeds off whichever the parser fills.
+   the **closed loop** (`DEVOURER_CFO_TRACK`, all three generations,
+   `src/CfoTracker.h`): the receiver averages the CFO tail of the OFDM
+   phy-status and trims its own crystal until it is gone. It runs on a thread
+   of its own, because libusb refuses a synchronous transfer from the thread
+   that drives its events: ticked from the RX callback, as it was until the
+   end of 2026, its register writes never reached a USB chip.
+
+   - **Steps.** At 5 and 10 MHz it judges every 100 ms, over 5 frames or more,
+     and Jaguar3 steps in proportion to the offset; Jaguar1 and Jaguar2 go one
+     code at a time, because what a code does there is not measured. From
+     20 MHz up it is one code every 2 s on all of them, as the vendor does,
+     since the frames there come from every network around. A step that makes
+     things worse turns the direction round.
+   - **Search** (Jaguar3, 5 and 10 MHz). A pair can be too far apart to hear one
+     frame, and then there is nothing to measure. After 0.4 s of silence it
+     looks 12, 24 and 36 codes to either side of where it was, half a second
+     each, then goes back and rests: 5 s, doubling to a minute. A single frame
+     makes it wait 3 s, a lock 10 s. A sender below about 2.5 frames a second
+     can cost it a round before it is heard.
+   - **Use it on the receiving end only.** The trim moves this end's own
+     carrier as well, so with both ends tracking each corrects the whole offset,
+     and two that search at the same moment can miss each other.
+
+   Measured on Jaguar3 (channel 100, 5 MHz, near field): @MEASURED@
+
+   The tail wraps: it is a signed byte, and one crystal code moved it by 5.6 to
+   6.4 at 5 MHz on an RTL8812CU. By the vendor's scale (2.5 kHz a code at
+   20 MHz, so a quarter at 5 MHz) that is about 3.6 kHz per crystal code. This
+   does not agree with the 51 Hz per code measured with the SDR above, and
+   which of the two is wrong is open; the loop does not depend on it.
+   Jaguar2/Jaguar3 share the jgr2/jgr3 type1 phy-status (CFO tail at DW5);
+   Jaguar1's 11AC phy-status carries it as `cfotail[0]` of
+   `_phy_status_rpt_8812` (DW2 byte 1).
 
    Not every deaf 5 MHz bring-up is this. On the 8822B the baseband-reset
    fault above produced the same symptom on any crystal pair; with it gone,

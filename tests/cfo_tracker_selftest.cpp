@@ -1,0 +1,358 @@
+/* CfoTracker (src/CfoTracker.h) against a model of a crystal pair: offset =
+ * (true cap - cap) * gain tail codes, heard only inside a window, the tail
+ * wrapping like the signed byte it is. Headless. */
+#include "CfoTracker.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+
+using devourer::CfoTracker;
+
+static int failures = 0;
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+      failures++;                                                              \
+    }                                                                          \
+  } while (0)
+
+struct Pair {
+  double gain = 6;     /* tail codes per crystal code */
+  double best = 55;    /* the cap with no offset */
+  double reach = 110;  /* heard while |offset| is below this */
+  double fps = 400;    /* frames sent per second */
+  int noise = 6;       /* +- on every tail */
+  double lag = 1;      /* ticks a frame is under way: a write shows this late */
+  int cap = 39;
+  int writes = 0, moves = 0, lo = 999, hi = -1; /* the codes visited */
+  int was = -1; /* the cap the frames of this tick were heard with */
+  bool write_ok = true;
+  SelectedChannel ch{100, 0, CHANNEL_WIDTH_5};
+  unsigned rng = 1;
+  double due = 0;
+
+  double offset(int c) const { return (best - c) * gain; }
+  double offset() const { return offset(cap); }
+  bool heard() const { return std::abs(offset()) < reach; }
+  void run(CfoTracker &t, int ticks) {
+    while (ticks--) {
+      const int at = lag && was >= 0 ? was : cap;
+      was = cap;
+      for (due += fps * CfoTracker::kTickMs / 1000.0; due >= 1; due -= 1)
+        if (std::abs(offset(at)) < reach) {
+          rng = rng * 1103515245u + 12345u;
+          const int n = static_cast<int>((rng >> 16) % (2 * noise + 1)) - noise;
+          t.add(static_cast<int8_t>(std::lround(offset(at)) + n));
+        }
+      const int nc = t.tick(cap, ch);
+      if (nc < 0)
+        continue;
+      writes++;
+      if (write_ok) {
+        moves += nc != cap;
+        cap = nc;
+        lo = std::min(lo, nc);
+        hi = std::max(hi, nc);
+      }
+      t.applied(write_ok);
+    }
+  }
+};
+
+static devourer::CfoTuning jgr3() {
+  return {.cap_max = 0x7f, .raw_per_code_5mhz = 8, .search = true};
+}
+
+int main() {
+  /* From inside the window: there within a second, then still. */
+  for (int from : {39, 45, 55, 66, 72}) {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = from;
+    p.run(t, 10);
+    CHECK(std::abs(p.offset()) <= 5);
+    /* No step on frames from before the last one: never past the goal. */
+    CHECK(from > p.best || p.hi <= p.best + 1);
+    CHECK(from < p.best || p.lo == 999 || p.lo >= p.best - 1);
+    const int moves = p.moves;
+    p.run(t, 600);
+    CHECK(p.moves == moves);
+  }
+  /* The gain a factor two off either way still converges. */
+  for (double g : {3.0, 12.0}) {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.gain = g;
+    p.run(t, 30);
+    CHECK(std::abs(p.offset()) <= g);
+  }
+  /* The other polarity: one wrong step, then the right way. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.gain = -6;
+    p.cap = 50;
+    p.run(t, 30);
+    CHECK(std::abs(p.cap - p.best) <= 1);
+  }
+  /* 10 MHz has twice the grid, so half the tail for the same crystal. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.ch.ChannelWidth = CHANNEL_WIDTH_10;
+    p.gain = 3;
+    p.cap = 40;
+    p.noise = 1;
+    p.run(t, 2); /* the first tick measures nothing */
+    CHECK(p.cap >= 50 && p.cap <= 52); /* 45 / 4, not 45 / 8 or 45 / 2 */
+  }
+  /* An offset under the dead band is let be, one just over it is not; once at
+   * work it goes on down to the lower edge, and no further. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.noise = 0;
+    p.gain = 1;
+    p.cap = 51; /* 4 */
+    p.run(t, 50);
+    CHECK(p.writes == 0);
+    p.cap = 50; /* 5 */
+    p.run(t, 50);
+    CHECK(p.cap == 51);
+  }
+  /* A coarse crystal cannot get inside the band: it must not rock. */
+  {
+    CfoTracker t(devourer::CfoTuning{.cap_max = 0x3f});
+    Pair p;
+    p.gain = 14;
+    p.best = 40.5;
+    p.cap = 36;
+    p.noise = 0;
+    p.run(t, 40);
+    const int moves = p.moves;
+    p.run(t, 300);
+    CHECK(p.moves - moves <= 1);
+  }
+  /* Deaf at the start: found by looking, on either side. */
+  for (int from : {25, 30, 85, 90}) {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = from;
+    CHECK(!p.heard());
+    p.run(t, 45);
+    CHECK(std::abs(p.cap - p.best) <= 1);
+  }
+  /* Deaf, but five frames of the time before make a measurement. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = 25;
+    p.run(t, 1); /* the first tick throws away what is there */
+    for (int i = 0; i < 8; i++)
+      t.add(1);
+    p.run(t, 70); /* a wait of 3 s, not of the 10 of a lock */
+    CHECK(std::abs(p.cap - p.best) <= 1);
+  }
+  /* The same before the first tick costs nothing. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    for (int i = 0; i < 8; i++)
+      t.add(-120);
+    p.run(t, 8);
+    CHECK(p.lo > 39);
+    CHECK(std::abs(p.cap - p.best) <= 2);
+  }
+  /* No sender: a round, home, and ever longer rests. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.fps = 0;
+    p.run(t, 60);
+    CHECK(p.cap == 39);
+    CHECK(p.writes == 7);
+    CHECK(p.lo == 3 && p.hi == 75);
+    CHECK(t.parting() == -1);
+    const int first = p.writes;
+    p.run(t, 6000); /* 10 minutes */
+    CHECK(p.writes - first <= 14 * 7);
+    CHECK(p.writes - first >= 10 * 7);
+    /* and it is heard when it comes back */
+    p.fps = 400;
+    p.run(t, 700);
+    CHECK(std::abs(p.cap - p.best) <= 1);
+  }
+  /* Resting after rounds without a sender, a change of channel looks at once. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = 25;
+    p.fps = 0;
+    p.run(t, 3000);
+    CHECK(p.cap == 25);
+    p.ch.Channel = 149;
+    p.fps = 400;
+    p.run(t, 45);
+    CHECK(std::abs(p.cap - p.best) <= 1);
+  }
+  /* Frames from the channel before do not move the code on the new one. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.run(t, 30);
+    const int moves = p.moves;
+    p.ch.Channel = 149;
+    for (int i = 0; i < 80; i++)
+      t.add(-100);
+    p.run(t, 30);
+    CHECK(p.moves == moves);
+  }
+  /* A sender that stops for eight seconds moves nothing; for longer, the code
+   * comes back to the last good one, and is left there by a stop midway. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.run(t, 30);
+    const int good = p.cap, writes = p.writes;
+    CHECK(t.parting() == -1);
+    p.fps = 0;
+    p.run(t, 80);
+    CHECK(p.writes == writes);
+    p.run(t, 30);
+    CHECK(p.writes > writes && p.cap != good);
+    CHECK(t.parting() == good);
+    p.run(t, 40);
+    CHECK(p.cap == good);
+    CHECK(t.parting() == -1);
+    /* A lock starts the rests over: after a long silence, the next one is
+     * looked into as quickly as the first. */
+    p.run(t, 3000);
+    p.fps = 400;
+    p.run(t, 700);
+    CHECK(std::abs(p.offset()) <= 5);
+    p.fps = 0;
+    p.run(t, 150);
+    p.fps = 400;
+    p.best = p.cap + 20;
+    p.run(t, 100);
+    CHECK(std::abs(p.offset()) <= 5);
+  }
+  /* A slow sender is not searched away from, nor one that sends in bursts. */
+  for (double fps : {5.0, 2.0, 1.0}) {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = 54;
+    p.fps = fps;
+    p.noise = 2;
+    p.run(t, 300); /* below 2.5 a second it may take a round first */
+    CHECK(fps < 2.5 || p.moves <= 1);
+    const int moves = p.moves;
+    p.run(t, 3000);
+    CHECK(std::abs(p.offset()) <= 6);
+    CHECK(p.moves == moves);
+  }
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = 40;
+    int moves = 0;
+    for (int i = 0; i < 400; i++) {
+      p.fps = i % 2 ? 0 : 100;
+      p.run(t, i % 2 ? 9 : 1);
+      if (i == 100)
+        moves = p.moves;
+    }
+    CHECK(std::abs(p.offset()) <= 6);
+    CHECK(p.moves == moves);
+  }
+  /* Writes that fail: nothing believed, tried again. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.write_ok = false;
+    p.run(t, 20);
+    CHECK(p.cap == 39);
+    CHECK(p.writes >= 10);
+    p.write_ok = true;
+    p.run(t, 15);
+    CHECK(std::abs(p.cap - p.best) <= 1);
+  }
+  /* 20 MHz: no search, at most one step in two seconds. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.ch.ChannelWidth = CHANNEL_WIDTH_20;
+    p.gain = 1.5;
+    p.noise = 2;
+    p.run(t, 19);
+    CHECK(p.writes == 0);
+    p.run(t, 100);
+    CHECK(p.writes >= 1 && p.writes <= 6);
+    CHECK(p.cap - 39 == p.writes); /* one code a step */
+    p.run(t, 400);
+    CHECK(std::abs(p.offset()) <= 5);
+    Pair q;
+    q.ch.ChannelWidth = CHANNEL_WIDTH_20;
+    q.fps = 0;
+    CfoTracker u(jgr3());
+    q.run(u, 600);
+    CHECK(q.writes == 0);
+  }
+  /* A die without a measured reach: one code at a time, no search. */
+  {
+    CfoTracker t;
+    Pair p;
+    p.best = 0x20;
+    p.cap = 0x2a;
+    p.run(t, 3);
+    CHECK(p.cap >= 0x28);
+    p.run(t, 40);
+    CHECK(std::abs(p.cap - p.best) <= 1);
+    Pair q;
+    q.fps = 0;
+    CfoTracker u;
+    q.run(u, 600);
+    CHECK(q.writes == 0);
+  }
+  /* The rail: stays there, no writes for ever. */
+  {
+    CfoTracker t(devourer::CfoTuning{.cap_max = 0x3f});
+    Pair p;
+    p.best = 75;
+    p.cap = 60;
+    p.run(t, 100);
+    CHECK(p.cap == 0x3f);
+    CHECK(p.writes == 3);
+  }
+  /* The thread runs its tick and stops at once. */
+  {
+    std::atomic<int> n{0};
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+      devourer::CfoTrackThread th([&] { n++; });
+      std::this_thread::sleep_for(std::chrono::milliseconds(350));
+    }
+    const int at = n;
+    CHECK(at >= 1);
+    CHECK(at <= (std::chrono::steady_clock::now() - t0) /
+                    std::chrono::milliseconds(CfoTracker::kTickMs));
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    CHECK(n == at);
+  }
+  /* A stop does not wait for the period to end: twenty of them, two seconds of
+   * periods, in well under one. */
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; i++) {
+      devourer::CfoTrackThread th([] {});
+      std::this_thread::sleep_for(std::chrono::milliseconds(5)); /* it waits */
+    }
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(1));
+  }
+  if (!failures)
+    std::puts("cfo_tracker: ok");
+  return failures ? 1 : 0;
+}

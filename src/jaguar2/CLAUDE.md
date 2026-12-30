@@ -295,7 +295,7 @@ Jaguar1 (shared `PhyTableLoader`).
   Still exposed: `fast_retune` (two or three writes, and made to be cheap),
   `fast_set_bandwidth`, the tone-mask writes, the IQK engine's own bank (`0x1bxx`:
   a wrong word there is a bad calibration until the next one), bring-up, TX power, the busy window,
-  the opt-in CFO tracker, and RF registers when a transfer from elsewhere (the
+  and RF registers when a transfer from elsewhere (the
   DIG step, another program reading the adapter) lands right before an RF write
   of a change. None seen on one
   8812AU, 8812EU, 8812CU, MT7612U and 8733BU each; the 8821C is unmeasured and

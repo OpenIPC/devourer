@@ -237,7 +237,7 @@ killed the AP. Its DIG thread (`RtlJaguar2Device::StartRxLoop`) called
 (`rtw_read(0c50)`, the IGI) threw `iostream error` under a 14-20 Mbit/s
 uplink - `std::terminate`, core dump. The file already documented that such
 reads "race the async bulk-IN and throw under load" and guarded the CFO
-tracker for it; DIG and the thermal-track thread were not guarded. Both now
+tracker (on that thread then) for it; DIG and the thermal-track thread were not guarded. Both now
 skip and count the tick. It fired about once per ladder afterwards - a
 recurring event, not a one-off. **And it is not only DIG's problem:** the
 first 15-minute 8812BU soak died at minute 9 the same way, through an

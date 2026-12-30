@@ -47,9 +47,9 @@ echo "--- CFO loop trajectory ---"
 grep "cfo.track" "$RXLOG" || echo "(no tick lines)"
 echo
 echo "--- verdict ---"
-if grep -q "cfo.track.*step" "$RXLOG"; then
+if grep -q "cfo.track.* -> " "$RXLOG"; then
   echo "PASS: loop ENGAGED — receiver stepped its crystal cap to reduce inter-crystal CFO"
-elif grep -q "cfo.track tick" "$RXLOG"; then
+elif grep -q "cfo.track.*hold" "$RXLOG"; then
   echo "HOLD: loop ran but inter-crystal offset is within deadband (well-matched pair)"
 else
   echo "NO-TICK: no frames decoded to drive the loop (check TX/decode above)"

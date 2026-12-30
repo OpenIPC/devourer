@@ -2007,54 +2007,24 @@ void RtlJaguarDevice::start_rx_loop(Action_ParsedRadioPacket packetProcessor, bo
   if (rx_urb_bytes < 4096)
     rx_urb_bytes = 4096;
 
-  /* Closed-loop CFO tracking on the receiver (#217): tick the controller on a
-   * ~2 s cadence from the RX loop, mirroring Jaguar2/3. The crystal-cap field
-   * (0x2C, per-die position — see SetXtalCap) is written READ-FREE from a base
-   * cached before the RX flood: a control-transfer read races the async
-   * bulk-IN and throws under load. */
-  uint32_t r2c_base = 0, r2c_mask = 0x7FF80000;
-  int r2c_shift = 19;
-  bool cfo_ok = false;
+  /* Closed-loop CFO tracking on the receiver (#217), fed per frame below. The
+   * start value comes from the chip: a session before this one may have moved
+   * it since the bring-up. */
+  std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
-    switch (_eepromManager->version_id.ICType) {
-    case CHIP_8814A: r2c_mask = 0x07FF8000; r2c_shift = 15; break;
-    case CHIP_8821:  r2c_mask = 0x00FFF000; r2c_shift = 12; break;
-    default:         r2c_mask = 0x7FF80000; r2c_shift = 19; break;
-    }
+    _cfo.emplace(devourer::CfoTuning{
+        .cap_max = 0x3f});
     try {
-      r2c_base = _device.rtw_read<uint32_t>(0x002C) & ~r2c_mask;
-      cfo_ok = true;
+      _xtal_cap = static_cast<int>(
+          (_device.rtw_read32(0x002C) >> xtal_cap_shift()) & 0x3F);
     } catch (...) {
-      _logger->info("Jaguar1 cfo.track: AFE base read failed — disabled");
+      _logger->warn("Jaguar1 cfo.track: no answer from the crystal register, off");
+      _xtal_cap = -1;
     }
+    cfo_thread.emplace([this] { cfo_tick(); });
   }
-  auto cfo_next = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  auto cfo_tick = [&]() {
-    if (!cfo_ok || std::chrono::steady_clock::now() < cfo_next)
-      return;
-    cfo_next += std::chrono::seconds(2);
-    double avg_khz = 0;
-    const int cur = _xtal_cap < 0 ? (_eepromManager->crystal_cap & 0x3F)
-                                  : _xtal_cap;
-    const int nc = _cfo.step(cur, 0x3f, &avg_khz); /* 6-bit on Jaguar1 */
-    DVR_DEBUG(_logger, "Jaguar1 cfo.track tick: cfo~{} (raw*2.5) cap=0x{:02x} {}",
-              static_cast<int>(avg_khz), cur,
-              nc >= 0 ? "step" : "hold");
-    if (nc >= 0) {
-      try {
-        const uint32_t c = static_cast<uint32_t>(nc);
-        const uint32_t field = (c | (c << 6)) << r2c_shift;
-        _device.rtw_write<uint32_t>(0x002C, r2c_base | (field & r2c_mask));
-        _xtal_cap = nc;
-        _logger->info("Jaguar1 cfo.track: cfo~{} (raw*2.5) xtal_cap=0x{:02x}",
-                      static_cast<int>(avg_khz), _xtal_cap);
-      } catch (...) {
-      }
-    }
-  };
 
   auto on_data = [&](const uint8_t *data, int n) {
-    cfo_tick();
     FrameParser fp{_logger};
     for (auto &p : fp.recvbuf2recvframe(
              std::span<uint8_t>{const_cast<uint8_t *>(data), (size_t)n})) {
@@ -2076,7 +2046,7 @@ void RtlJaguarDevice::start_rx_loop(Action_ParsedRadioPacket packetProcessor, bo
           _rxpaths.add(p.RxAtrib.rssi, p.RxAtrib.snr, p.RxAtrib.evm,
                        _eepromManager->numTotalRfPath);
           if (_cfg.tuning.cfo_track)
-            _cfo.add(p.RxAtrib.cfo_tail); /* closed-loop CFO input (#217) */
+            _cfo->add(p.RxAtrib.cfo_tail); /* closed-loop CFO input (#217) */
         }
       }
       /* CCX TX report (DEVOURER_TX_REPORT / SPE_RPT feedback): C2H id 0x03,
@@ -2353,6 +2323,44 @@ devourer::TxCaps RtlJaguarDevice::GetTxCaps() {
   return devourer::tx_caps_for_chains(_eepromManager->numTotalRfPath);
 }
 
+int RtlJaguarDevice::xtal_cap_shift() const {
+  switch (_eepromManager->version_id.ICType) {
+  case CHIP_8814A: return 15; /* 0x2C[26:21]=[20:15] */
+  case CHIP_8821:  return 12; /* 0x2C[23:18]=[17:12] */
+  default:         return 19; /* 8812/8811: 0x2C[30:25]=[24:19] */
+  }
+}
+
+void RtlJaguarDevice::cfo_tick() {
+  const int cap = _xtal_cap;
+  if (cap < 0 || g_devourer_should_stop)
+    return;
+  const int nc = _cfo->tick(cap, _channel);
+  if (nc < 0) {
+    if (_cfo->measured())
+      DVR_DEBUG(_logger, "Jaguar1 cfo.track: tail {:.0f} xtal_cap 0x{:02x} hold",
+                _cfo->offset(), cap);
+    return;
+  }
+  bool ok = false;
+  try {
+    const uint32_t v = _device.rtw_read32(0x002C);
+    const uint32_t mask = 0xFFFu << xtal_cap_shift();
+    const uint32_t field = static_cast<uint32_t>(nc | (nc << 6))
+                           << xtal_cap_shift();
+    ok = _device.rtw_write32(0x002C, (v & ~mask) | field);
+  } catch (...) { /* a gone chip ends the RX loop by itself */
+  }
+  _cfo->applied(ok);
+  if (!ok) {
+    _logger->warn("Jaguar1 cfo.track: write of xtal_cap 0x{:02x} failed", nc);
+    return;
+  }
+  _xtal_cap = nc;
+  _logger->info("Jaguar1 cfo.track: tail {:.0f} xtal_cap 0x{:02x} -> 0x{:02x}",
+                _cfo->offset(), cap, nc);
+}
+
 int RtlJaguarDevice::SetXtalCap(int cap) {
   /* hal_set_crystal_cap (8812/8821/8814A): the 6-bit trim goes into REG
    * MAC_PHY_CTRL (0x2C) as cap|(cap<<6), but the field position differs per
@@ -2361,13 +2369,7 @@ int RtlJaguarDevice::SetXtalCap(int cap) {
   const uint8_t c = cap < 0 ? (_eepromManager->crystal_cap & 0x3F)
                             : static_cast<uint8_t>(cap & 0x3F);
   const uint32_t val = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 6);
-  uint32_t mask;
-  switch (_eepromManager->version_id.ICType) {
-  case CHIP_8814A: mask = 0x07FF8000; break; /* 0x2C[26:21]=[20:15] */
-  case CHIP_8821:  mask = 0x00FFF000; break; /* 0x2C[23:18]=[17:12] */
-  default:         mask = 0x7FF80000; break; /* 8812/8811: 0x2C[30:25]=[24:19] */
-  }
-  _device.phy_set_bb_reg(0x002C, mask, val);
+  _device.phy_set_bb_reg(0x002C, 0xFFFu << xtal_cap_shift(), val);
   _xtal_cap = c;
   _logger->info("Jaguar1: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (efuse default)" : "");

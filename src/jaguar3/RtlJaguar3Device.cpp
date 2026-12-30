@@ -321,23 +321,6 @@ void RtlJaguar3Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
 
   _logger->info("Jaguar3: entering RX loop (kernel-style async URB queue)");
   uint64_t frames = 0, reads = 0;
-  /* Closed-loop CFO tracking runs on the RECEIVER (#217): tick the controller
-   * on a ~2 s wall-clock cadence from within the RX loop, off the per-frame
-   * CFO fed below. (The coex thread's copy only runs on the TX path.) The
-   * crystal-cap register (0x1040) is written READ-FREE from a base cached
-   * before the RX flood — a control-transfer READ races the async bulk-IN and
-   * throws under load, so the tick composes the field onto the cached base and
-   * write32s it. */
-  uint32_t reg1040_base = 0;
-  bool reg1040_ok = false;
-  if (_cfg.tuning.cfo_track) {
-    try {
-      reg1040_base = _device.rtw_read<uint32_t>(0x1040) & ~0x00FFFC00u;
-      reg1040_ok = true;
-    } catch (...) {
-      _logger->info("Jaguar3 cfo.track: 0x1040 base read failed — disabled");
-    }
-  }
   /* phydm dynamic mechanisms on RX-only sessions: the vendor watchdog's ~2 s
    * cadence on a dedicated thread (register I/O CANNOT run on this thread —
    * a sync control transfer from the bulk-IN event thread starves its own
@@ -364,49 +347,26 @@ void RtlJaguar3Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
       }
     });
   }
-  auto cfo_next = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  auto cfo_tick = [&]() {
-    if (!_cfg.tuning.cfo_track || !reg1040_ok)
-      return;
-    if (std::chrono::steady_clock::now() < cfo_next)
-      return;
-    /* NON-BLOCKING, and taken BEFORE the tracker steps, because this runs on
-     * the RX thread - the thread that drives libusb's event handling. A
-     * _reg_mu holder doing synchronous USB I/O (the coex tick,
-     * SetStationIdentity, any setter) waits for this thread, so blocking here
-     * would deadlock both (IRadio's StartRxLoop lock rule). On a busy lock
-     * the tracker is not stepped - its samples keep accumulating and the next
-     * completion tries again - so a skipped tick cannot feed its polarity
-     * detection a step that was never written. */
-    std::unique_lock<std::mutex> lk(_reg_mu, std::try_to_lock);
-    if (!lk.owns_lock())
-      return;
-    cfo_next += std::chrono::seconds(2);
-    double avg_khz = 0;
-    const int cur = _xtal_cap < 0 ? 0x20 : _xtal_cap;
-    const int nc = _cfo.step(cur, 0x7f, &avg_khz);
-    DVR_DEBUG(_logger, "Jaguar3 cfo.track tick: cfo~{} (raw*2.5) cap=0x{:02x} {}",
-              static_cast<int>(avg_khz), cur, nc >= 0 ? "step" : "hold");
-    if (nc >= 0) {
-      const uint32_t field = static_cast<uint32_t>(nc) |
-                             (static_cast<uint32_t>(nc) << 7); /* 14-bit */
-      try {
-        _device.rtw_write<uint32_t>(0x1040,
-                                    reg1040_base | ((field << 10) & 0x00FFFC00u));
-        _xtal_cap = nc;
-      } catch (...) {
-        return;
-      }
+  /* Closed-loop CFO tracking on the receiver (#217), fed per frame below. The
+   * start value comes from the chip: the trim outlives a bring-up. */
+  std::optional<devourer::CfoTrackThread> cfo_thread;
+  if (_cfg.tuning.cfo_track) {
+    _cfo.emplace(devourer::CfoTuning{
+        /* One code moved the tail by 5.6 to 6.4 at 5 MHz on an RTL8812CU
+         * (channel 100); the 8822E has the same register, not measured. */
+        .cap_max = 0x7f, .raw_per_code_5mhz = 8, .search = true});
+    try {
+      std::lock_guard<std::mutex> lk(_reg_mu);
+      _xtal_cap = static_cast<int>((_device.rtw_read32(0x1040) >> 10) & 0x7F);
+    } catch (...) {
+      _logger->warn("Jaguar3 cfo.track: no answer from the crystal register, off");
+      _xtal_cap = -1;
     }
-    lk.unlock();
-    if (nc >= 0) /* log only on an actual step, not every idle tick */
-      _logger->info("Jaguar3 cfo.track: cfo~{} (raw*2.5) xtal_cap=0x{:02x}",
-                    static_cast<int>(avg_khz), _xtal_cap);
-  };
+    cfo_thread.emplace([this] { cfo_tick(); });
+  }
   /* Process one bulk-IN completion: walk the aggregated 8822C RX descriptors. */
   long long parse_aborts = 0;
   auto on_data = [&](const uint8_t *data, int n) {
-    cfo_tick();
     if (++reads <= 8)
       _logger->info("Jaguar3 RX: async completion #{} -> {} bytes", reads, n);
     uint32_t off = 0;
@@ -476,7 +436,7 @@ void RtlJaguar3Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
            * average below its enable threshold, so a real offset on a channel
            * carrying CCK beacons/probes would go uncorrected. */
           if (_cfg.tuning.cfo_track && phy == PhyStsFill::Full)
-            _cfo.add(p.RxAtrib.cfo_tail); /* closed-loop CFO input (#217) */
+            _cfo->add(p.RxAtrib.cfo_tail); /* closed-loop CFO input (#217) */
         }
         /* TX-BF apply gate (DEVOURER_BF_TXBF): a VHT Compressed Beamforming
          * Report (category 0x15, action 0x00) from the target peer (addr2) means
@@ -489,8 +449,8 @@ void RtlJaguar3Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
           if (fb[24] == 0x15 && fb[25] == 0x00 &&
               std::memcmp(fb + 10, _bf_peer, 6) == 0) {
             _bf_cbr_count.fetch_add(1, std::memory_order_relaxed);
-            /* try_lock for the reason cfo_tick gives: this is the RX
-             * thread. Busy -> _bf_apply_on stays false, and the next CBR
+            /* try_lock: this is the RX thread, which drives libusb's events,
+             * and a _reg_mu holder doing synchronous USB I/O waits for it. Busy -> _bf_apply_on stays false, and the next CBR
              * from the peer retries the apply. */
             std::unique_lock<std::mutex> lk(_reg_mu, std::defer_lock);
             const bool want = !_bf_apply_on.load(std::memory_order_relaxed);
@@ -499,7 +459,7 @@ void RtlJaguar3Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
                                  "- apply skipped, the next CBR retries");
             }
             if (want && lk.owns_lock()) {
-              /* Caught for the reason cfo_tick is: apply_vmatrix is a
+              /* Caught because apply_vmatrix is a
                * register read + write, and a failed transfer throws - which
                * must not unwind through the extern "C" libusb callback. A
                * throw leaves _bf_apply_on false, so the next CBR retries. */
@@ -542,6 +502,15 @@ void RtlJaguar3Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
   _device.bulk_read_async_loop(rx_urb_bytes, 8, on_data, [this]() -> bool {
     return _rx_stop || g_devourer_should_stop;
   });
+  if (cfo_thread) {
+    cfo_thread.reset(); /* while the loop still counts as active */
+    if (const int home = _cfo->parting(); home >= 0) {
+      try {
+        SetXtalCap(home); /* it outlives this session */
+      } catch (...) { /* a gone chip */
+      }
+    }
+  }
   _rx_loop_active = false;
   phydm_stop = true;
   if (phydm_thread.joinable())
@@ -2120,12 +2089,45 @@ devourer::TxCaps RtlJaguar3Device::GetTxCaps() {
   return devourer::tx_caps_for_chains(2); /* 8822C/8822E are 2T2R */
 }
 
+void RtlJaguar3Device::cfo_tick() {
+  std::lock_guard<std::mutex> lk(_reg_mu);
+  const int cap = _xtal_cap;
+  if (cap < 0 || g_devourer_should_stop)
+    return;
+  const int nc = _cfo->tick(cap, _channel);
+  if (nc < 0) {
+    if (_cfo->measured())
+      DVR_DEBUG(_logger, "Jaguar3 cfo.track: tail {:.0f} xtal_cap 0x{:02x} hold",
+                _cfo->offset(), cap);
+    return;
+  }
+  bool ok = false;
+  try {
+    const uint32_t v = _device.rtw_read32(0x1040);
+    const uint32_t field = static_cast<uint32_t>(nc | (nc << 7)) << 10;
+    ok = _device.rtw_write32(0x1040, (v & ~0x00FFFC00u) | field);
+  } catch (...) { /* a gone chip ends the RX loop by itself */
+  }
+  _cfo->applied(ok);
+  if (!ok) {
+    _logger->warn("Jaguar3 cfo.track: write of xtal_cap 0x{:02x} failed", nc);
+    return;
+  }
+  _xtal_cap = nc;
+  if (_cfo->searching())
+    _logger->info("Jaguar3 cfo.track: nothing heard, look at xtal_cap=0x{:02x}",
+                  nc);
+  else
+    _logger->info("Jaguar3 cfo.track: tail {:.0f} xtal_cap 0x{:02x} -> 0x{:02x}",
+                  _cfo->offset(), cap, nc);
+}
+
 int RtlJaguar3Device::SetXtalCap(int cap) {
   /* phydm_set_crystal_cap_reg (8822C/8822E): a 7-bit code into
    * 0x1040[23:17] AND 0x1040[16:10] (Xo and Xi), reg = cap | (cap << 7).
-   * cap < 0 reverts to the default (efuse readback is the 2-byte 8822C
-   * format, not wired here — fall back to 0x20). */
-  const uint8_t c = cap < 0 ? 0x20 : static_cast<uint8_t>(cap & 0x7F);
+   * cap < 0 reverts to the module's own value from the EFUSE. */
+  const uint8_t c =
+      cap < 0 ? _hal.crystal_cap_default() : static_cast<uint8_t>(cap & 0x7F);
   const uint32_t reg = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 7);
   std::lock_guard<std::mutex> lk(_reg_mu);
   _device.phy_set_bb_reg(0x1040, 0x00FFFC00, reg);
@@ -2194,7 +2196,7 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   c.hw_injected_mgmt_txtsf = true; /* bench 8812CU + 8812EU: injected 0x50/0x80 stamped, 38–41 µs spread */
   c.tsf_write_ok = true;     /* WriteTsf: REG_TSFTR (8822C readback) */
   c.xtal_cap_max = 0x7f;   /* 7-bit AFE crystal-cap trim (0x1040) */
-  c.xtal_cap_default = 0x20;
+  c.xtal_cap_default = _hal.crystal_cap_default();
   /* LDPC RX: both variants decode HT+VHT LDPC (bench: encoding-matrix
    * devourer↔devourer cells at full delivery, 8812CU + 8812EU-paired 8812AU
    * cross-checked reporting ldpc=1) and report it per-frame from PHY-status

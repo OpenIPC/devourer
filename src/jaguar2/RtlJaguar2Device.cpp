@@ -680,7 +680,7 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
       while (!_dig_stop && !g_devourer_should_stop) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         /* A control-transfer read can race the async bulk-IN and throw under
-         * RX load (the same hazard the CFO tracker guards below). Uncaught on
+         * RX load (the CFO tracker below catches the same). Uncaught on
          * this thread it is std::terminate - it killed an 8812BU AP mid-way
          * through a 14-20 Mbit/s uplink. DIG is a tracking loop: a failed
          * tick is skipped, counted, and the next one re-reads everything. */
@@ -716,50 +716,27 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
 
   _logger->info("RtlJaguar2Device: entering RX loop (ch={})", _channel.Channel);
 
-  /* Closed-loop CFO tracking on the receiver (#217): tick the controller on a
-   * ~2 s cadence from the RX loop. The crystal-cap fields (0x24[30:25] +
-   * 0x28[6:1]) are written READ-FREE from bases cached before the RX flood —
-   * a control-transfer read races the async bulk-IN and throws under load. */
-  uint32_t r24_base = 0, r28_base = 0;
-  bool cfo_ok = false;
+  /* Closed-loop CFO tracking on the receiver (#217), fed per frame below. The
+   * start value comes from the chip: the trim outlives a bring-up. */
+  std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
+    _cfo.emplace(devourer::CfoTuning{
+        .cap_max = 0x3f});
     try {
-      r24_base = _device.rtw_read<uint32_t>(0x0024) & ~0x7E000000u;
-      r28_base = _device.rtw_read<uint32_t>(0x0028) & ~0x0000007Eu;
-      cfo_ok = true;
+      std::lock_guard<std::mutex> lk(_reg_mu);
+      _xtal_cap = _hal.read_crystal_cap();
     } catch (...) {
-      _logger->info("Jaguar2 cfo.track: AFE base read failed — disabled");
+      _logger->warn("Jaguar2 cfo.track: no answer from the crystal register, off");
+      _xtal_cap = -1;
     }
+    cfo_thread.emplace([this] { cfo_tick(); });
   }
-  auto cfo_next = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  auto cfo_tick = [&]() {
-    if (!cfo_ok || std::chrono::steady_clock::now() < cfo_next)
-      return;
-    cfo_next += std::chrono::seconds(2);
-    double avg_khz = 0;
-    const int cur = _xtal_cap < 0 ? 0x20 : _xtal_cap;
-    const int nc = _cfo.step(cur, 0x3f, &avg_khz); /* 6-bit on Jaguar2 */
-    DVR_DEBUG(_logger, "Jaguar2 cfo.track tick: cfo~{} (raw*2.5) cap=0x{:02x} {}",
-              static_cast<int>(avg_khz), cur, nc >= 0 ? "step" : "hold");
-    if (nc >= 0) {
-      try {
-        const uint32_t c = static_cast<uint32_t>(nc);
-        _device.rtw_write<uint32_t>(0x0024, r24_base | (c << 25));
-        _device.rtw_write<uint32_t>(0x0028, r28_base | (c << 1));
-        _xtal_cap = nc;
-        _logger->info("Jaguar2 cfo.track: cfo~{} (raw*2.5) xtal_cap=0x{:02x}",
-                      static_cast<int>(avg_khz), _xtal_cap);
-      } catch (...) {
-      }
-    }
-  };
 
   /* RX loop: async bulk-IN URB queue; walk the aggregated 8822B RX descriptors
    * per completion and hand each PSDU to the packet processor. */
   uint64_t frames = 0, reads = 0;
   long long parse_aborts = 0;
   auto on_data = [&](const uint8_t *data, int n) {
-    cfo_tick();
     if (++reads <= 8)
       _logger->info("Jaguar2 RX: completion #{} -> {} bytes", reads, n);
     uint32_t off = 0;
@@ -827,7 +804,7 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
           /* cfo_tail lives only in the type1 layout; the 0 a CCK report leaves
            * would pull the tracker's average below its enable threshold. */
           if (_cfg.tuning.cfo_track && phy == PhyStsFill::Full)
-            _cfo.add(p.RxAtrib.cfo_tail); /* closed-loop CFO input (#217) */
+            _cfo->add(p.RxAtrib.cfo_tail); /* closed-loop CFO input (#217) */
         }
         _packetProcessor(p);
       }
@@ -1324,6 +1301,33 @@ void RtlJaguar2Device::FastSetBandwidth(ChannelWidth_t bw) {
                                     .ChannelWidth = bw});
 }
 
+void RtlJaguar2Device::cfo_tick() {
+  std::lock_guard<std::mutex> lk(_reg_mu);
+  const int cap = _xtal_cap;
+  if (cap < 0 || g_devourer_should_stop)
+    return;
+  const int nc = _cfo->tick(cap, _channel);
+  if (nc < 0) {
+    if (_cfo->measured())
+      DVR_DEBUG(_logger, "Jaguar2 cfo.track: tail {:.0f} xtal_cap 0x{:02x} hold",
+                _cfo->offset(), cap);
+    return;
+  }
+  bool ok = false;
+  try {
+    ok = _hal.write_crystal_cap(static_cast<uint8_t>(nc));
+  } catch (...) { /* a gone chip ends the RX loop by itself */
+  }
+  _cfo->applied(ok);
+  if (!ok) {
+    _logger->warn("Jaguar2 cfo.track: write of xtal_cap 0x{:02x} failed", nc);
+    return;
+  }
+  _xtal_cap = nc;
+  _logger->info("Jaguar2 cfo.track: tail {:.0f} xtal_cap 0x{:02x} -> 0x{:02x}",
+                _cfo->offset(), cap, nc);
+}
+
 int RtlJaguar2Device::SetXtalCap(int cap) {
   /* hal_set_crystal_cap (8822B/8821C): the 6-bit trim goes into 0x24[30:25]
    * AND 0x28[6:1] (Xo and Xi legs). cap < 0 reverts to the efuse default
@@ -1332,8 +1336,8 @@ int RtlJaguar2Device::SetXtalCap(int cap) {
   if (def == 0xFF)
     def = 0x20;
   uint8_t c = cap < 0 ? def : static_cast<uint8_t>(cap & 0x3F);
-  _device.phy_set_bb_reg(0x0024, 0x7E000000, c);
-  _device.phy_set_bb_reg(0x0028, 0x0000007E, c);
+  std::lock_guard<std::mutex> lk(_reg_mu); /* against the CFO tracker */
+  _hal.write_crystal_cap(c);
   _xtal_cap = c;
   _logger->info("Jaguar2: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (efuse default)" : "");

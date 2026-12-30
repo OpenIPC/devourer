@@ -56,8 +56,8 @@ public:
     return -1;
   }
 
-  /* Current crystal-cap code (the last SetXtalCap value, or the efuse default
-   * at bring-up). -1 when unsupported. */
+  /* Current crystal-cap code: the last one SetXtalCap or the CFO tracker
+   * wrote. -1 when unsupported, or while neither has. */
   virtual int GetXtalCap() { return -1; }
 
   /* Frame-free RX energy / channel-busy snapshot (see RxSense.h) — the read side

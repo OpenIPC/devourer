@@ -351,7 +351,8 @@ private:
   const devourer::DeviceConfig _cfg;
   Logger_t _logger;
   jaguar3::ChipVariant _variant;
-  int _xtal_cap = -1; /* current crystal-cap code (SetXtalCap) */
+  /* current crystal-cap code (SetXtalCap, the CFO tracker's thread) */
+  std::atomic<int> _xtal_cap{-1};
   jaguar3::HalJaguar3 _hal;
   /* Lazy LA-mode capture helper (la_capture). */
   std::unique_ptr<devourer::LaCapture> _la;
@@ -457,7 +458,9 @@ private:
   /* Rolling per-frame RX link-quality aggregate (GetRxQuality). */
   devourer::RxQualityAccumulator _rxq;
   devourer::RxPathActivityAccumulator _rxpaths;
-  devourer::CfoTracker _cfo; /* closed-loop CFO tracker (DEVOURER_CFO_TRACK) */
+  /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop. */
+  std::optional<devourer::CfoTracker> _cfo;
+  void cfo_tick(); /* on the CfoTrackThread */
   /* Frame counter for periodic NDPA sounding (DEVOURER_TX_NDPA=N). */
   uint64_t _ndpa_ctr = 0;
   /* TX beamforming apply state (DEVOURER_BF_TXBF). The entry is configured at

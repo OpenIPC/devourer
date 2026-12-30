@@ -254,6 +254,17 @@ private:
    * from the cache — the efuse is not reliably readable later (e.g. in InitWrite,
    * after TX/coex bring-up). */
   void cache_efuse();
+
+public:
+  /* The module's crystal trim, EFUSE 0xB9 (7 bits), the vendor's 0x3F when
+   * unprogrammed. The vendor's newer policy for an 8822C with Bluetooth prefers
+   * a pair at 0x110 where one is programmed; not read here. */
+  uint8_t crystal_cap_default() const {
+    const uint8_t v = _efuse_cache_valid ? _efuse_cache[0xB9] : 0xFF;
+    return v == 0xFF ? 0x3F : static_cast<uint8_t>(v & 0x7F);
+  }
+
+private:
   friend struct ::Jaguar3TxPowerTest; /* tests/jaguar3_txpower_8822c_selftest.cpp */
   uint8_t _efuse_cache[0x100];
   bool _efuse_cache_valid = false;

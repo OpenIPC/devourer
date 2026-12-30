@@ -748,6 +748,30 @@ template <typename T> void HalJaguar2::put(uint16_t reg, T value) {
 /* A field that is right already is not written, which makes up for part of the
  * reading back: most are, within a band. `always` is for a write that counts
  * although the value is the same. */
+bool HalJaguar2::write_crystal_cap(uint8_t cap) {
+  bool ok = true;
+  for (const uint16_t reg : {uint16_t{0x0027}, uint16_t{0x0028}}) {
+    const uint8_t v = static_cast<uint8_t>((_device.rtw_read8(reg) & ~0x7Eu) |
+                                           ((cap & 0x3Fu) << 1));
+    put(reg, v);
+    ok = _device.rtw_read8(reg) == v && ok;
+  }
+  /* 0x10[6]: the trim follows these fields. Until it is set they do nothing
+   * (phydm_cfo_tracking_init, "Crystal cap. control by WiFi"). */
+  const uint8_t own = _device.rtw_read8(0x0010);
+  if (!(own & 0x40)) {
+    put(uint16_t{0x0010}, static_cast<uint8_t>(own | 0x40));
+    ok = (_device.rtw_read8(0x0010) & 0x40) && ok;
+  }
+  return ok;
+}
+
+int HalJaguar2::take_crystal_cap(uint8_t factory) {
+  if (_device.rtw_read8(0x0010) & 0x40)
+    return read_crystal_cap();
+  return write_crystal_cap(factory) ? factory : -1;
+}
+
 void HalJaguar2::bb_update(uint16_t reg, uint32_t mask, uint32_t value,
                            bool always) {
   uint32_t was = ~value;

@@ -200,6 +200,8 @@ Jaguar1 (shared `PhyTableLoader`).
 - 5 MHz at 5 GHz is CFO-limited: subcarrier spacing shrinks 4× and a
   far-offset TX/RX crystal pair syncs bimodally per bring-up — at 2.4 GHz
   the same pair is stable (`tests/narrowband_cross_rx.sh` header).
+  `tuning.cfo_track` trims the receiver's crystal; the trim (`0x24[30:25]`,
+  `0x28[6:1]`) does nothing until `0x10[6]` is set (docs/narrowband.md).
 - Per-rate bandwidth-aware efuse TX power clamped to generated `txpwr_lmt`
   tables (narrowband folds to the 20 MHz column).
 - Golden-init replay (`DEVOURER_REPLAY_WSEQ`, a captured kernel write stream
@@ -295,7 +297,7 @@ Jaguar1 (shared `PhyTableLoader`).
   Still exposed: `fast_retune` (two or three writes, and made to be cheap),
   `fast_set_bandwidth`, the tone-mask writes, the IQK engine's own bank (`0x1bxx`:
   a wrong word there is a bad calibration until the next one), bring-up, TX power, the busy window,
-  the opt-in CFO tracker, and RF registers when a transfer from elsewhere (the
+  and RF registers when a transfer from elsewhere (the
   DIG step, another program reading the adapter) lands right before an RF write
   of a change. None seen on one
   8812AU, 8812EU, 8812CU, MT7612U and 8733BU each; the 8821C is unmeasured and

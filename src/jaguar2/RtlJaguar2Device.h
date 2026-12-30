@@ -297,8 +297,12 @@ private:
   devourer::RxPathActivityAccumulator _rxpaths;
   Logger_t _logger;
   jaguar2::ChipVariant _variant;
-  int _xtal_cap = -1; /* current crystal-cap code (SetXtalCap) */
-  devourer::CfoTracker _cfo; /* closed-loop CFO tracker (DEVOURER_CFO_TRACK) */
+  /* current crystal-cap code (SetXtalCap, the CFO tracker's thread) */
+  std::atomic<int> _xtal_cap{-1};
+  uint8_t xtal_cap_factory(); /* EFUSE 0xB9, 0x20 where unprogrammed */
+  /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop. */
+  std::optional<devourer::CfoTracker> _cfo;
+  void cfo_tick(); /* on the CfoTrackThread */
   jaguar2::HalJaguar2 _hal;
   /* Lazy LA-mode capture helper (la_capture). */
   std::unique_ptr<devourer::LaCapture> _la;

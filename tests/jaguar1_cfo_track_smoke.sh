@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Jaguar1 closed-loop CFO tracker smoke (#217): confirm the loop actually fires
 # on a plugged Jaguar1 die — reads the phy-status cfo_tail and runs the ~2 s
-# cfo.track tick without crashing under RX load. Convergence needs a marginal
+# cfo.track window without crashing under RX load. Convergence needs a marginal
 # narrowband TX partner; this only proves the plumbing executes on real silicon.
 #
 # Usage: sudo tests/jaguar1_cfo_track_smoke.sh <PID> [CHANNEL] [SECONDS]
@@ -36,7 +36,7 @@ grep -F '"ev":"adapter.caps"' "$LOG" | head -1 || echo "(no caps event)"
 echo "--- frames seen (rx.txhit / rx totals) ---"
 grep -cF '"ev":"rx' "$LOG" || true
 echo "--- cfo.track tick lines (need DEVOURER_LOG_LEVEL=debug for per-tick) ---"
-if grep -F 'cfo.track' "$LOG"; then
+if grep -F 'cfo.track: tail' "$LOG"; then
   echo "PASS: closed-loop CFO tick fired on this die"
 else
   echo "NOTE: no cfo.track line — either no frames decoded (no CFO error"

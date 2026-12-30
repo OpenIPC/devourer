@@ -347,6 +347,21 @@ private:
   void bb_update(uint16_t reg, uint32_t mask, uint32_t value,
                  bool always = false);
   void rf_put(uint8_t path, uint32_t addr, uint32_t value);
+
+public:
+  /* The 6-bit crystal trim, 0x24[30:25] and 0x28[6:1]: each a byte of its own
+   * (0x27, 0x28), written as one and read back, because the CFO tracker
+   * writes it while traffic runs (see `put`) and the rest of those two words
+   * is the chip's clock. Caller holds _reg_mu. */
+  int read_crystal_cap() { return (_device.rtw_read8(0x0027) >> 1) & 0x3F; }
+  bool write_crystal_cap(uint8_t cap);
+  /* The code the crystal is at, for a loop that measures before it writes. On
+   * a chip whose trim is not in use yet the fields say nothing about it and
+   * the first write would make it jump, so that starts from the factory code,
+   * as the vendor's bring-up does. -1: a write did not take. */
+  int take_crystal_cap(uint8_t factory);
+
+private:
   /* phydm_rfe_ifem 2.4G/5G antenna-switch pins (rfe_type 0 path). */
   void rfe_ifem(uint8_t channel);
   /* phydm_igi_toggle_8822b: toggle 0xc50/0xe50 IGI to enter RX mode. */

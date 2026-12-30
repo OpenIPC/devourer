@@ -532,8 +532,14 @@ private:
    * the chip's table default across channel sets). Atomic so the toggle
    * thread and a control-plane SetMonitorChannel see a consistent value. */
   std::atomic<int> _rx_path_mask{-1};
-  int _xtal_cap = -1; /* current crystal-cap code (SetXtalCap) */
-  devourer::CfoTracker _cfo; /* closed-loop CFO tracker (#217) */
+  /* current crystal-cap code (SetXtalCap, the CFO tracker's thread) */
+  std::atomic<int> _xtal_cap{-1};
+  std::mutex _xtal_mu; /* 0x2C: SetXtalCap against the CFO tracker */
+  /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop: one code a
+   * step, the crystal's reach per code is not measured on this generation. */
+  std::optional<devourer::CfoTracker> _cfo;
+  int xtal_cap_shift() const; /* the lower of 0x2C's two fields, per die */
+  void cfo_tick(); /* on the CfoTrackThread */
 
   std::thread _therm_thread;
   std::atomic<bool> _therm_stop{false};

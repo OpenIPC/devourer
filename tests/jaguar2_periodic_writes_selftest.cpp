@@ -253,6 +253,43 @@ void channel(const std::shared_ptr<Logger> &logger) {
   }
 }
 
+/* The crystal trim, written by the CFO tracker while traffic runs: with any one
+ * write wrong the field ends right, the clock bits around it never change
+ * outside the two bytes, and end as they were. */
+void crystal(const std::shared_ptr<Logger> &logger) {
+  constexpr uint32_t k24 = 0xb51a5a5a, k28 = 0xa5a5a5c1; /* made up */
+  constexpr uint32_t k10 = 0x5a5a5a1a; /* made up; bit 6 clear, as at power-on */
+  for (uint32_t before : {0x2710c350u, 0xffffffffu, 0u})
+    for (int wrong = -1; wrong < 8; wrong++) {
+      auto regs = std::make_shared<FaultyRegs>();
+      regs->set(0x10, k10, 4);
+      regs->set(0x24, k24, 4);
+      regs->set(0x28, k28, 4);
+      jaguar2::HalJaguar2 hal(RtlAdapter(regs, logger), logger);
+      CHECK(hal.read_crystal_cap() == ((k24 >> 25) & 0x3f));
+      regs->last = before;
+      regs->wrong_at = wrong;
+      CHECK(hal.write_crystal_cap(0x2d));
+      CHECK(regs->get(0x24, 4) == ((k24 & ~0x7e000000u) | (0x2du << 25)));
+      CHECK(regs->get(0x28, 4) == ((k28 & ~0x7eu) | (0x2du << 1)) ||
+            /* a wrong byte takes its own bits along, never the others' */
+            ((regs->get(0x28, 4) ^ k28) & ~0xffu) == 0);
+      CHECK(hal.read_crystal_cap() == 0x2d);
+      /* without 0x10[6] the trim does not follow the fields */
+      CHECK(regs->get(0x10, 4) == (k10 | 0x40u));
+      /* in use: what the chip has, untouched */
+      CHECK(hal.take_crystal_cap(0x0f) == 0x2d);
+      CHECK(hal.read_crystal_cap() == 0x2d);
+      /* not in use: the factory code, before anything is measured */
+      regs->set(0x10, k10, 4);
+      regs->last = before;
+      regs->wrong_at = regs->writes + wrong;
+      CHECK(hal.take_crystal_cap(0x0f) == 0x0f);
+      CHECK(hal.read_crystal_cap() == 0x0f);
+      CHECK(regs->get(0x10, 4) == (k10 | 0x40u));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -264,6 +301,7 @@ int main() {
 #endif
   thermal_values(logger);
   channel(logger);
+  crystal(logger);
   std::map<uint16_t, uint8_t> right;
   for (int k = 0; k < 90; k++) { /* a failed check breaks nothing off */
     auto regs = std::make_shared<FaultyRegs>();

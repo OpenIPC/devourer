@@ -134,12 +134,32 @@ static void append_rates(std::vector<uint8_t>& m) {
   else               // 5 GHz: 6*,9,12*,18,24*,36,48,54 (basic = high bit set)
     m.insert(m.end(), {0x01, 0x08, 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c});
 }
+// DEVOURER_AP_HT=1: advertise 802.11n, so a station sends HT rates. One
+// stream, 20 MHz, long GI: HT Capabilities (MCS 0-7), HT Operation, and the
+// WMM parameter element a station needs before it will use HT at all, with
+// the standard's default EDCA sets. An ADDBA request is declined (on_rx), so
+// the station's frames stay single MPDUs.
+static bool g_ht = false;
+static void append_ht(std::vector<uint8_t>& m) {
+  if (!g_ht) return;
+  m.insert(m.end(), {0x2d, 0x1a, 0x0c, 0x00, 0x17,           // caps, A-MPDU
+                     0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // MCS
+                     0, 0, 0, 0, 0, 0, 0});                  // ext, TxBF, ASEL
+  m.insert(m.end(), {0x3d, 0x16, g_chan, 0, 0, 0, 0, 0,       // primary, info
+                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});  // basic MCS
+  m.insert(m.end(), {0xdd, 0x18, 0x00, 0x50, 0xf2, 0x02, 0x01, 0x01, 0x00, 0x00,
+                     0x03, 0xa4, 0x00, 0x00,    // BE: AIFSN 3, ECW 4/10
+                     0x27, 0xa4, 0x00, 0x00,    // BK: AIFSN 7, ECW 4/10
+                     0x42, 0x43, 0x5e, 0x00,    // VI: AIFSN 2, ECW 3/4, 3 ms
+                     0x62, 0x32, 0x2f, 0x00});  // VO: AIFSN 2, ECW 2/3, 1.5 ms
+}
 // Common: [SSID + rates + DS] IE tail for probe/assoc responses.
 static void append_ies(std::vector<uint8_t>& m, bool with_ssid) {
   if (with_ssid) { const char* s = "devourerAP";
     m.insert(m.end(), {0x00, 0x0a}); m.insert(m.end(), s, s + 10); }
   append_rates(m);
   m.insert(m.end(), {0x03, 0x01, g_chan});
+  append_ht(m);
 }
 static void enqueue(std::vector<uint8_t> mpdu) {
   std::vector<uint8_t> f; f.reserve(g_rt.size() + mpdu.size());
@@ -187,6 +207,12 @@ static void on_rx(const Packet& p) {
     auto m = mgmt_hdr(0x10, sta);                    // assoc response
     m.insert(m.end(), {0x01,0x00, 0x00,0x00, 0x01,0xc0});   // cap, status 0, AID 1
     append_ies(m, false);
+    enqueue(std::move(m));
+  } else if (fc0 == 0xd0 && to_us && p.Data.size() >= 33 &&
+             p.Data[24] == 3 && p.Data[25] == 0) {   // ADDBA request: decline
+    auto m = mgmt_hdr(0xd0, sta);
+    m.insert(m.end(), {0x03, 0x01, p.Data[26], 37, 0x00,   // status 37
+                       p.Data[27], p.Data[28], p.Data[29], p.Data[30]});
     enqueue(std::move(m));
   } else if ((fc0 == 0x08 || fc0 == 0x88) && (fc1 & 0x01) && to_us) {  // data, to-DS
     // Data plane: answer ARP + ICMP echo so an associated station can ping the AP.
@@ -244,6 +270,7 @@ static void on_rx(const Packet& p) {
 int main(int argc, char** argv) {
   int sec = argc > 1 ? atoi(argv[1]) : 60;
   if (const char* c = std::getenv("DEVOURER_CHANNEL")) g_chan = (uint8_t)atoi(c);
+  if (const char* c = std::getenv("DEVOURER_AP_HT")) g_ht = atoi(c) != 0;
   auto logger = std::make_shared<Logger>();
   apply_logging_env(*logger);
   libusb_context* ctx = nullptr; libusb_init(&ctx);
@@ -271,7 +298,8 @@ int main(int argc, char** argv) {
   { const char* s = "devourerAP"; bcn.insert(bcn.end(), {0x00,0x0a});
     bcn.insert(bcn.end(), s, s + 10);
     append_rates(bcn);
-    bcn.insert(bcn.end(), {0x03,0x01,g_chan}); }
+    bcn.insert(bcn.end(), {0x03,0x01,g_chan});
+    append_ht(bcn); }
   int bcn_tu = 100;
   if (const char* iv = std::getenv("DEVOURER_BCN_TU")) bcn_tu = atoi(iv);
   bool bok = g_dev->StartBeacon(bcn.data(), bcn.size(), bcn_tu);

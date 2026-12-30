@@ -157,7 +157,11 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
 
   SDR throughput at MCS7/20 moved 50.3 -> 51.6 (ch 36) and 50.9 -> 52.5 Mbps
   (ch 149) and not on a busy ch 6 (43.3 -> 42.7), one read each, with the
-  adapter on a USB 2 hub. With a beacon armed the register is what it was:
+  adapter on a USB 2 hub. The README row is that read and a second with
+  the change (45.1 / 51.4 / 51.9 on ch 6 / 36 / 149). An earlier
+  65 / 60 / 60 for this adapter was not reproduced: carrier sense off
+  (`DEVOURER_DIS_CCA=1`) reads 55.2 / 52.8 / 52.6, which moves the busy
+  ch 6 and nothing on 5 GHz, and a USB 3 port was not tried. With a beacon armed the register is what it was:
   on the same 8812CU the payload-update cell at 20, 10 and 5 MHz bring-ups
   (`NB_BW` on `tests/beacon_update_check.sh`; 30/30 updates and no beacon
   lost each), five fine steers, and a hardware-beacon `timesync` master

@@ -795,12 +795,24 @@ void HalmacJaguar3MacInit::cfg_mac_clk() {
   _device.rtw_write8(REG_USTIME_EDCA, MAC_CLK_SPEED);
 }
 
-/* init_edca_cfg_8822c */
+uint16_t HalmacJaguar3MacInit::tbtt_hold_for_setup(uint8_t setup) {
+  if (setup == (WLAN_TBTT_TIME_5M & 0xFF))
+    return (WLAN_TBTT_TIME_5M >> 8) & 0xFFF;
+  if (setup == (WLAN_TBTT_TIME_10M & 0xFF))
+    return (WLAN_TBTT_TIME_10M >> 8) & 0xFFF;
+  return (WLAN_TBTT_TIME >> 8) & 0xFFF;
+}
+
+/* init_edca_cfg_8822c, except REG_TBTT_PROHIBIT: the vendor's setup time and
+ * NO hold time. The beacon function goes on below (the TSF runs on it) at
+ * the reset interval of 100 TU, and with a hold time the MAC withholds every
+ * queue for that long after each TBTT whether or not a beacon is loaded: a
+ * 3.5 ms hole in a 20 MHz flood every 102.4 ms. */
 void HalmacJaguar3MacInit::init_edca_cfg(ChannelWidth_t bw) {
   if (is_5m(bw)) {
     _device.rtw_write8(REG_SLOT, WLAN_SLOT_TIME_5M);
     _device.rtw_write8(REG_PIFS, WLAN_PIFS_TIME_5M);
-    _device.rtw_write32(REG_TBTT_PROHIBIT, WLAN_TBTT_TIME_5M);
+    _device.rtw_write32(REG_TBTT_PROHIBIT, WLAN_TBTT_TIME_5M & 0xFF);
     _device.rtw_write32(REG_EDCA_VO_PARAM, WLAN_EDCA_VO_PARAM_5M);
     _device.rtw_write32(REG_EDCA_VI_PARAM, WLAN_EDCA_VI_PARAM_5M);
     _device.rtw_write32(REG_EDCA_BE_PARAM, WLAN_EDCA_BE_PARAM_5M);
@@ -809,7 +821,7 @@ void HalmacJaguar3MacInit::init_edca_cfg(ChannelWidth_t bw) {
   } else if (is_10m(bw)) {
     _device.rtw_write8(REG_SLOT, WLAN_SLOT_TIME_10M);
     _device.rtw_write8(REG_PIFS, WLAN_PIFS_TIME_10M);
-    _device.rtw_write32(REG_TBTT_PROHIBIT, WLAN_TBTT_TIME_10M);
+    _device.rtw_write32(REG_TBTT_PROHIBIT, WLAN_TBTT_TIME_10M & 0xFF);
     _device.rtw_write32(REG_EDCA_VO_PARAM, WLAN_EDCA_VO_PARAM_10M);
     _device.rtw_write32(REG_EDCA_VI_PARAM, WLAN_EDCA_VI_PARAM_10M);
     _device.rtw_write32(REG_EDCA_BE_PARAM, WLAN_EDCA_BE_PARAM_10M);
@@ -818,7 +830,7 @@ void HalmacJaguar3MacInit::init_edca_cfg(ChannelWidth_t bw) {
   } else {
     _device.rtw_write8(REG_SLOT, WLAN_SLOT_TIME);
     _device.rtw_write8(REG_PIFS, WLAN_PIFS_TIME);
-    _device.rtw_write32(REG_TBTT_PROHIBIT, WLAN_TBTT_TIME);
+    _device.rtw_write32(REG_TBTT_PROHIBIT, WLAN_TBTT_TIME & 0xFF);
     _device.rtw_write32(REG_EDCA_VO_PARAM, WLAN_EDCA_VO_PARAM);
     _device.rtw_write32(REG_EDCA_VI_PARAM, WLAN_EDCA_VI_PARAM);
     _device.rtw_write32(REG_EDCA_BE_PARAM, WLAN_EDCA_BE_PARAM);

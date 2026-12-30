@@ -62,6 +62,13 @@ public:
    * downloaded and BCN_HEAD points. Valid after init_mac_cfg. */
   uint16_t rsvd_boundary() const { return _rsvd_boundary; }
 
+  /* The vendor's TBTT hold time (REG_TBTT_PROHIBIT [19:8], 32 us a unit) for
+   * the setup time init_edca_cfg left in the register's low byte: 3.2 ms at
+   * 20 MHz and wider, 6.4 ms on a 10 MHz bring-up, 12.8 ms on a 5 MHz one.
+   * init_edca_cfg writes the setup time alone; StartBeacon puts the hold
+   * time in for as long as a beacon is armed. */
+  static uint16_t tbtt_hold_for_setup(uint8_t setup);
+
 private:
   bool init_trx_cfg();
   bool priority_queue_cfg();

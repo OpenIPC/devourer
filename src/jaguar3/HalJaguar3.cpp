@@ -89,6 +89,10 @@ void HalJaguar3::run_iqk(SelectedChannel channel) {
   _device.rtw_write16(0x0522, 0x0000);
 }
 
+void HalJaguar3::run_rx_dc_cal() {
+  retry_cal(_logger, "RX DC", [this] { _cal->rx_dc_calibrate(); });
+}
+
 /* Full vendor-source bring-up in HalMAC _halmac_init_hal order (hal/hal_halmac.c
  * of rtl88x2cu): power-off (reset from any state) -> pre_init_system_cfg ->
  * power_on (card-enable) -> init_system_cfg -> DLFW -> init_mac_cfg ->

@@ -27,6 +27,10 @@ public:
   virtual void phy_iq_calibrate(ChannelWidth_t bw, uint8_t channel) = 0;
   /* DAC DC/gain calibration — run during bring-up before IQK. */
   virtual void dac_calibrate() = 0;
+  /* RX DC-offset calibration, the last calibration of a bring-up: after the IQK
+   * and the final tune, before RX starts. Default no-op: the 8822E's own
+   * (halrf_rx_dck_8822e) is not ported. */
+  virtual void rx_dc_calibrate() {}
   /* Thermal TX-power tracking + synth re-lock; called periodically during TX. */
   virtual void pwr_track() = 0;
 

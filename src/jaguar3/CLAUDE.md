@@ -77,6 +77,13 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   dividers (vs the `0x8ac` block the Jaguar1/2 chips share). 80 MHz works,
   incl. a 40-in-80 frame via TX-descriptor DATA_SC. See `docs/narrowband.md`.
 - halrf calibration: DACK/IQK/TXGAPK/thermal tracking.
+- **RX DC calibration (8822C)**: RF 0x92[0], pulsed once more as the last
+  calibration of a bring-up (`Halrf8822c::rx_dc_calibrate`), at the lowest gain.
+  The pulse in the radio tables alone left about 1 bring-up in 20 with one RX
+  path that triggers falsely (500 to 2000 a second) and misses frames until the
+  next bring-up; why is not established. A pulse at high gain beside a strong
+  sender causes the same. Channel changes do not run it again. The 8822E's own
+  (`halrf_rx_dck_8822e`) is not ported.
 - **40 MHz inject needs two things.** (1) 8822C only: DISDATAFB=1 on
   40/80 MHz inject descriptors (`fill_data_tx_desc_8822c`, so those frames
   have no fw retry ladder; 20 MHz frames keep it — the 8822E flies 40 MHz

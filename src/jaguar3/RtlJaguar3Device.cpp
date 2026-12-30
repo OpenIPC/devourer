@@ -158,6 +158,7 @@ void RtlJaguar3Device::Init(Action_ParsedRadioPacket packetProcessor,
   if (iqk_at_20)
     _radioManagement.set_channel_bwmode(channel.Channel, channel.ChannelOffset,
                                         channel.ChannelWidth);
+  _hal.run_rx_dc_cal();
   _hal.enable_rx_path(); /* RF into RX mode (IGI toggle) — must follow channel set */
   /* _wide_tx_seen was just cleared, so this never arms a floor: it only drops
    * one a previous session left in _phydm. */
@@ -1069,6 +1070,8 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
   if (iqk_at_20)
     _radioManagement.set_channel_bwmode(channel.Channel, channel.ChannelOffset,
                                         channel.ChannelWidth);
+  _hal.run_rx_dc_cal();
+  timer.stage("rx_dc_cal");
   if (want_rx)
     _hal.enable_rx_path(); /* RF into RX mode — same slot as the Init path */
   /* Clear-only, as in Init: _wide_tx_seen was just reset. */

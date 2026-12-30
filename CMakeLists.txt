@@ -2247,6 +2247,11 @@ if(DEVOURER_JAGUAR3_8822C)
     target_link_libraries(Jaguar3Trim8822cSelftest PRIVATE devourer PkgConfig::libusb)
     target_include_directories(Jaguar3Trim8822cSelftest PRIVATE src)
     add_test(NAME jaguar3_trim_8822c COMMAND Jaguar3Trim8822cSelftest)
+    # RTL8822C: the RX DC-offset calibration at the end of the bring-up.
+    add_executable(Jaguar3RxDcCalSelftest tests/jaguar3_rx_dc_cal_selftest.cpp)
+    target_link_libraries(Jaguar3RxDcCalSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(Jaguar3RxDcCalSelftest PRIVATE src)
+    add_test(NAME jaguar3_rx_dc_cal COMMAND Jaguar3RxDcCalSelftest)
 endif()
 
 # The H2C mailboxes of both generations on a fake transport: a box the firmware

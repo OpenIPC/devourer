@@ -257,7 +257,9 @@ Jaguar1 (shared `PhyTableLoader`).
   flooding 48M at zero gap: 37 pauses of 3.25–3.5 ms, 102 ms apart, in 4 s
   with the vendor word, none with zero; SDR throughput 51.2–53.6 against
   52.9–55.4 Mbps across the three README bands, same session. With a beacon
-  armed the register is what it was. The 8821C and the PCIe parts ride the
+  armed the register is what it was: the payload-update cell, five fine
+  steers and a hardware-beacon `timesync` master (two slaves locked at
+  1.3-1.4 us RMS) ran with the change. The 8821C and the PCIe parts ride the
   same constant and are unmeasured.
 - **An 8812BU register write can store something else, with no error**: what the
   control transfer before it carried (a read's answer, another write's value).

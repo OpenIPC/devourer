@@ -145,8 +145,8 @@ static void append_ht(std::vector<uint8_t>& m) {
   m.insert(m.end(), {0x2d, 0x1a, 0x0c, 0x00, 0x17,           // caps, A-MPDU
                      0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  // MCS
                      0, 0, 0, 0, 0, 0, 0});                  // ext, TxBF, ASEL
-  m.insert(m.end(), {0x3d, 0x16, g_chan, 0, 0, 0, 0, 0,
-                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+  m.insert(m.end(), {0x3d, 0x16, g_chan, 0, 0, 0, 0, 0,       // primary, info
+                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});  // basic MCS
   m.insert(m.end(), {0xdd, 0x18, 0x00, 0x50, 0xf2, 0x02, 0x01, 0x01, 0x00, 0x00,
                      0x03, 0xa4, 0x00, 0x00,    // BE: AIFSN 3, ECW 4/10
                      0x27, 0xa4, 0x00, 0x00,    // BK: AIFSN 7, ECW 4/10

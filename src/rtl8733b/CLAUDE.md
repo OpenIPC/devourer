@@ -276,8 +276,8 @@ atomic` per frame) and a zero-gap flood ends in a kernel panic
 cannot reach: it stays down until someone power-cycles it.
 
 **The BL-M8733BS2 on that board is ~20 dB weaker than the USB module beside
-it, both directions** (RSSI readings in `docs/rtl8733b.md`). Reciprocal, so
-the antenna or its feed. The vendor driver on the same module reaches a
+it, both directions** (RSSI readings in `docs/rtl8733b.md`). Reciprocal, which
+points at the antenna or its feed; neither was inspected. The vendor driver on the same module reaches a
 witness within 1–2 dB of devourer, and its receive level in dBm is
 devourer's reading less 110 to a dB. Its MCS7 cells sit near a cliff; do not chase
 their swings in the code.

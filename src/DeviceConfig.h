@@ -668,8 +668,8 @@ struct DeviceConfig {
     std::optional<uint8_t> xtal_cap;
     /* env: DEVOURER_CFO_TRACK — closed-loop CFO tracking (Jaguar1/2/3): trims
      * the crystal cap from the RX-measured per-frame CFO while an RX loop runs,
-     * so that 5 MHz at 5 GHz locks and stays locked (issue #217). Jaguar3 at
-     * 5/10 MHz also looks for a sender it cannot hear. For the receiving end:
+     * so that 5 MHz at 5 GHz locks and stays locked (issue #217). Jaguar2/3 at
+     * 5/10 MHz also look for a sender they cannot hear. For the receiving end:
      * the trim moves this end's own carrier too. At 20 MHz and up it follows
      * the average of every network heard. Off by default. See
      * docs/narrowband.md. */

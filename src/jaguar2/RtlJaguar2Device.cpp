@@ -717,18 +717,25 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
   _logger->info("RtlJaguar2Device: entering RX loop (ch={})", _channel.Channel);
 
   /* Closed-loop CFO tracking on the receiver (#217), fed per frame below. The
-   * start value comes from the chip: the trim outlives a bring-up. */
+   * start value comes from the chip where the trim is in use already: it
+   * outlives a bring-up. */
   std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
     _cfo.emplace(devourer::CfoTuning{
-        .cap_max = 0x3f});
+        /* One code moved the tail by 3.7 at 5 MHz on an RTL8812BU (channel
+         * 100); the 8821C is not measured. The search is needed here too: from
+         * its factory code that card heard nothing of an RTL8822CE. */
+        .cap_max = 0x3f,
+        .raw_per_code_5mhz = _variant == jaguar2::ChipVariant::C8822B ? 5.0 : 0.0,
+        .search = true});
     try {
       std::lock_guard<std::mutex> lk(_reg_mu);
-      _xtal_cap = _hal.read_crystal_cap();
+      _xtal_cap = _hal.take_crystal_cap(xtal_cap_factory());
     } catch (...) {
-      _logger->warn("Jaguar2 cfo.track: no answer from the crystal register, off");
       _xtal_cap = -1;
     }
+    if (_xtal_cap < 0)
+      _logger->warn("Jaguar2 cfo.track: no answer from the crystal register, off");
     cfo_thread.emplace([this] { cfo_tick(); });
   }
 
@@ -824,6 +831,15 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
   _device.bulk_read_async_loop(rx_urb_bytes, 8, on_data, [this]() -> bool {
     return _rx_stop || g_devourer_should_stop;
   });
+  if (cfo_thread) {
+    cfo_thread.reset();
+    if (const int home = _cfo->parting(); home >= 0) {
+      try {
+        SetXtalCap(home); /* it outlives this session */
+      } catch (...) { /* a gone chip */
+      }
+    }
+  }
   _logger->info("RtlJaguar2Device: RX loop exited ({} frames, {} reads)", frames,
                 reads);
 }
@@ -1324,20 +1340,27 @@ void RtlJaguar2Device::cfo_tick() {
     return;
   }
   _xtal_cap = nc;
-  _logger->info("Jaguar2 cfo.track: tail {:.0f} xtal_cap 0x{:02x} -> 0x{:02x}",
-                _cfo->offset(), cap, nc);
+  if (_cfo->searching())
+    _logger->info("Jaguar2 cfo.track: nothing heard, look at xtal_cap=0x{:02x}",
+                  nc);
+  else
+    _logger->info("Jaguar2 cfo.track: tail {:.0f} xtal_cap 0x{:02x} -> 0x{:02x}",
+                  _cfo->offset(), cap, nc);
+}
+
+uint8_t RtlJaguar2Device::xtal_cap_factory() {
+  const uint8_t v = _hal.efuse_logical_byte(0xB9);
+  return v == 0xFF ? 0x20 : static_cast<uint8_t>(v & 0x3F);
 }
 
 int RtlJaguar2Device::SetXtalCap(int cap) {
   /* hal_set_crystal_cap (8822B/8821C): the 6-bit trim goes into 0x24[30:25]
    * AND 0x28[6:1] (Xo and Xi legs). cap < 0 reverts to the efuse default
    * (0xB9; 0x20 when unprogrammed). */
-  uint8_t def = _hal.efuse_logical_byte(0xB9);
-  if (def == 0xFF)
-    def = 0x20;
-  uint8_t c = cap < 0 ? def : static_cast<uint8_t>(cap & 0x3F);
+  const uint8_t c = cap < 0 ? xtal_cap_factory() : static_cast<uint8_t>(cap & 0x3F);
   std::lock_guard<std::mutex> lk(_reg_mu); /* against the CFO tracker */
-  _hal.write_crystal_cap(c);
+  if (!_hal.write_crystal_cap(c))
+    _logger->warn("Jaguar2: the crystal-cap write did not take");
   _xtal_cap = c;
   _logger->info("Jaguar2: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (efuse default)" : "");

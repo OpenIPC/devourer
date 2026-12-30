@@ -534,6 +534,7 @@ private:
   std::atomic<int> _rx_path_mask{-1};
   /* current crystal-cap code (SetXtalCap, the CFO tracker's thread) */
   std::atomic<int> _xtal_cap{-1};
+  std::mutex _xtal_mu; /* 0x2C: SetXtalCap against the CFO tracker */
   /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop: one code a
    * step, the crystal's reach per code is not measured on this generation. */
   std::optional<devourer::CfoTracker> _cfo;

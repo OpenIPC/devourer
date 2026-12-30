@@ -299,8 +299,8 @@ private:
   jaguar2::ChipVariant _variant;
   /* current crystal-cap code (SetXtalCap, the CFO tracker's thread) */
   std::atomic<int> _xtal_cap{-1};
-  /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop: one code a
-   * step, the crystal's reach per code is not measured on this generation. */
+  uint8_t xtal_cap_factory(); /* EFUSE 0xB9, 0x20 where unprogrammed */
+  /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop. */
   std::optional<devourer::CfoTracker> _cfo;
   void cfo_tick(); /* on the CfoTrackThread */
   jaguar2::HalJaguar2 _hal;

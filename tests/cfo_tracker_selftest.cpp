@@ -301,6 +301,24 @@ int main() {
     q.run(u, 600);
     CHECK(q.writes == 0);
   }
+  /* 20 MHz where a code moves the tail by less than 1: a window of someone
+   * else's frames turns the direction, the next ones turn it back. */
+  for (int shift : {-6, 6})
+    for (int at = 40; at < 60; at++) {
+      CfoTracker t;
+      Pair p;
+      p.ch.ChannelWidth = CHANNEL_WIDTH_20;
+      p.gain = 0.7;
+      p.noise = 0; /* steps of 0 and 1 in whole tail codes */
+      p.best = 0x20;
+      p.cap = 0x08;
+      p.run(t, at);
+      p.best += shift;
+      p.run(t, 20);
+      p.best -= shift;
+      p.run(t, 1200);
+      CHECK(std::abs(p.offset()) <= 5);
+    }
   /* A die without a measured reach: one code at a time, no search. */
   {
     CfoTracker t;

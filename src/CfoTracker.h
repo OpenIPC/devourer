@@ -148,8 +148,10 @@ class CfoTracker {
     if (_step != 0) {
       /* The sign that lowers a positive offset is the same on every die
        * measured, but the vendor does not promise it: a step that made things
-       * clearly worse turns it round. */
-      if (mag > std::fabs(prev) + (std::max)(1.0, per_code * std::abs(_step) / 2))
+       * clearly worse turns it round. One code moves the tail by less than 1
+       * from 20 MHz up on some, so clearly is less there. */
+      const double worse = bw_mhz < 20 ? 1.0 : 0.4;
+      if (mag > std::fabs(prev) + (std::max)(worse, per_code * std::abs(_step) / 2))
         _invert = !_invert;
       /* One code crossed zero: this is as near as the crystal gets. */
       else if (std::abs(_step) == 1 && (avg > 0) != (prev > 0))

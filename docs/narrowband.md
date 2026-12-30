@@ -226,17 +226,23 @@ chip-specific traps. The ones this port paid for, current-state:
    end of 2026, its register writes never reached a USB chip.
 
    - **Steps.** At 5 and 10 MHz it judges every 100 ms, over 5 frames or more,
-     and Jaguar3 steps in proportion to the offset; Jaguar1 and Jaguar2 go one
-     code at a time (3.7 of the tail a code on one RTL8812BU at 5 MHz; Jaguar1
-     is not measured). From 20 MHz up it is one code every 2 s on all of them,
+     and Jaguar3 and the 8822B step in proportion to the offset; the 8821C and
+     Jaguar1, where a code's reach is not measured, go one at a time. From 20 MHz up it is one code every 2 s on all of them,
      as the vendor does, since the frames there come from every network around.
      A step that makes things worse turns the direction round.
-   - **Search** (Jaguar3, 5 and 10 MHz). A pair can be too far apart to hear one
+   - **Search** (Jaguar2 and Jaguar3, 5 and 10 MHz). A pair can be too far apart to hear one
      frame, and then there is nothing to measure. After 0.4 s of silence it
      looks 12, 24 and 36 codes to either side of where it was, half a second
      each, then goes back and rests: 5 s, doubling to a minute. A single frame
      makes it wait 3 s, a lock 10 s. A sender below about 2.5 frames a second
      can cost it a round before it is heard.
+   - **Where it starts.** At the code in the chip. On Jaguar2 the crystal does
+     not follow that field until 0x10[6] is set, which nothing in devourer's
+     bring-up does, so there the tracker first loads the factory code and sets
+     the bit, as the vendor's bring-up does. That moves the crystal.
+   - **Bluetooth.** The vendor stops tracking while Bluetooth is on, because a
+     combo card has one crystal for both. This one does not know of Bluetooth:
+     leave it off where the other half is in use.
    - **Use it on the receiving end only.** The trim moves this end's own
      carrier as well, so with both ends tracking each corrects the whole offset,
      and two that search at the same moment can miss each other.
@@ -261,14 +267,29 @@ chip-specific traps. The ones this port paid for, current-state:
 
    - A sender silent for 6 s or 25 s was decoded again within a second of its
      return.
-   - At 10 and 20 MHz every start decoded with tracking on (11 and 11) and off
-     (9 and 9): no harm, and no need for it on this pair.
+   - At 10 and 20 MHz every start decoded, with tracking on (RTL8812CU 2 and 3,
+     RTL8812BU 7 and 2) and off (5 and 4, 2 and 3): no harm seen in few starts,
+     and no need for it on these pairs.
    - With both ends tracking and one of them hearing nothing, the deaf end's
      search moved its carrier, and the other lost most frames for up to 13 s
      at a time. Hence the rule above.
-   - RTL8812BU (Jaguar2): one run. It went from its factory 15 to 48 in 7 s, and
-     the tail from 125 to 2. That pair decoded without it too, so this shows
-     the loop, not a cure. The 8821C and Jaguar1 were not run.
+
+   The RTL8812BU (Jaguar2) hearing the RTL8822CE, 0x10[6] cleared before each
+   start as a power cycle leaves it:
+
+   | Start | On | Off |
+   |---|---|---|
+   | untouched; tracking loads the factory code 15 | 5 of 5 | 8 of 8 |
+   | code 5 | 2 of 2 | 0 of 4 |
+   | code 58 | 3 of 3 | 3 of 3 |
+
+   - It settled at 46 to 48 within a second and a half; one of the five had 97 %
+     in its last half second.
+   - **Its factory code is worse for this pair than the untouched crystal:** a
+     tail of 115 to 119 against 57 to 60. Before the tracker had the search
+     here, a start after a real replug loaded the factory code and heard
+     nothing for 19 s. That start was not repeated after a real replug.
+   - The 8821C and Jaguar1 were not run.
 
    The tail wraps: it is a signed byte, and one crystal code moved it by 5.6 to
    6.4 at 5 MHz on an RTL8812CU. By the vendor's scale (2.5 kHz a code at

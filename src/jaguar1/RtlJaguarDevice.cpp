@@ -2332,6 +2332,7 @@ int RtlJaguarDevice::xtal_cap_shift() const {
 }
 
 void RtlJaguarDevice::cfo_tick() {
+  std::lock_guard<std::mutex> lk(_xtal_mu);
   const int cap = _xtal_cap;
   if (cap < 0 || g_devourer_should_stop)
     return;
@@ -2369,6 +2370,7 @@ int RtlJaguarDevice::SetXtalCap(int cap) {
   const uint8_t c = cap < 0 ? (_eepromManager->crystal_cap & 0x3F)
                             : static_cast<uint8_t>(cap & 0x3F);
   const uint32_t val = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 6);
+  std::lock_guard<std::mutex> lk(_xtal_mu);
   _device.phy_set_bb_reg(0x002C, 0xFFFu << xtal_cap_shift(), val);
   _xtal_cap = c;
   _logger->info("Jaguar1: crystal-cap set to 0x{:02x}{}", c,

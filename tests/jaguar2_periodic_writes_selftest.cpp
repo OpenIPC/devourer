@@ -277,6 +277,16 @@ void crystal(const std::shared_ptr<Logger> &logger) {
       CHECK(hal.read_crystal_cap() == 0x2d);
       /* without 0x10[6] the trim does not follow the fields */
       CHECK(regs->get(0x10, 4) == (k10 | 0x40u));
+      /* in use: what the chip has, untouched */
+      CHECK(hal.take_crystal_cap(0x0f) == 0x2d);
+      CHECK(hal.read_crystal_cap() == 0x2d);
+      /* not in use: the factory code, before anything is measured */
+      regs->set(0x10, k10, 4);
+      regs->last = before;
+      regs->wrong_at = regs->writes + wrong;
+      CHECK(hal.take_crystal_cap(0x0f) == 0x0f);
+      CHECK(hal.read_crystal_cap() == 0x0f);
+      CHECK(regs->get(0x10, 4) == (k10 | 0x40u));
     }
 }
 

@@ -974,6 +974,57 @@ void Halrf8822c::phy_iq_calibrate(ChannelWidth_t bw, uint8_t channel) {
                 _iqk.iqk_fail_report[0][1][RX_IQK]);
 }
 
+/* RF 0x92[0] starts a path's RX DC-offset calibration. The radio tables pulse it
+ * once. Beside a strong sender about 1 bring-up in 20 then left one RX path
+ * triggering falsely and missing frames until the next bring-up: 24 of 487 on
+ * one RTL8822CE, 3 of 45 on one RTL8812CU. Pulsing it again ends that; why it
+ * arises is not established. rtw88 and the vendor driver pulse it again at the
+ * end of their DPK, which devourer does not have.
+ *
+ * Here: RX with the gain fields at zero, the 3-wire off so the AGC cannot change
+ * them. In this slot 0 bad of 380 bring-ups on the RTL8822CE and 0 of 83 on the
+ * RTL8812CU; earlier builds of the same pulse 0 of 206 and 0 of 45, and one draft
+ * 1 of 380, normal a second later. The form of _rx_dc_cal_8822c, which the vendor
+ * uses on boards with an external PA and which sets a high gain, gave 28 bad of 65
+ * and 15 of 45 beside the same sender, presumably from what was on the air. */
+void Halrf8822c::rx_dc_calibrate() {
+  /* Both enables are on in this slot; a retry must not save them as off. */
+  const uint32_t a = bb_read(0x180c) | 0x3, b = bb_read(0x410c) | 0x3;
+  auto restore = [&] {
+    bb_write(0x180c, a);
+    bb_write(0x410c, b);
+    rf_write(PATH_A, 0x00, RFREG_MASK, 0x3ffff);
+    rf_write(PATH_B, 0x00, RFREG_MASK, 0x3ffff);
+    /* IGI toggle, as in enable_rx_path: the AGC takes the gain over again. A
+     * TX-only bring-up does not get there. Should only the second write fail, a
+     * retry keeps the lowered IGI, until the DIG sets it (2 s). */
+    const uint32_t igi = bb_read(0x1d70);
+    bb_write(0x1d70, igi - 0x202);
+    bb_write(0x1d70, igi);
+  };
+  try {
+    bb_set(0x180c, 0x3, 0x0); /* 3-wire off */
+    bb_set(0x410c, 0x3, 0x0);
+    rf_write(PATH_A, 0x00, RFREG_MASK, 0x30000); /* RX, lowest gain */
+    rf_write(PATH_B, 0x00, RFREG_MASK, 0x30000);
+    delay_us(13); /* the vendor's wait after an RF 0x0 write on PCIe */
+    for (uint8_t path = 0; path < SS; path++) {
+      rf_write(path, 0x92, RFREG_MASK, 0x84800);
+      rf_write(path, 0x92, RFREG_MASK, 0x84801);
+      delay_ms(1);
+      rf_write(path, 0x92, RFREG_MASK, 0x84800);
+    }
+    restore();
+  } catch (...) { /* the 3-wire back on, whether or not there is a retry */
+    try {
+      restore();
+    } catch (...) {
+    }
+    throw;
+  }
+  _logger->info("Jaguar3: RX DC calibration done");
+}
+
 /* ---- DAC calibration (halrf_dac_cal_8822c) ----------------------------------
  * Per-boot, channel-independent. Produces the operational BB DC/gain state that
  * gates strong on-air TX. Ported from the vendor sequence; the warm

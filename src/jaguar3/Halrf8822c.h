@@ -60,6 +60,10 @@ public:
    * once after bring-up (and force_wl_antenna() periodically as a backstop). */
   void coex_wlan_only_init() override;
 
+  /* The form of halrf_rxdck_8822c, which the vendor driver compiles out (halrf.c,
+   * `#if 0`), in a slot of its own: see the definition. */
+  void rx_dc_calibrate() override;
+
   /* Periodic 5 GHz coex decision (port of rtw_coex_action_wl_under5g): GNT_BT to
    * HW-PTA + GNT_WL SW-high, antenna owner = WL, the WL-wins-all PTA table, and
    * the active scoreboard. Re-applied on the coex runtime tick so the FW's PTA

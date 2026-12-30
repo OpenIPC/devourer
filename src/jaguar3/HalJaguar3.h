@@ -179,6 +179,11 @@ public:
    * (IQK reads RF18 for band/ch). Replaces init_rfk's hardcoded gain regs. */
   void run_iqk(SelectedChannel channel);
 
+  /* RX DC-offset calibration (8822C; no-op on the 8822E). Call after run_iqk and
+   * the final tune. It leaves the RF in RX with the 3-wire on. Retunes do not
+   * run it again. */
+  void run_rx_dc_cal();
+
   /* Persistently grant the shared antenna to WLAN (see
    * Halrf8822c::force_wl_antenna). Call after bring-up and periodically so
    * the coex firmware can't switch the antenna away mid-TX. */

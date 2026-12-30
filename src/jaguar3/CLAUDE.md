@@ -140,6 +140,29 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   ruled out as the mechanism (sent byte-exact, consumed by the firmware, no
   effect on the LLT).
   Record: `docs/jaguar3-tx-ring.md`.
+- **The TBTT hold time is zero unless a beacon is armed** (`init_edca_cfg`
+  writes the vendor's setup time alone; `StartBeacon` puts the vendor's hold
+  time for the bring-up bandwidth into `REG_TBTT_PROHIBIT` [19:8],
+  `disable_beacon_locked` zeroes it). The beacon function is on from bring-up
+  at the reset 100 TU, and with a hold time the MAC withholds every queue
+  for that long after each TBTT, beacon or none. An 8812CU flooding 48M at
+  zero gap, vendor word against zero, 78 pauses 102 ms apart each time with
+  the vendor word and none without:
+
+  | bring-up | vendor hold | pause | airtime lost | frames/s, before -> after |
+  |---|---|---|---|---|
+  | 20 MHz | 3.2 ms | 3.25-3.5 ms | 3.4% | 3000 -> 3080-3095 |
+  | 10 MHz | 6.4 ms | 6.5-7 ms | 6.8% | 1498 -> 1596 |
+  | 5 MHz | 12.8 ms | 13-13.75 ms | 13.2% | 713 -> 810 |
+
+  SDR throughput at MCS7/20 moved 50.3 -> 51.6 (ch 36) and 50.9 -> 52.5 Mbps
+  (ch 149) and not on a busy ch 6 (43.3 -> 42.7), one read each, with the
+  adapter on a USB 2 hub. With a beacon armed the register is what it was:
+  on the same 8812CU the payload-update cell at 20, 10 and 5 MHz bring-ups
+  (`NB_BW` on `tests/beacon_update_check.sh`; 30/30 updates and no beacon
+  lost each), five fine steers, and a hardware-beacon `timesync` master
+  (slaves locked at 0.3 and 1.8 us RMS) ran with the change. The 8822E and
+  the PCIe 8822CE ride the same code and are unmeasured.
 - **Data frames leave the HIGH queue.** The QSEL order, the queue ->
   endpoint map and its endpoint-count rule are `TxQueueMap.h`'s contract;
   the send-path split and the `DEVOURER_TX_EP` override are

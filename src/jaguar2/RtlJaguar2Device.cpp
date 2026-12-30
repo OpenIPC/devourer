@@ -2199,6 +2199,9 @@ bool RtlJaguar2Device::StartBeacon(const uint8_t *beacon, size_t len,
         _device.rtw_write8(0x0102, static_cast<uint8_t>((nt & ~0x03u) | 0x03u)) &&
         _device.rtw_write16(0x0554 /* REG_BCN_INTERVAL */,
                             static_cast<uint16_t>(interval_tu)) &&
+        /* The vendor's 3.2 ms TBTT hold time: the other queues stay off the
+         * air behind each beacon. Zero while no beacon is armed. */
+        _device.rtw_write8(0x0541 /* REG_TBTT_PROHIBIT+1 */, 0x64) &&
         _device.rtw_write8(0x0550 /* REG_BCN_CTRL */, (1u << 3) | (1u << 4));
     if (armed) {
       uint32_t txq = _device.rtw_read<uint32_t>(0x0420 /* REG_FWHW_TXQ_CTRL */);
@@ -2335,6 +2338,9 @@ bool RtlJaguar2Device::ReadPacketBuffer(int sel, uint32_t offset,
  * was refused (every write is still attempted). Caller holds _reg_mu. */
 bool RtlJaguar2Device::disable_beacon_locked() {
   bool ok = _device.rtw_write8(0x0550 /* REG_BCN_CTRL */, (1u << 4));
+  /* No beacon, no hold: with one, every later flood has a hole at each TBTT
+   * of whatever turns the beacon function back on. */
+  ok = _device.rtw_write8(0x0541 /* REG_TBTT_PROHIBIT+1 */, 0x00) && ok;
   uint32_t txq = _device.rtw_read<uint32_t>(0x0420 /* REG_FWHW_TXQ_CTRL */);
   ok = _device.rtw_write<uint32_t>(0x0420,
                                    txq & ~(1u << 22) /* BIT_EN_BCNQ_DL */) &&

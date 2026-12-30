@@ -3361,10 +3361,17 @@ bool RtlJaguar3Device::StartBeacon(const uint8_t *beacon, size_t len,
      * TSF % interval), then BCN_CTRL = EN_BCN_FUNCTION | DIS_TSF_UDT (rtw88
      * bcn_ctrl for AP/Ad-hoc). */
     uint8_t nt = _device.rtw_read8(0x0102 /* REG_CR+2 */);
+    /* The vendor's TBTT hold time for the bring-up bandwidth: the other
+     * queues stay off the air behind each beacon. Zero while none is armed. */
+    const uint32_t tbtt = _device.rtw_read<uint32_t>(0x0540 /* REG_TBTT_PROHIBIT */);
+    const uint32_t hold = jaguar3::HalmacJaguar3MacInit::tbtt_hold_for_setup(
+        static_cast<uint8_t>(tbtt & 0xFF));
+    _bcn_tbtt_setup = static_cast<uint8_t>(tbtt & 0xFF);
     armed =
         _device.rtw_write8(0x0102, static_cast<uint8_t>((nt & ~0x03u) | 0x03u)) &&
         _device.rtw_write16(0x0554 /* REG_BCN_INTERVAL */,
                             static_cast<uint16_t>(interval_tu)) &&
+        _device.rtw_write<uint32_t>(0x0540, (tbtt & ~0x000FFF00u) | (hold << 8)) &&
         _device.rtw_write8(0x0550 /* REG_BCN_CTRL */, (1u << 3) | (1u << 4));
     /* THE enable: BIT_EN_BCNQ_DL (BIT22) in REG_FWHW_TXQ_CTRL — rtw88 turns
      * beaconing on here (mac80211 BSS_CHANGED_BEACON_ENABLED: rtw_write32_set(
@@ -3432,6 +3439,13 @@ bool RtlJaguar3Device::UpdateBeaconPayload(const uint8_t *beacon, size_t len) {
  * was refused (every write is still attempted). Caller holds _reg_mu. */
 bool RtlJaguar3Device::disable_beacon_locked() {
   bool ok = _device.rtw_write8(0x0550 /* REG_BCN_CTRL */, (1u << 4));
+  /* No beacon, no hold: with one, every later flood has a hole at each TBTT
+   * of whatever turns the beacon function back on. Written from the setup
+   * time StartBeacon saw, not read back: a read that throws here would skip
+   * the rest of the disable. Zero means StartBeacon never got to the hold. */
+  if (_bcn_tbtt_setup != 0)
+    ok = _device.rtw_write<uint32_t>(0x0540 /* REG_TBTT_PROHIBIT */,
+                                     _bcn_tbtt_setup) && ok;
   uint32_t txq = _device.rtw_read<uint32_t>(0x0420 /* REG_FWHW_TXQ_CTRL */);
   ok = _device.rtw_write<uint32_t>(0x0420,
                                    txq & ~(1u << 22) /* BIT_EN_BCNQ_DL */) &&

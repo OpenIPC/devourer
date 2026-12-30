@@ -279,12 +279,12 @@ chip-specific traps. The ones this port paid for, current-state:
 
    | Start | On | Off |
    |---|---|---|
-   | untouched; tracking loads the factory code 15 | 5 of 5 | 8 of 8 |
+   | untouched; tracking loads the factory code 15 | 4 of 5 | 8 of 8 |
    | code 5 | 2 of 2 | 0 of 4 |
    | code 58 | 3 of 3 | 3 of 3 |
 
-   - It settled at 46 to 48 within a second and a half; one of the five had 97 %
-     in its last half second.
+   - It settled at 46 to 48 within a second and a half in all ten. The one
+     that does not count had 97 % in its last half second.
    - **Its factory code is worse for this pair than the untouched crystal:** a
      tail of 115 to 119 against 57 to 60. Before the tracker had the search
      here, a start after a real replug loaded the factory code and heard

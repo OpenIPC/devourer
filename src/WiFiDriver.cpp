@@ -544,14 +544,37 @@ std::unique_ptr<IRadio> WiFiDriver::CreateRadioSdio(
   const uint8_t chip_id = transport->read8(0x00fc);
   const devourer::SdioLinkInfo link = transport->sdio_info();
   if (rtl8733b::is_chip_id(chip_id)) {
+#if defined(DEVOURER_HAVE_8733B)
     _logger->info("Creating Rtl8733bDevice over SDIO ({}; {:04x}:{:04x}, "
                   "chip-id 0x{:02x})",
                   transport->path(), link.vendor, link.device, chip_id);
     return std::make_unique<Rtl8733bDevice>(
         RtlAdapter(std::move(transport), _logger, cfg), _logger, cfg);
+#else
+    _logger->error("RTL8733BS (chip-id 0x16) detected but support not "
+                   "compiled in (DEVOURER_8733B=OFF)");
+    return nullptr;
+#endif
+  }
+  if (chip_id == kChipId8821C) {
+#if defined(DEVOURER_HAVE_JAGUAR2_8821C)
+    _logger->info("Creating RtlJaguar2Device C8821C over SDIO ({}; "
+                  "{:04x}:{:04x}, chip-id 0x{:02x})",
+                  transport->path(), link.vendor, link.device, chip_id);
+    /* The 88xx parts take MAC registers through the indirect window in both
+     * power states. */
+    transport->set_mac_reg_indirect(true);
+    return std::make_unique<RtlJaguar2Device>(
+        RtlAdapter(std::move(transport), _logger, cfg), _logger,
+        jaguar2::ChipVariant::C8821C, cfg);
+#else
+    _logger->error("RTL8821CS (chip-id 0x09) detected but 8821C support not "
+                   "built (DEVOURER_JAGUAR2_8821C=OFF)");
+    return nullptr;
+#endif
   }
   _logger->error("SDIO function {:04x}:{:04x} at {} reports chip-id 0x{:02x}; "
-                 "only the RTL8733BS (0x16) has an SDIO HAL",
+                 "the RTL8733BS (0x16) and RTL8821CS (0x09) have an SDIO HAL",
                  link.vendor, link.device, transport->path(), chip_id);
   return nullptr;
 }

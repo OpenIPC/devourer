@@ -182,11 +182,70 @@ bool SdioTransport::indir_w(uint16_t reg, uint32_t val, unsigned size) {
   return ok;
 }
 
-/* ---- 16-bit register plane (reg_{r,w}{8,16,32}_sdio_8733b) ---- */
+uint32_t SdioTransport::indir53_r(uint16_t reg) {
+  std::lock_guard<std::mutex> lock(_indir_mu);
+  uint8_t cfg[4] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(reg >> 8),
+                    static_cast<uint8_t>((1u << 3) | (1u << 4)), 0};
+  if (!cmd53(kLocalIndirCfg, true, cfg, sizeof(cfg)))
+    return 0;
+  /* One read covers the status byte (cfg + 2) and the data dword (cfg + 4). */
+  uint8_t st[8] = {};
+  for (unsigned n = 50; n != 0; --n) {
+    if (!cmd53(kLocalIndirCfg + 2, false, st, sizeof(st)))
+      return 0;
+    if (st[0] & (1u << 4))
+      break;
+  }
+  if (!(st[0] & (1u << 4))) {
+    /* The window holds whatever the access before left there: 0, as for a
+     * failed transfer, not that. */
+    if (note_io_error() < 16)
+      _logger->error("SDIO: indirect read of 0x{:04x} never became ready",
+                     reg);
+    return 0;
+  }
+  return static_cast<uint32_t>(st[2]) | (static_cast<uint32_t>(st[3]) << 8) |
+         (static_cast<uint32_t>(st[4]) << 16) |
+         (static_cast<uint32_t>(st[5]) << 24);
+}
+
+bool SdioTransport::indir53_w(uint16_t reg, uint32_t val, unsigned size) {
+  std::lock_guard<std::mutex> lock(_indir_mu);
+  uint8_t data[4] = {static_cast<uint8_t>(val), static_cast<uint8_t>(val >> 8),
+                     static_cast<uint8_t>(val >> 16),
+                     static_cast<uint8_t>(val >> 24)};
+  const uint8_t size_bits = size == 1 ? 0 : (size == 2 ? 0x01 : 0x02);
+  uint8_t cfg[4] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(reg >> 8),
+                    static_cast<uint8_t>(size_bits | (1u << 2) | (1u << 4)), 0};
+  /* The cfg write is what commits the data window to the register: not
+   * after a data transfer that failed. */
+  if (!cmd53(kLocalIndirData, true, data, sizeof(data)))
+    return false;
+  if (!cmd53(kLocalIndirCfg, true, cfg, sizeof(cfg)))
+    return false;
+  uint8_t st = 0;
+  for (unsigned n = 50; n != 0; --n) {
+    st = cmd52_r(kLocalIndirCfg + 2);
+    if (st & (1u << 4))
+      break;
+  }
+  if (!(st & (1u << 4))) {
+    if (note_io_error() < 16)
+      _logger->error("SDIO: indirect write of 0x{:04x} never became ready",
+                     reg);
+    return false;
+  }
+  return true;
+}
+
+/* ---- 16-bit register plane (reg_{r,w}{8,16,32}_sdio_8733b; with
+ * set_mac_reg_indirect, reg_{r,w}{8,16,32}_sdio_8821c) ---- */
 
 uint8_t SdioTransport::read8(uint16_t reg) {
   if (!_mac_on.load())
     return indir_r8(reg);
+  if (_indir_always.load())
+    return static_cast<uint8_t>(indir53_r(reg));
   uint8_t v = 0;
   cmd53(sdio_addr::mac_reg(reg), false, &v, 1);
   return v;
@@ -195,6 +254,8 @@ uint8_t SdioTransport::read8(uint16_t reg) {
 bool SdioTransport::write8(uint16_t reg, uint8_t v) {
   if (!_mac_on.load())
     return indir_w(reg, v, 1);
+  if (_indir_always.load())
+    return indir53_w(reg, v, 1);
   return cmd52_w(sdio_addr::mac_reg(reg), v);
 }
 
@@ -203,6 +264,12 @@ uint16_t SdioTransport::read16(uint16_t reg) {
   if (!_mac_on.load()) {
     b[0] = indir_r8(reg);
     b[1] = indir_r8(static_cast<uint16_t>(reg + 1));
+  } else if (_indir_always.load()) {
+    if (reg & 1u)
+      return static_cast<uint16_t>(
+          (indir53_r(reg) & 0xffu) |
+          ((indir53_r(static_cast<uint16_t>(reg + 1)) & 0xffu) << 8));
+    return static_cast<uint16_t>(indir53_r(reg));
   } else if (reg & 1u) {
     cmd53(sdio_addr::mac_reg(reg), false, &b[0], 1);
     cmd53(sdio_addr::mac_reg(static_cast<uint16_t>(reg + 1)), false, &b[1], 1);
@@ -213,6 +280,18 @@ uint16_t SdioTransport::read16(uint16_t reg) {
 }
 
 bool SdioTransport::write16(uint16_t reg, uint16_t v) {
+  if (_indir_always.load()) {
+    const bool on = _mac_on.load();
+    if (!(reg & 1u))
+      return on ? indir53_w(reg, v, 2) : indir_w(reg, v, 2);
+    bool ok = true;
+    for (unsigned i = 0; i < 2; ++i) {
+      const uint16_t r = static_cast<uint16_t>(reg + i);
+      const uint8_t b = static_cast<uint8_t>(v >> (8 * i));
+      ok &= on ? indir53_w(r, b, 1) : indir_w(r, b, 1);
+    }
+    return ok;
+  }
   if (reg & 1u) {
     /* Unaligned: two direct CMD52 writes in either power state. */
     bool ok = cmd52_w(sdio_addr::mac_reg(reg), static_cast<uint8_t>(v));
@@ -231,6 +310,13 @@ uint32_t SdioTransport::read32(uint16_t reg) {
   if (!_mac_on.load()) {
     for (unsigned i = 0; i < 4; ++i)
       b[i] = indir_r8(static_cast<uint16_t>(reg + i));
+  } else if (_indir_always.load()) {
+    if (!(reg & 3u))
+      return indir53_r(reg);
+    uint32_t v = 0;
+    for (unsigned i = 0; i < 4; ++i)
+      v |= (indir53_r(static_cast<uint16_t>(reg + i)) & 0xffu) << (8 * i);
+    return v;
   } else if (reg & 3u) {
     for (unsigned i = 0; i < 4; ++i)
       cmd53(sdio_addr::mac_reg(static_cast<uint16_t>(reg + i)), false, &b[i],
@@ -244,6 +330,18 @@ uint32_t SdioTransport::read32(uint16_t reg) {
 }
 
 bool SdioTransport::write32(uint16_t reg, uint32_t v) {
+  if (_indir_always.load()) {
+    const bool on = _mac_on.load();
+    if (!(reg & 3u))
+      return on ? indir53_w(reg, v, 4) : indir_w(reg, v, 4);
+    bool ok = true;
+    for (unsigned i = 0; i < 4; ++i) {
+      const uint16_t r = static_cast<uint16_t>(reg + i);
+      const uint8_t b = static_cast<uint8_t>(v >> (8 * i));
+      ok &= on ? indir53_w(r, b, 1) : indir_w(r, b, 1);
+    }
+    return ok;
+  }
   if (reg & 3u) {
     bool ok = true;
     for (unsigned i = 0; i < 4; ++i)
@@ -259,6 +357,12 @@ bool SdioTransport::write32(uint16_t reg, uint32_t v) {
 }
 
 bool SdioTransport::write_bytes(uint16_t reg, const uint8_t *p, size_t n) {
+  if (_indir_always.load()) {
+    bool ok = true;
+    for (size_t i = 0; i < n; ++i)
+      ok &= write8(static_cast<uint16_t>(reg + i), p[i]);
+    return ok;
+  }
   if (!_mac_on.load()) {
     bool ok = true;
     for (size_t i = 0; i < n; ++i)

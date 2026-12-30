@@ -35,8 +35,8 @@ construction from the `SYS_CFG2` chip-id (Kestrel: PID-first):
   (bench-characterized TX+RX); the 8821A is excluded and falls back to
   20 MHz. See `docs/narrowband.md`.
 - **Jaguar2** (`src/jaguar2/`): RTL8822BU / RTL8812BU (chip-id `0x0a`) and
-  RTL8811CU / RTL8821CU (chip 8821C, chip-id `0x09`). A HalMAC + phydm
-  hybrid. RX + TX on 2.4/5 GHz at 20/40/80 MHz plus 5/10 MHz narrowband on
+  RTL8811CU / RTL8821CU (chip 8821C, chip-id `0x09`; the RTL8821CS is the
+  same die on SDIO). A HalMAC + phydm hybrid. RX + TX on 2.4/5 GHz at 20/40/80 MHz plus 5/10 MHz narrowband on
   both variants; 5 MHz at 5 GHz is CFO-limited.
 - **Jaguar3** (`src/jaguar3/`): rtl8822c (RTL8812CU/8822CU, chip-id `0x13`)
   and rtl8822e (RTL8812EU/8822EU, chip-id `0x17`). 5/10 MHz narrowband,
@@ -106,7 +106,8 @@ RTL8821C's similar name); RTL8822**B**U (Jaguar2) ≠ RTL8822**C**U (Jaguar3);
 the TP-Link TX50UH is RTL8832**C**U (8852C-family) despite lab lore calling it
 8832AU, while the TX20U **Nano** is RTL8852BU; RTL8733B**U** is USB,
 RTL8733B**S** is the same die on SDIO — both ride the RTL8733B HAL, the latter
-only in a `DEVOURER_SDIO` build. Full
+only in a `DEVOURER_SDIO` build; RTL8821C**S** is likewise the RTL8821CU's die
+on SDIO (Jaguar2). Full
 chip / bench-throughput table: README **Supported hardware**.
 
 **PCIe** (`DEVOURER_PCIE=ON`, Linux-only, default OFF): five parts ride their
@@ -175,7 +176,8 @@ FILE`, with FILE a huge page below 4 GiB, breaks each thing the checks look for
 on a made-up card. RTL8822CE and x86-64 only.
 
 **SDIO** (`DEVOURER_SDIO=ON`, Linux-only, default OFF): the RTL8733BS rides
-the RTL8733B HAL through `src/SdioTransport.{h,cpp}`. Linux has no generic
+the RTL8733B HAL and the RTL8821CS (`024c:c821`, chip-id `0x09`) the Jaguar2
+HAL through `src/SdioTransport.{h,cpp}`; the factory reads the chip-id. Linux has no generic
 userspace SDIO interface, so the caller-owned handle here is a misc device
 from the out-of-tree pass-through shim `kmod/devourer_sdio/` (CMD52, CMD53
 and the card interrupt, nothing chip-specific but the interrupt quench
@@ -185,11 +187,14 @@ bind|restore`, run on the SDIO host. Factory:
 logger))`; demos: `DEVOURER_SDIO_DEV=/dev/devourer_sdio0` on rxdemo and
 txdemo (neither touches libusb on that path — an SDIO host need not have a
 USB bus, and `libusb_init` fails outright on one that does not), and
-`rtl8733bprobe <stage> --sdio <dev>` validates the layers bottom-up. The
-transport adds three seam hooks any future SDIO part would use
+`rtl8733bprobe <stage> --sdio <dev>` validates the layers bottom-up (on the
+RTL8821CS only its `id` stage applies). The
+transport adds three seam hooks an SDIO part uses
 (`ITransport::set_mac_power`, the `*_wide` byte accessors taking the
-vendor's `0x1025xxxx`/`0x1026xxxx` address domains, `read_bytes_wide`); the
-bus-specific bring-up is in `src/rtl8733b/CLAUDE.md` "SDIO". The DUT is on a
+vendor's `0x1025xxxx`/`0x1026xxxx` address domains, `read_bytes_wide`), and
+`set_mac_reg_indirect` for the 88xx parts, whose MAC registers go through the
+indirect window with the MAC on as well; the bus-specific bring-up is in
+`src/rtl8733b/CLAUDE.md` "SDIO" and `src/jaguar2/CLAUDE.md` "SDIO". The DUT is on a
 different machine from the bench adapters, so the on-air harnesses
 (`tests/sdio_tx_onair.sh`, `tests/sdio_rx_onair.sh`,
 `tests/sdio_unclean_exit.sh`, `tests/sdio_bench_onair.sh` for the SDR
@@ -219,7 +224,8 @@ JAGUAR2_8821C / JAGUAR2_8822B / JAGUAR3_8822C / KESTREL_8852B /
 KESTREL_8852C) adds the
 vfio-pci transport +
 `pcieprobe`; OFF builds are byte-identical to before it existed.
-`DEVOURER_SDIO` (default OFF, Linux-only, requires `DEVOURER_8733B`) adds the
+`DEVOURER_SDIO` (default OFF, Linux-only, requires `DEVOURER_8733B` or
+`DEVOURER_JAGUAR2_8821C`) adds the
 SDIO transport and exports `DEVOURER_HAVE_SDIO`. Turning groups off drops their firmware
 blobs + PHY tables (an 8812AU-only `rxdemo` is ~1.6 MB vs ~6.3 MB all-on — the
 verbatim-vendored Kestrel halbb/halrf plane dominates the difference).

@@ -29,7 +29,8 @@ namespace {
  * steps. Each step is a byte read-modify-write, a byte poll, or a delay. The
  * 0x10A8..0x10AA writes are cut-C-only in halmac; production RTL8822BU is C-cut
  * (SYS_CFG1 cut field = 2), so they are included. */
-enum PwrCmd { PC_WRITE, PC_POLL, PC_DELAY, PC_END };
+/* The _SDIO commands address the SDIO-local block (HALMAC_PWR_ADDR_SDIO). */
+enum PwrCmd { PC_WRITE, PC_POLL, PC_DELAY, PC_END, PC_WRITE_SDIO, PC_POLL_SDIO };
 struct PwrCfg { uint16_t off; uint8_t cmd; uint8_t msk; uint8_t val; };
 constexpr uint8_t B(int n) { return static_cast<uint8_t>(1u << n); }
 
@@ -241,14 +242,79 @@ const PwrCfg kPwrOff8821cPcie[] = {
 };
 #endif /* DEVOURER_HAVE_PCIE */
 
+#if defined(DEVOURER_HAVE_SDIO)
+/* SDIO power sequences: the SDIO- and ALL-interface rows of
+ * card_en_flow_8821c / card_dis_flow_8821c (halmac_pwr_seq_8821c.c in the
+ * RTL8821CS drop). The local-block rows release and re-assert the bus
+ * suspend (0x86) and, at the end of card-disable, park the indirect window. */
+const PwrCfg kPwrOn8821cSdio[] = {
+    /* --- card-disable -> card-emulation --- */
+    {0x0086, PC_WRITE_SDIO, B(0), 0},
+    {0x0086, PC_POLL_SDIO, B(1), B(1)},
+    {0x0005, PC_WRITE, static_cast<uint8_t>(B(3) | B(4) | B(7)), 0},
+    /* --- card-emulation -> active --- */
+    {0x0020, PC_WRITE, B(0), B(0)},
+    {0, PC_DELAY, 0, 1},
+    {0x0000, PC_WRITE, B(5), 0},
+    {0x0005, PC_WRITE, static_cast<uint8_t>(B(4) | B(3) | B(2)), 0},
+    {0x0006, PC_POLL, B(1), B(1)},
+    {0x0006, PC_WRITE, B(0), B(0)},
+    {0x0005, PC_WRITE, B(7), 0},
+    {0x0005, PC_WRITE, static_cast<uint8_t>(B(4) | B(3)), 0},
+    {0x0005, PC_WRITE, B(0), B(0)},
+    {0x0005, PC_POLL, B(0), 0},
+    {0x0020, PC_WRITE, B(3), B(3)},
+    {0x007C, PC_WRITE, B(1), 0},
+    {0, PC_END, 0, 0},
+};
+const PwrCfg kPwrOff8821cSdio[] = {
+    /* --- active -> card-emulation --- */
+    {0x0093, PC_WRITE, 0xFF, 0xC4},
+    {0x001F, PC_WRITE, 0xFF, 0},
+    {0x0049, PC_WRITE, B(1), 0},
+    {0x0006, PC_WRITE, B(0), B(0)},
+    {0x0002, PC_WRITE, B(1), 0},
+    {0x0005, PC_WRITE, B(1), B(1)},
+    {0x0005, PC_POLL, B(1), 0},
+    {0x0020, PC_WRITE, B(3), 0},
+    {0x0000, PC_WRITE, B(5), B(5)},
+    /* --- card-emulation -> card-disable --- */
+    {0x0007, PC_WRITE, 0xFF, 0x20},
+    {0x0067, PC_WRITE, B(5), 0},
+    {0x0067, PC_WRITE, B(5), 0},
+    {0x0067, PC_WRITE, B(4), 0},
+    {0x004F, PC_WRITE, B(0), 0},
+    {0x0067, PC_WRITE, B(1), 0},
+    {0x0046, PC_WRITE, B(6), B(6)},
+    {0x0067, PC_WRITE, B(2), 0},
+    {0x0046, PC_WRITE, B(7), B(7)},
+    {0x0062, PC_WRITE, B(4), B(4)},
+    {0x0081, PC_WRITE, static_cast<uint8_t>(B(7) | B(6)), 0},
+    {0x0005, PC_WRITE, static_cast<uint8_t>(B(3) | B(4)), B(3)},
+    {0x0086, PC_WRITE_SDIO, B(0), B(0)},
+    {0x0086, PC_POLL_SDIO, B(1), 0},
+    {0x0044, PC_WRITE_SDIO, 0xFF, 0},
+    {0x0040, PC_WRITE_SDIO, 0xFF, 0x90},
+    {0x0041, PC_WRITE_SDIO, 0xFF, 0x00},
+    {0x0042, PC_WRITE_SDIO, 0xFF, 0x04},
+    {0, PC_END, 0, 0},
+};
+#endif /* DEVOURER_HAVE_SDIO */
+
 void run_pwr_seq(RtlAdapter &dev, const PwrCfg *seq, uint32_t poll_max,
                  bool poll_fatal) {
+  constexpr uint32_t kSdioLocal = 0x10250000u;
+  auto rd = [&](const PwrCfg *p) -> uint8_t {
+    return (p->cmd == PC_WRITE_SDIO || p->cmd == PC_POLL_SDIO)
+               ? dev.rtw_read8_wide(kSdioLocal | p->off)
+               : dev.rtw_read8(p->off);
+  };
   /* rtw88 rtw_pwr_cmd_polling PCIe quirk: a timed-out POLL step is retried
    * once after toggling BIT_PFM_WOWL in REG_SYS_PW_CTRL (0x04[3]) set->clear —
    * a known 8821CE cold-boot fixer. Applied on the PCIe backend only. */
   auto poll_once = [&](const PwrCfg *p) -> bool {
     uint32_t cnt = poll_max;
-    while ((dev.rtw_read8(p->off) & p->msk) != (p->val & p->msk)) {
+    while ((rd(p) & p->msk) != (p->val & p->msk)) {
       if (--cnt == 0)
         return false;
       std::this_thread::sleep_for(std::chrono::microseconds(10));
@@ -260,11 +326,15 @@ void run_pwr_seq(RtlAdapter &dev, const PwrCfg *seq, uint32_t poll_max,
       uint8_t v = dev.rtw_read8(p->off);
       v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
       dev.rtw_write8(p->off, v);
+    } else if (p->cmd == PC_WRITE_SDIO) {
+      uint8_t v = rd(p);
+      v = static_cast<uint8_t>((v & ~p->msk) | (p->val & p->msk));
+      dev.rtw_write8_wide(kSdioLocal | p->off, v);
     } else if (p->cmd == PC_DELAY) {
       std::this_thread::sleep_for(std::chrono::milliseconds(p->val));
     } else { /* PC_POLL */
       bool ok = poll_once(p);
-      if (!ok && !dev.is_usb()) {
+      if (!ok && !dev.is_usb() && !dev.is_sdio()) {
         uint8_t v = dev.rtw_read8(0x0004);
         dev.rtw_write8(0x0004, static_cast<uint8_t>(v | (1u << 3)));
         dev.rtw_write8(0x0004, static_cast<uint8_t>(v & ~(1u << 3)));
@@ -291,11 +361,44 @@ void HalJaguar2::power_off() {
     seq = _variant == ChipVariant::C8821C ? kPwrOff8821cPcie
                                           : kPwrOff8822bPcie;
 #endif
+#if defined(DEVOURER_HAVE_SDIO)
+  uint32_t himr = 0;
+  if (_device.is_sdio()) {
+    if (_variant != ChipVariant::C8821C)
+      throw std::runtime_error("Jaguar2: only the 8821C has an SDIO path");
+    seq = kPwrOff8821cSdio;
+    /* mac_pwr_switch_sdio_8821c: a firmware left running may hold the chip
+     * in its 32K state (toggle RPWM to wake it), the card interrupt is masked
+     * across the switch, and from here on registers answer by CMD52 only. */
+    constexpr uint32_t kHrpwm1 = 0x10250080u, kHimr = 0x10250014u;
+    if (_device.rtw_read16(0x0080) == 0xC078) {
+      const uint8_t rpwm = _device.rtw_read8_wide(kHrpwm1);
+      _device.rtw_write8_wide(kHrpwm1,
+                              static_cast<uint8_t>((rpwm ^ 0x80u) & 0x80u));
+    }
+    himr = _device.rtw_read32_wide(kHimr);
+    _device.rtw_write32_wide(kHimr, 0);
+    _device.set_mac_power(false);
+  }
+#endif
   run_pwr_seq(_device, seq, /*poll_max=*/2000, /*poll_fatal=*/false);
+#if defined(DEVOURER_HAVE_SDIO)
+  if (_device.is_sdio())
+    _device.rtw_write32_wide(0x10250014u, himr);
+#endif
   _logger->info("Jaguar2: power-off (card-disable) sequence applied");
 }
 
 void HalJaguar2::power_on() {
+  /* A session that was killed leaves the MAC on with firmware running; the
+   * card-disable below is what brings it back, so say when it was needed. */
+  if (_device.is_sdio()) {
+    const uint8_t cr = _device.rtw_read8(0x0100);
+    if (cr != 0xEA)
+      _logger->info("Jaguar2 SDIO: MAC found powered (CR=0x{:02x}), running "
+                    "card-disable first",
+                    cr);
+  }
   power_off(); /* reset from any prior (kernel-left active) state first */
   const PwrCfg *seq =
       _variant == ChipVariant::C8821C ? kPwrOn8821cUsb : kPwrOn8822bUsb;
@@ -304,7 +407,13 @@ void HalJaguar2::power_on() {
     seq = _variant == ChipVariant::C8821C ? kPwrOn8821cPcie
                                           : kPwrOn8822bPcie;
 #endif
+#if defined(DEVOURER_HAVE_SDIO)
+  if (_device.is_sdio())
+    seq = kPwrOn8821cSdio;
+#endif
   run_pwr_seq(_device, seq, /*poll_max=*/5000, /*poll_fatal=*/true);
+  /* The MAC answers direct register access from here (SDIO; no-op elsewhere). */
+  _device.set_mac_power(true);
   _logger->info("Jaguar2: power-on sequence complete (card active)");
 }
 
@@ -411,8 +520,10 @@ uint8_t HalJaguar2::efuse_logical_byte(uint16_t off) {
 bool HalJaguar2::perm_mac(uint8_t out[6]) {
   /* The EFUSE's per-interface section: USB keeps the MAC at logical 0x107
    * (EEPROM_MAC_ADDR_8822BU == _8821CU), the PCIe layout at 0xD0
-   * (rtw8821ce_efuse == rtw8822be_efuse). */
-  const uint16_t kMacOff = _device.is_usb() ? 0x107 : 0x00D0;
+   * (rtw8821ce_efuse == rtw8822be_efuse), SDIO at 0x11A
+   * (EEPROM_MAC_ADDR_8821CS). */
+  const uint16_t kMacOff =
+      _device.is_usb() ? 0x107 : (_device.is_sdio() ? 0x11A : 0x00D0);
   if (out == nullptr)
     return false;
   for (int i = 0; i < 6; ++i)
@@ -462,7 +573,16 @@ void HalJaguar2::bb_write(uint32_t addr, uint32_t value) {
   default: break;
   }
   _device.phy_set_bb_reg(static_cast<uint16_t>(addr), 0xFFFFFFFFu, value);
-  std::this_thread::sleep_for(std::chrono::microseconds(1));
+  table_write_settle();
+}
+
+/* The vendor's 1 us after a table write. On SDIO the write is several bus
+ * round trips, each longer than that, and a sleep is the wrong unit there: a
+ * kernel without high-resolution timers turns it into a scheduler tick, and
+ * the PHY tables are ~6000 writes (27 s of a bring-up on a Hi3519DV500). */
+void HalJaguar2::table_write_settle() {
+  if (!_device.is_sdio())
+    std::this_thread::sleep_for(std::chrono::microseconds(1));
 }
 
 void HalJaguar2::rf_write(uint8_t path, uint32_t addr, uint32_t value) {
@@ -476,7 +596,7 @@ void HalJaguar2::rf_write(uint8_t path, uint32_t addr, uint32_t value) {
   uint32_t data_and_addr =
       (((addr & 0xff) << 20) | (value & 0x000fffffu)) & 0x0fffffffu;
   _device.phy_set_bb_reg(lssi, 0xFFFFFFFFu, data_and_addr);
-  std::this_thread::sleep_for(std::chrono::microseconds(1));
+  table_write_settle();
 }
 
 void HalJaguar2::apply_bb_rf_agc_tables(uint8_t rfe_type,
@@ -988,6 +1108,20 @@ void HalJaguar2::bb_reset() {
  * primary_ch_idx 1(lower)/2(upper) -> ±2. 80 MHz: 1..4 -> +6/+2/-2/-6. (The
  * vendor's higher layer passes the central channel to
  * config_phydm_switch_channel_* and primary_ch_idx to switch_bandwidth.) */
+/* The baseband's sub-channel field (0x8ac[5:2], and the CCK bit 0xa00[4])
+ * takes the vendor's VHT_DATA_SC numbering, which is not the position order
+ * the API's primary_ch_idx uses: 20-in-80 UPPER 1, LOWER 2, UPPERST 3,
+ * LOWEST 4 (get_pri_ch_id), and for 40 MHz UPPER 1, LOWER 2. */
+uint8_t HalJaguar2::bb_sub_channel(uint8_t bw, uint8_t primary_ch_idx) {
+  if (bw == 1)
+    return primary_ch_idx == 1 ? 2 : primary_ch_idx == 2 ? 1 : 0;
+  if (bw == 2) {
+    static const uint8_t sc80[5] = {0, 4, 2, 1, 3};
+    return sc80[primary_ch_idx <= 4 ? primary_ch_idx : 0];
+  }
+  return 0;
+}
+
 uint8_t HalJaguar2::central_ch(uint8_t channel, uint8_t bw,
                                uint8_t primary_ch_idx) {
   if (bw == 1)
@@ -1133,9 +1267,10 @@ void HalJaguar2::set_channel_bw(uint8_t channel, uint8_t bw, uint8_t rfe_type,
     _nb_clock = v8ac & kNbClock;
     _nb_clock_kept = true;
   }
-  const uint8_t sub = static_cast<uint8_t>((primary_ch_idx & 0xf) << 2);
+  const uint8_t sc = bb_sub_channel(bw, primary_ch_idx);
+  const uint8_t sub = static_cast<uint8_t>((sc & 0xf) << 2);
   if (bw == 1) { /* 40 MHz */
-    bb_update(0x0a00, 1u << 4, primary_ch_idx == 1 ? 1 : 0);
+    bb_update(0x0a00, 1u << 4, sc == 1 ? 1 : 0);
     v8ac &= 0xFF3FF300;
     v8ac |= (sub | 0x1u); /* CHANNEL_WIDTH_40 = 1 */
     bb_update(0x08ac, 0xffffffff, v8ac, true);
@@ -2222,10 +2357,11 @@ void HalJaguar2::set_channel_bw_8821c(uint8_t channel, uint8_t bw,
   /* --- config_phydm_switch_bandwidth_8821c --- */
   rf18 = rf_read(0, 0x18);
   if (bw == 1) { /* 40 MHz */
-    _device.phy_set_bb_reg(0x0a00, (1u << 4), primary_ch_idx == 1 ? 1 : 0);
+    const uint8_t sc = bb_sub_channel(bw, primary_ch_idx);
+    _device.phy_set_bb_reg(0x0a00, (1u << 4), sc == 1 ? 1 : 0);
     uint32_t v8ac = _device.rtw_read32(0x08ac);
     v8ac &= 0xff3ff300;
-    v8ac |= (static_cast<uint32_t>((primary_ch_idx & 0xf) << 2) | 0x20020000u |
+    v8ac |= (static_cast<uint32_t>((sc & 0xf) << 2) | 0x20020000u |
              0x1u);
     _device.phy_set_bb_reg(0x08ac, 0xffffffff, v8ac);
     _device.phy_set_bb_reg(0x08c4, (1u << 30), 0x1);
@@ -2234,7 +2370,9 @@ void HalJaguar2::set_channel_bw_8821c(uint8_t channel, uint8_t bw,
   } else if (bw == 2) { /* 80 MHz */
     uint32_t v8ac = _device.rtw_read32(0x08ac);
     v8ac &= 0xfcffcf00;
-    v8ac |= (static_cast<uint32_t>((primary_ch_idx & 0xf) << 2) | 0x40040000u |
+    v8ac |= (static_cast<uint32_t>((bb_sub_channel(bw, primary_ch_idx) & 0xf)
+                                   << 2) |
+             0x40040000u |
              0x2u);
     _device.phy_set_bb_reg(0x08ac, 0xffffffff, v8ac);
     _device.phy_set_bb_reg(0x08c4, (1u << 30), 0x1);

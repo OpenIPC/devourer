@@ -184,6 +184,19 @@ Jaguar1 (shared `PhyTableLoader`).
   receives with it. Not measured: 40 MHz on 2.4G, the `FastRetune` and
   `fast_bw` paths into this state, TX after it. The 8821C writes its CCK
   block at every width (`set_channel_bw_8821c`).
+- **The baseband's sub-channel field takes the vendor's numbering, not the
+  primary's position** (`bb_sub_channel`; `0x8ac[5:2]` and the CCK bit
+  `0xa00[4]`, both dies). The API's `primary_ch_idx` counts positions
+  (40 MHz 1 lower / 2 upper, 80 MHz 1..4 lowest..highest) and `central_ch`
+  uses it that way; the field wants `VHT_DATA_SC` (20-in-80 UPPER 1, LOWER 2,
+  UPPERST 3, LOWEST 4; in 40 UPPER 1, LOWER 2). A receiver given the wrong
+  value decodes frames as wide as its channel and few narrower ones on the
+  primary: with the position in the field an 8812BU (T3U) on ch 36 takes 0
+  of 2000 6M frames at 80 MHz and 458 at 40 MHz while VHT MCS7/80 reads
+  1944; with the translation 1947 and 1892 (the RTL8821CS: the SDIO table
+  below). Only the lowest primary (ChannelOffset 1) was run, 5 GHz only, one unit a
+  die; 40 MHz on 2.4 GHz and the upper primaries are unmeasured.
+  `tests/jaguar2_wide_sdio_selftest.cpp`.
 - 5 MHz at 5 GHz is CFO-limited: subcarrier spacing shrinks 4× and a
   far-offset TX/RX crystal pair syncs bimodally per bring-up — at 2.4 GHz
   the same pair is stable (`tests/narrowband_cross_rx.sh` header).
@@ -352,6 +365,69 @@ Jaguar1 (shared `PhyTableLoader`).
   on such a port, by the same shared check), two switched or plugged in at the
   same time (with another 8812BU idle at USB 3 the right one was found, once),
   Windows and macOS.
+
+## SDIO (RTL8821CS)
+
+The 8821C die on SDIO (`024c:c821`), through `SdioTransport` and the
+`devourer_sdio` shim; `CreateRadioSdio` reads chip-id `0x09` and builds this
+HAL with `ChipVariant::C8821C`. Vendor source: `reference/rtl8821cs`
+(`halmac_sdio_88xx.c`, `halmac_8821c/halmac_sdio_8821c.c`,
+`hal/rtl8821c/sdio/`). What the bus changes, each gated on `is_sdio()`:
+
+- **Register access is the 88xx shape, not the 8733BS's.** MAC registers go
+  through the SDIO-local indirect window (`0x10250040` / `0x10250044`) with
+  the MAC on as well (`set_mac_reg_indirect`, the vendor's default
+  `io_indir_flag`): CMD52 form while the MAC is off, CMD53 form once it is on,
+  byte by byte for an unaligned 16/32-bit access.
+- **Power**: `kPwrOn/Off8821cSdio`, the vendor's SDIO and ALL rows, including
+  rows on the SDIO-local block (`PC_WRITE_SDIO` / `PC_POLL_SDIO`); the bus
+  leaves suspend before the first power-on (`pre_init_system_cfg`), and
+  `power_off` zeroes HIMR around the sequence. `Stop()` leaves the chip up as
+  on USB; the destructor powers it down.
+- **Queues**: the PCIe map and pages (VO/VI -> NQ, BE/BK -> LQ, MGMT -> EXQ,
+  HI/BCN/CMD -> HQ; 16/16/16/14 + 1). `init_sdio_cfg` replaces
+  `init_usb_cfg`. H2C packets and the reserved page ride the HIGH FIFO.
+- **TX admission** (`SdioTxGate8821c.h`, under `_sdio_tx_mu` in
+  `send_packet`): a host-side shadow of the chip's free pages and OQT
+  entries, re-read when a frame does not fit. A frame that still does not
+  fit after the wait is refused, not sent.
+- **EFUSE MAC** at logical `0x11A`.
+- **The settle sleep after each BB/RF table write is skipped**
+  (`table_write_settle`). A kernel without high-resolution timers rounds
+  1 us up to a tick: 27 s of bring-up on the lab board against 1-2 s
+  without, and each write is a bus round trip already.
+
+Measured on one BL-M8821CS1 (cut 4, rfe_type 2) in a Hi3519DV500 board's SD
+slot (3.3 V, 50 MHz), 2000 frames a cell, near field:
+
+| | ch 36 | ch 6 |
+|---|---|---|
+| RX from an 8832CU, 6M / MCS7/20 | 95-98% / 95-96% | 99% / 95% (1M 96%) |
+| RX MCS7/40, VHT MCS7/80 (6M on the primary) | 97% (98%), 97% (98%) | — |
+| RX 6M at 10 / 5 MHz | 98% / 100% | — |
+| TX 6M / MCS7/20 to an 8832CU, an 8812CU | 100% / 100%, 94% / 93% | 95% / 77%, 72% / 56% |
+| TX MCS7/40, VHT MCS7/80, VHT MCS9/80 | 97%, 98%, 97% (8812CU 90-94%) | — |
+
+Ch 6 was a busy channel and is one run; the 1M cell there read 100% / 80%.
+A 20,000-frame zero-gap flood (6M, MCS7/20, VHT MCS9/80): no failed
+submission, 98.4-98.7% at the 8832CU, 93-94% at the 8812CU. A session
+killed while idle, while flooding, and at eight points of the bring-up
+(`tests/sdio_unclean_exit.sh`): the next one logs `MAC found powered`, runs
+card-disable first and delivers inside the clean sessions' band.
+TX at 10 / 5 MHz on ch 36 (two reps): 6M 94% / 96% at the 8832CU and 60% /
+76% at the 8812CU; MCS7 76% / 0.1% and 41% / 61%. The two witnesses disagree
+on MCS7 at 5 MHz, so that cell says nothing about the transmitter yet (5 MHz
+at 5 GHz is CFO-limited, above). SDR channel occupancy times PHY rate,
+MCS7/20 at zero gap (`tests/sdio_bench_onair.sh`, three reps): 54.7-55.7
+Mbps on ch 6, 53.2-53.7 on ch 36, with the channel already 17% / 22%
+occupied while the DUT was silent. The SDR cannot tell transmitters apart,
+so these are ceilings on what the DUT aired, not its throughput. Ch 149 was not flooded:
+the 8733BS doing that reset this board (`docs/rtl8733b.md`).
+
+Not run on this bus: the vendor driver as a control (the board has no
+module for it), beacon / TSF, the firmware channel switch, CCX and TX
+reports, `SetAckResponder`, A-MPDU, Bluetooth coexistence with the BT half
+active, a second unit, a UHS (1.8 V) slot.
 
 ## TX power
 

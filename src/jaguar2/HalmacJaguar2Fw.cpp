@@ -291,7 +291,11 @@ bool HalmacJaguar2Fw::send_fw_page(uint16_t pg_addr, const uint8_t *chunk,
    * data but does not always signal bulk completion the way libusb expects,
    * returning a timeout with the full byte count transferred; that is fine, so
    * long as every byte went out we proceed to poll bcn-valid. */
-  int got = _device.bulk_send_sync_ep(_device.first_bulk_out_ep(), frame.data(),
+  /* SDIO: reserved pages are written to the HIGH TX FIFO (device id 4). */
+  int got = _device.bulk_send_sync_ep(_device.is_sdio()
+                                          ? uint8_t{4}
+                                          : _device.first_bulk_out_ep(),
+                                      frame.data(),
                                       static_cast<int>(frame.size()), 1000);
   bool sent = (got == static_cast<int>(frame.size()));
   bool status = sent;

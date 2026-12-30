@@ -1608,17 +1608,21 @@ int main(int argc, char **argv) {
       sch = std::atoi(ch_env);
     ChannelWidth_t swidth = CHANNEL_WIDTH_20;
     uint8_t soff = 0;
+    /* The widths any SDIO part takes; the backend refuses what its chip
+     * does not have (80 MHz and 5 MHz on the RTL8733BS). */
     if (const char *bw_env = std::getenv("DEVOURER_BW")) {
-      if (std::atoi(bw_env) == 40) {
-        swidth = CHANNEL_WIDTH_40;
+      const int bw = std::atoi(bw_env);
+      if (bw == 40 || bw == 80) {
+        swidth = bw == 40 ? CHANNEL_WIDTH_40 : CHANNEL_WIDTH_80;
         soff = 1;
         if (const char *off_env = std::getenv("DEVOURER_CHOFFSET"))
           soff = static_cast<uint8_t>(std::atoi(off_env));
       }
     }
     if (const char *nb = std::getenv("DEVOURER_NB_BW")) {
-      if (std::atoi(nb) == 10) {
-        swidth = CHANNEL_WIDTH_10;
+      const int mhz = std::atoi(nb);
+      if (mhz == 5 || mhz == 10) {
+        swidth = mhz == 5 ? CHANNEL_WIDTH_5 : CHANNEL_WIDTH_10;
         soff = 0;
       }
     }

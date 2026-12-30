@@ -1,6 +1,6 @@
 #!/bin/sh
-# sdio_shim_bind.sh — move the RTL8733BS SDIO function between the vendor
-# kernel driver and the devourer_sdio pass-through shim. Runs ON the SDIO host
+# sdio_shim_bind.sh — move an SDIO function the shim knows (RTL8733BS
+# 024c:b733, RTL8821CS 024c:c821) between the vendor kernel driver and the devourer_sdio pass-through shim. Runs ON the SDIO host
 # (the embedded board), so it is plain POSIX sh for busybox.
 #
 #   sdio_shim_bind.sh bind  /tmp/devourer_sdio.ko   # vendor driver -> shim
@@ -9,32 +9,51 @@
 #
 # bind stops the station that owns wlan0, unloads the vendor module (two SDIO
 # drivers cannot hold one function, and the vendor module claims the same
-# 024c:b733 id) and loads the shim, which creates /dev/devourer_sdioN.
+# id) and loads the shim, which creates /dev/devourer_sdioN.
 # restore reverses it and hands the vendor interface back to the board's own
 # network scripts (ifup), which are what re-associate the station.
 #
 # The vendor module is found by its SDIO driver name, not by the .ko name:
-# they differ (8733bs.ko registers the driver "rtl8733bs").
+# they differ (8733bs.ko registers the driver "rtl8733bs"). Both follow the
+# function found; SDIO_VENDOR_DRV / SDIO_VENDOR_MOD override them. A board
+# whose firmware carries no vendor module for the part (bind then has nothing
+# to unload) can only be given back with a module of its own.
 set -eu
 
-VENDOR_DRV="${SDIO_VENDOR_DRV:-rtl8733bs}"
-VENDOR_MOD="${SDIO_VENDOR_MOD:-8733bs}"
 VENDOR_IF="${SDIO_VENDOR_IF:-wlan0}"
 SHIM_MOD=devourer_sdio
-SDIO_ID="024C:B733"
+SDIO_IDS="024C:B733 024C:C821"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
 
+# The one supported function of this host. With two, loading and unloading
+# a module would act on both while the script looks at one: refused.
 find_func() {
+  found=""
   for d in /sys/bus/sdio/devices/*; do
     [ -r "$d/uevent" ] || continue
-    if grep -q "SDIO_ID=$SDIO_ID" "$d/uevent"; then
-      echo "$d"
-      return 0
-    fi
+    for id in $SDIO_IDS; do
+      if grep -q "SDIO_ID=$id" "$d/uevent"; then
+        [ -z "$found" ] ||
+          die "more than one supported SDIO function ($found, $d)"
+        found="$d"
+      fi
+    done
   done
-  return 1
+  [ -n "$found" ] || return 1
+  echo "$found"
+}
+
+# The vendor driver and module names of the function at $1.
+set_vendor() {
+  if grep -q "SDIO_ID=024C:C821" "$1/uevent"; then
+    VENDOR_DRV="${SDIO_VENDOR_DRV:-rtl8821cs}"
+    VENDOR_MOD="${SDIO_VENDOR_MOD:-8821cs}"
+  else
+    VENDOR_DRV="${SDIO_VENDOR_DRV:-rtl8733bs}"
+    VENDOR_MOD="${SDIO_VENDOR_MOD:-8733bs}"
+  fi
 }
 
 current_driver() {
@@ -48,7 +67,7 @@ current_driver() {
 loaded() { grep -q "^$1 " /proc/modules; }
 
 status() {
-  FUNC="$(find_func)" || die "no SDIO function $SDIO_ID on this host"
+  FUNC="$(find_func)" || die "no SDIO function ($SDIO_IDS) on this host"
   echo "function: $FUNC"
   echo "driver:   $(current_driver "$FUNC")"
   ls /dev/devourer_sdio* 2>/dev/null || echo "shim dev: none"
@@ -90,7 +109,8 @@ status)
 bind)
   KO="${2:?usage: $0 bind <path/to/devourer_sdio.ko>}"
   [ -r "$KO" ] || die "no module at $KO"
-  FUNC="$(find_func)" || die "no SDIO function $SDIO_ID on this host"
+  FUNC="$(find_func)" || die "no SDIO function ($SDIO_IDS) on this host"
+  set_vendor "$FUNC"
   if [ "$(current_driver "$FUNC")" = "$SHIM_MOD" ]; then
     echo "already bound to $SHIM_MOD"
     status
@@ -115,7 +135,8 @@ bind)
   status
   ;;
 restore)
-  FUNC="$(find_func)" || die "no SDIO function $SDIO_ID on this host"
+  FUNC="$(find_func)" || die "no SDIO function ($SDIO_IDS) on this host"
+  set_vendor "$FUNC"
   if loaded "$SHIM_MOD"; then
     rmmod "$SHIM_MOD" || die "cannot unload $SHIM_MOD (device still open?)"
   fi

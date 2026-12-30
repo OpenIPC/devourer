@@ -1,7 +1,7 @@
 #pragma once
 
 /* SdioTransport — userspace transport for Realtek HALMAC parts on SDIO
- * (RTL8733BS on the RTL8733B HAL).
+ * (RTL8733BS on the RTL8733B HAL, RTL8821CS on the Jaguar2 HAL).
  *
  * The caller owns the SDIO function, mirroring "the caller owns libusb / vfio":
  * Linux has no generic userspace SDIO interface, so the function must be bound
@@ -115,6 +115,12 @@ public:
   bool write8_wide(uint32_t addr, uint8_t v) override;
   bool read_bytes_wide(uint32_t addr, uint8_t *p, size_t n) override;
   void set_mac_power(bool on) override { _mac_on.store(on); }
+  /* MAC registers through the indirect window in both power states, as the
+   * 88xx parts want them (reg_{r,w}*_sdio_8821c with io_indir_flag set, the
+   * vendor's default): CMD52 with the MAC off, CMD53 with it on. The factory
+   * sets it from the chip-id; off is the 87xx shape (direct CMD53 once the
+   * MAC is on). */
+  void set_mac_reg_indirect(bool on) { _indir_always.store(on); }
   uint64_t ctrl_xfers() const override { return _xfers.load(); }
   uint64_t io_errors() const override { return _io_errors.load(); }
   uint64_t io_errors_thread() const override;
@@ -148,12 +154,17 @@ private:
    * w_indir_cmd52_87xx). `size` is 1, 2 or 4 for the write. */
   uint8_t indir_r8(uint16_t reg);
   bool indir_w(uint16_t reg, uint32_t val, unsigned size);
+  /* The same window by CMD53 (r_indir_cmd53_88xx / w_indir_cmd53_88xx):
+   * the read returns the dword at `reg`, the write takes 1, 2 or 4 bytes. */
+  uint32_t indir53_r(uint16_t reg);
+  bool indir53_w(uint16_t reg, uint32_t val, unsigned size);
 
   int _fd;
   std::string _path;
   Logger_t _logger;
   SdioLinkInfo _info;
   std::atomic<bool> _mac_on{false};
+  std::atomic<bool> _indir_always{false};
   std::atomic<uint64_t> _xfers{0};
   std::mutex _indir_mu; /* the indirect window is a multi-step sequence */
   unsigned _rx_max_wait_us = 0;

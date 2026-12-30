@@ -224,6 +224,8 @@ jobs:
             flags: "-DDEVOURER_PCIE=ON -DDEVOURER_MT7921=ON"
           - name: sdio+8733b-only
             flags: "-DDEVOURER_SDIO=ON -DDEVOURER_JAGUAR1=OFF -DDEVOURER_8814=OFF -DDEVOURER_JAGUAR2_8822B=OFF -DDEVOURER_JAGUAR2_8821C=OFF -DDEVOURER_JAGUAR3_8822C=OFF -DDEVOURER_JAGUAR3_8822E=OFF -DDEVOURER_KESTREL_8852B=OFF -DDEVOURER_KESTREL_8852C=OFF"
+          - name: sdio+8821c-only
+            flags: "-DDEVOURER_SDIO=ON -DDEVOURER_JAGUAR1=OFF -DDEVOURER_8814=OFF -DDEVOURER_JAGUAR2_8822B=OFF -DDEVOURER_JAGUAR3_8822C=OFF -DDEVOURER_JAGUAR3_8822E=OFF -DDEVOURER_KESTREL_8852B=OFF -DDEVOURER_KESTREL_8852C=OFF -DDEVOURER_8733B=OFF"
           - name: sdio+pcie+all
             flags: "-DDEVOURER_SDIO=ON -DDEVOURER_PCIE=ON -DDEVOURER_MT7921=ON"
           # Jaguar1 stays ON because it has to: MT7612U is deliberately not
@@ -333,11 +335,12 @@ jobs:
           fi
           grep -q "DEVOURER_PCIE=ON requires" err.log
 
-      - name: Reject "SDIO without the RTL8733B"
+      - name: Reject "SDIO without an SDIO part"
         run: |
           if cmake -B build-sdio-bad -DDEVOURER_SDIO=ON -DDEVOURER_8733B=OFF \
+                -DDEVOURER_JAGUAR2_8821C=OFF \
                 -S "${{ github.workspace }}" 2>err.log; then
-            echo "ERROR: configure should have failed (SDIO without the RTL8733B)"; cat err.log; exit 1
+            echo "ERROR: configure should have failed (SDIO without an SDIO part)"; cat err.log; exit 1
           fi
           grep -q "DEVOURER_SDIO=ON requires" err.log
 

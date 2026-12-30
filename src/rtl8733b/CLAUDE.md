@@ -288,9 +288,9 @@ devourer in the same acknowledged shape and frame length (`AP_HT=1` for
 an HT rate). On the same queue the two are level. Devourer's default is
 not the vendor's queue: a station's data rides best-effort with its TXOP,
 injected data rides MGMT unless `data_on_be` is set. MGMT is the right
-default all the same — unacknowledged or contended, best-effort's
-exponential backoff costs far more than the TXOP gives (tables in
-`docs/rtl8733b.md`).
+default all the same — unacknowledged, best-effort's exponential backoff
+costs far more than the TXOP gives; contended, three runs did not tell
+the two queues apart (tables in `docs/rtl8733b.md`).
 
 **The TBTT hold time is zero unless a beacon is armed** (`init_edca`,
 `disable_beacon_locked`). The beacon function stays on for the TSF, and
@@ -298,8 +298,10 @@ with the vendor's 3.2 ms hold the MAC withholds every queue for that long
 after each TBTT of the idle 100 TU timer: a hole in every flood, a few
 percent of airtime, on both buses and both queues. `StartBeacon` writes
 its own hold. The vendor's associated station runs the vendor word
-without the hole; why is not known. The same hole was seen on an
-RTL8812BU (Jaguar2), which this change does not touch. Monitor-mode figures still have no vendor counterpart.
+without the hole, and not because of a register: the station's values put
+onto devourer one at a time leave the hole in (list in
+`docs/rtl8733b.md`), so it is state the vendor's firmware holds for an
+associated station. Monitor-mode figures still have no vendor counterpart.
 
 Bus timing against that USB module, same board (`tests/sdio_usb_timing.sh`;
 the figures are the table in `docs/timing-accuracy.md` "One die on USB and

@@ -19,9 +19,11 @@ OUT=${OUT:-/tmp/beacon_update}
 CELLS=${CELLS:-"j1-8812au:0x0bda:0x8812 j2-8812bu:0x2357:0x012d j3-8822cu:0x0bda:0xc812"}
 
 # -f, not -x: the comm name truncates at 15 chars ("beacon_update_p"), so an
-# exact-name pkill never matches. Killed TX probes leave the chip beaconing
+# exact-name pkill never matches. Anchored at the start of the command line,
+# so it matches the probe itself and not a shell (or the sudo around it)
+# whose arguments merely name it. Killed TX probes leave the chip beaconing
 # (no StopBeacon ran) — witness cells only, TX cells run to completion.
-cleanup(){ sudo pkill -9 -f 'build/beacon_update_probe' 2>/dev/null; return 0; }
+cleanup(){ sudo pkill -9 -f '^\./build/beacon_update_probe' 2>/dev/null; return 0; }
 trap cleanup EXIT
 mkdir -p "$OUT"
 

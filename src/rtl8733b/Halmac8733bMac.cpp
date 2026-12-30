@@ -683,7 +683,8 @@ void Halmac8733bMac::init_edca() {
    * time the MAC withholds every queue for that long after each TBTT whether
    * or not a beacon is loaded: a 3.5 ms hole in a flood every 102.4 ms. The
    * vendor's associated station runs the same word and does not show the
-   * hole; what exempts it was not found. StartBeacon sets its own hold. */
+   * hole; no register value of that station takes it away here.
+   * StartBeacon sets its own hold. */
   _device.rtw_write32(kRegTbttProhibit, 0x00000004);
   _device.rtw_write8(kRegDriverEarlyInt, 0x04);
   _device.rtw_write8(kRegBcnCtrl + 1, 0x10);

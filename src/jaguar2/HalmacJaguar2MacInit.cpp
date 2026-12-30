@@ -175,11 +175,10 @@ constexpr uint16_t WLAN_VO_TXOP_LIMIT = 0x186;
 constexpr uint16_t WLAN_VI_TXOP_LIMIT = 0x3BC;
 constexpr uint32_t WLAN_NAV_CFG      = 0x05u | (0x1Bu << 16);
 constexpr uint16_t WLAN_RX_TSF_CFG   = 0x30 | (0x30u << 8);
-/* TBTT prohibit: the vendor's 128 us setup time and NO hold time, where the
- * vendor writes 0x64 (3.2 ms). The beacon function is on from init_edca_cfg
- * (the TSF runs on it) at the reset interval of 100 TU, and with a hold time
- * the MAC withholds every queue for that long after each TBTT whether or not
- * a beacon is loaded: a 3.5 ms hole in a flood every 102.4 ms. StartBeacon
+/* TBTT prohibit: a 128 us setup time and a hold time of zero. The beacon
+ * function is on from init_edca_cfg (the TSF runs on it) at the reset
+ * interval of 100 TU, and with a hold time the MAC withholds every queue for
+ * that long after each TBTT whether or not a beacon is loaded. StartBeacon
  * sets the hold time for as long as a beacon is armed. */
 constexpr uint32_t WLAN_TBTT_TIME    = 0x04u;
 constexpr uint8_t  WLAN_DRV_EARLY_INT = 0x04;

@@ -803,11 +803,12 @@ uint16_t HalmacJaguar3MacInit::tbtt_hold_for_setup(uint8_t setup) {
   return (WLAN_TBTT_TIME >> 8) & 0xFFF;
 }
 
-/* init_edca_cfg_8822c, except REG_TBTT_PROHIBIT: the vendor's setup time and
- * NO hold time. The beacon function goes on below (the TSF runs on it) at
- * the reset interval of 100 TU, and with a hold time the MAC withholds every
- * queue for that long after each TBTT whether or not a beacon is loaded: a
- * 3.5 ms hole in a 20 MHz flood every 102.4 ms. */
+/* EDCA, slot and TBTT timing for the bring-up bandwidth. REG_TBTT_PROHIBIT
+ * gets the setup time alone, hold time zero: the beacon function goes on
+ * below (the TSF runs on it) at the reset interval of 100 TU, and with a
+ * hold time the MAC withholds every queue for that long after each TBTT
+ * whether or not a beacon is loaded. StartBeacon sets the hold time while a
+ * beacon is armed. */
 void HalmacJaguar3MacInit::init_edca_cfg(ChannelWidth_t bw) {
   if (is_5m(bw)) {
     _device.rtw_write8(REG_SLOT, WLAN_SLOT_TIME_5M);

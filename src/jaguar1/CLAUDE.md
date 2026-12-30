@@ -50,10 +50,10 @@ methods), `RadioManagementModule` (channel/BW/TX power, up to 4 RF paths),
 - **No idle TBTT hole here.** The bring-up leaves the beacon function off
   (`_InitBeaconParameters_8812A` writes `DIS_TSF_UDT` alone), so the 3.2 ms
   hold time it also writes has no TBTT to act on: an 8812AU flooding 48M at
-  zero gap showed no periodic pause (3081-3085 frames/s at a witness), where
-  Jaguar2, Jaguar3 and the RTL8733B, which bring the function up, each had a
-  3.5 ms one every 102 ms until their hold time was zeroed. One unit; the
-  8814A and 8821A were not run.
+  zero gap showed no periodic pause (3081-3085 frames/s at a witness). The
+  generations that bring the function up had one; their notes carry it
+  (`src/jaguar2/CLAUDE.md`, `src/jaguar3/CLAUDE.md`,
+  `src/rtl8733b/CLAUDE.md`). One unit; the 8814A and 8821A were not run.
 
 ## Monitor RX filters
 

@@ -157,8 +157,12 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
 
   SDR throughput at MCS7/20 moved 50.3 -> 51.6 (ch 36) and 50.9 -> 52.5 Mbps
   (ch 149) and not on a busy ch 6 (43.3 -> 42.7), one read each, with the
-  adapter on a USB 2 hub. With a beacon armed the register is what it was.
-  The 8822E and the PCIe 8822CE ride the same code and are unmeasured.
+  adapter on a USB 2 hub. With a beacon armed the register is what it was:
+  on the same 8812CU the payload-update cell at 20, 10 and 5 MHz bring-ups
+  (`NB_BW` on `tests/beacon_update_check.sh`; 30/30 updates and no beacon
+  lost each), five fine steers, and a hardware-beacon `timesync` master
+  (slaves locked at 0.3 and 1.8 us RMS) ran with the change. The 8822E and
+  the PCIe 8822CE ride the same code and are unmeasured.
 - **Data frames leave the HIGH queue.** The QSEL order, the queue ->
   endpoint map and its endpoint-count rule are `TxQueueMap.h`'s contract;
   the send-path split and the `DEVOURER_TX_EP` override are

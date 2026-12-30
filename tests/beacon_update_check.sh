@@ -8,6 +8,7 @@
 #
 #   bash tests/beacon_update_check.sh
 #   CELLS="j2-8812bu:0x2357:0x012d" N_UPDATES=50 bash tests/beacon_update_check.sh
+#   NB_BW=10 ... (or 5) brings both ends up narrowband.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -40,11 +41,11 @@ for cell in $CELLS; do
   echo
   echo "==== cell $name (TX $vid:$pid, ch$CH, $N_UPDATES updates x $K_INTERVALS intervals) ===="
   cleanup; sleep 1
-  sudo env MODE=rx DEVOURER_VID=$WIT_VID DEVOURER_PID=$WIT_PID DEVOURER_CHANNEL=$CH \
+  sudo env MODE=rx NB_BW=${NB_BW:-} DEVOURER_VID=$WIT_VID DEVOURER_PID=$WIT_PID DEVOURER_CHANNEL=$CH \
       DEVOURER_LOG_LEVEL=warn \
       ./build/beacon_update_probe $((TX_SECS + 10)) >"$OUT/wit_$name.jsonl" 2>"$OUT/wit_$name.err" &
   sleep 6   # witness bring-up
-  sudo env DEVOURER_VID=$vid DEVOURER_PID=$pid DEVOURER_CHANNEL=$CH \
+  sudo env NB_BW=${NB_BW:-} DEVOURER_VID=$vid DEVOURER_PID=$pid DEVOURER_CHANNEL=$CH \
       DEVOURER_LOG_LEVEL=warn \
       ./build/beacon_update_probe "$N_UPDATES" "$K_INTERVALS" \
       >"$OUT/tx_$name.jsonl" 2>"$OUT/tx_$name.err"

@@ -581,6 +581,9 @@ private:
    * steer moves the grid by its applied shift without moving the TSF, so the
    * coarse path's TBTT phase-alignment must subtract it. Guarded by _reg_mu. */
   int64_t _tbtt_off_us = 0;
+  /* REG_TBTT_PROHIBIT's setup-time byte as StartBeacon last read it; the
+   * beacon's stop writes it back alone (hold time zero). 0 = never read. */
+  uint8_t _bcn_tbtt_setup = 0;
   /* StartRxLoop stop request (StopRxLoop). */
   volatile bool _rx_stop = false;
 

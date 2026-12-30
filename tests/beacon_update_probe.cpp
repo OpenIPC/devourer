@@ -126,6 +126,11 @@ int main(int argc, char** argv) {
   uint8_t ch = 36;
   if (const char* c = std::getenv("DEVOURER_CHANNEL")) ch = (uint8_t)atoi(c);
   const int interval_tu = 100;
+  // NB_BW=5|10: bring both ends up narrowband (the beacon then airs there).
+  ChannelWidth_t width = CHANNEL_WIDTH_20;
+  if (const char* nb = std::getenv("NB_BW"))
+    width = atoi(nb) == 5 ? CHANNEL_WIDTH_5
+          : atoi(nb) == 10 ? CHANNEL_WIDTH_10 : CHANNEL_WIDTH_20;
 
   auto logger = std::make_shared<Logger>();
   apply_logging_env(*logger);
@@ -162,7 +167,7 @@ int main(int argc, char** argv) {
              (long long)host_ns());
       fflush(stdout);
     };
-    std::thread rx([&] { dev->Init(cb, SelectedChannel{ch, 0, CHANNEL_WIDTH_20}); });
+    std::thread rx([&] { dev->Init(cb, SelectedChannel{ch, 0, width}); });
     std::this_thread::sleep_for(std::chrono::seconds(secs));
     fprintf(stderr, "beacon_update_probe(rx): %llu beacons\n",
             (unsigned long long)g_rx.load());
@@ -171,7 +176,7 @@ int main(int argc, char** argv) {
 
   int n_updates = argc > 1 ? atoi(argv[1]) : 30;
   int k_intervals = argc > 2 ? atoi(argv[2]) : 10;
-  dev->InitWrite(SelectedChannel{ch, 0, CHANNEL_WIDTH_20});
+  dev->InitWrite(SelectedChannel{ch, 0, width});
   std::this_thread::sleep_for(std::chrono::seconds(2));
   dev->SetCcaMode(true);
 

@@ -32,6 +32,7 @@ upstream history.
 | `rtl8852bu`      | `josephnef/rtl8852bu` (fork of morrownr/rtl8852bu-20250826) | default | Kestrel — 8852BU/8832BU (Wi-Fi 6) |
 | `rtl8852cu`      | `josephnef/rtl8852cu` (fork of morrownr/rtl8852cu-20251113) | default | Kestrel — 8852CU/8832CU (Wi-Fi 6) |
 | `rtl8733bu-20230626` | `libc0607/rtl8733bu-20230626` | `v5.13.0.1` | RTL8733B — 8731BU/8733BU (HALMAC 87xx) |
+| `rtl8821cs` | `gtxaspec/rtl8821cs-wifi` | `v5.15.9.3` | RTL8821CS — the 8821C on SDIO; the only drop here with the 88xx HALMAC SDIO sources |
 | `rtl8733bs` | `openipc/realtek-wlan` (branch `rtl8733bs`) | `v5.15.17-113` | RTL8733BS — the SDIO sibling; the only drop here with the HALMAC SDIO sources |
 | `mt76`           | `openwrt/mt76` | `master` @ `be5ce79` | MediaTek — MT7612U (mainline, not a vendor drop) |
 
@@ -87,6 +88,12 @@ upstream history.
   C2H/TX-tasklet); it is deliberately **not** a submodule because nothing in
   `hal/` is generated from it and the already hardware-validated artifacts were
   not replaced with untested ones. `docs/rtl8733b.md` records what was compared.
+- **gtxaspec/rtl8821cs-wifi for the 8821C on SDIO.** `8821cu` ships no SDIO
+  code (`halmac_sdio_88xx.c`, `halmac_sdio_8821c.c`, the SDIO rows of the
+  power sequence), and the 88xx SDIO register access differs from the 87xx
+  one in `rtl8733bs` (MAC registers go through the indirect window with the
+  MAC on too). The source of the RTL8821CS path; not built or run as a
+  kernel-driver control (the lab's SDIO board carries no module for it).
 - **openipc/realtek-wlan `rtl8733bs` for the SDIO transport.** The USB drop
   above ships no SDIO code at all (no `halmac_sdio_87xx.c`), so the RTL8733BS
   path needs its own reference: this is the vendor SDIO driver OpenIPC builds

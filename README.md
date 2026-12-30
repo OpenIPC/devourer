@@ -105,6 +105,7 @@ Bandwidth cells are devourer's measured on-air TX throughput (Mbps, HT MCS7,
 | **RTL8731BU**                 | 1T1R              | —             | —             | —                | —                | bare unbranded 1T1R module (`0bda:f72b`, cut D): monitor RX and CCK/legacy/HT raw TX validated on 2.4 GHz, legacy/HT on 5 GHz, 20/40 MHz. Not benchmarked. [Status and test limits](docs/rtl8733b.md) |
 | **RTL8733BU**                 | 1T1R + BT         | 62            | 50            | 50               | —                | LB-LINK BL-M8733BU2-L (`0bda:b733`); rides the RTL8731BU (RTL8733B) code path. 10 MHz capable |
 | **RTL8733BS** (SDIO)          | 1T1R + BT         | 55            | 53            | 52               | —                | LB-LINK BL-M8733BS2 (`024c:b733`); rides the RTL8733B code path over SDIO (`DEVOURER_SDIO`). Figures and their conditions: [the SDIO record](docs/rtl8733b.md#what-was-measured) |
+| **RTL8821CS** (SDIO)          | 1T1R + BT         | 55            | 53            | —                | —                | LB-LINK BL-M8821CS1 (`024c:c821`); rides the 8811CU (8821C) code path over SDIO (`DEVOURER_SDIO`). Channels 17% / 22% occupied before the flood; UNII-3 not run |
 | **RTL8821CE** (PCIe)          | 1T1R + BT         | —             | —             | —                | —                | Radxa X4 onboard Wi-Fi (`10ec:c821`); not benchmarked |
 | **RTL8822BE** (PCIe)          | 2T2R + BT         | —             | —             | —                | —                | HP combo M.2 module (`10ec:b822`); not benchmarked |
 | **RTL8822CE** (PCIe)          | 2T2R + BT         | —             | —             | —                | —                | M.2 module (`10ec:c822`); not benchmarked |
@@ -259,7 +260,7 @@ is the single largest contributor). `DEVOURER_PCIE` (default OFF, Linux-only)
 adds the vfio-pci transport for the RTL8821CE, RTL8822BE, RTL8822CE, RTL8852BE and RTL8852CE. It also has an opt-in mode without an IOMMU for the
 RTL8822CE, in which nothing keeps the card from writing to any memory of the
 machine (`CLAUDE.md`, **PCIe without an IOMMU**). `DEVOURER_SDIO` (default OFF, Linux-only)
-adds the SDIO transport for the RTL8733BS, which needs the small pass-through
+adds the SDIO transport for the RTL8733BS and the RTL8821CS, which needs the small pass-through
 kernel module in `kmod/devourer_sdio/` on the SDIO host
 ([details](docs/rtl8733b.md#rtl8733bs-over-sdio)).
 

@@ -1,5 +1,7 @@
 #include "HalmacJaguar2MacInit.h"
 
+#include <stdexcept>
+
 #include <chrono>
 #include <cstring>
 #include <thread>
@@ -287,9 +289,25 @@ void HalmacJaguar2MacInit::pre_init_system_cfg() {
     _device.rtw_write8(0xFE5B, _device.rtw_read8(0xFE5B) | (1u << 4));
 
   /* PCIe: rtw_mac_pre_system_cfg sets REG_HCI_OPT_CTRL BIT_USB_SUS_DIS
-   * (0x74[8]) — yes, on PCIe too in rtw88. */
-  if (!_device.is_usb())
+   * (0x74[8]) — yes, on PCIe too in rtw88. SDIO: leave_sdio_suspend_88xx —
+   * release the bus suspend, wait for the chip to say so, then tell it which
+   * signalling the host runs (0x76[2], set for SDIO 3.0 / UHS only). */
+  if (_device.is_sdio()) {
+    constexpr uint32_t kHsusCtrl = 0x10250086u;
+    _device.rtw_write8_wide(
+        kHsusCtrl,
+        static_cast<uint8_t>(_device.rtw_read8_wide(kHsusCtrl) & ~0x01u));
+    uint32_t cnt = 10000;
+    while (!(_device.rtw_read8_wide(kHsusCtrl) & 0x02u))
+      if (--cnt == 0)
+        throw std::runtime_error("Jaguar2: chip did not leave SDIO suspend");
+    const uint8_t opt = _device.rtw_read8(0x0076);
+    _device.rtw_write8(0x0076, _device.sdio_info().uhs
+                                   ? static_cast<uint8_t>(opt | (1u << 2))
+                                   : static_cast<uint8_t>(opt & ~(1u << 2)));
+  } else if (!_device.is_usb()) {
     _device.rtw_write32(0x0074, _device.rtw_read32(0x0074) | (1u << 8));
+  }
 
   /* pinmux */
   uint32_t v = _device.rtw_read32(REG_PAD_CTRL1) & ~((1u << 28) | (1u << 29));
@@ -452,7 +470,8 @@ bool HalmacJaguar2MacInit::send_h2c_pkt(const uint8_t pkt[32]) {
   cal_txdesc_chksum_8822b(frame);
   std::memcpy(frame + TXDESC_SIZE_8822B, pkt, 32);
   const int got = _device.bulk_send_sync_ep(
-      _device.first_bulk_out_ep(), frame, static_cast<int>(sizeof(frame)),
+      _device.is_sdio() ? uint8_t{4} : _device.first_bulk_out_ep(), frame,
+      static_cast<int>(sizeof(frame)),
       1000);
   return got == static_cast<int>(sizeof(frame));
 }
@@ -731,6 +750,37 @@ void HalmacJaguar2MacInit::init_usb_cfg() {
   _device.rtw_write16(kRxdmaAggPgTh,
                       static_cast<uint16_t>(0x03 | ((ss ? 0x0A : 0x20) << 8)));
   _logger->info("Jaguar2: init_usb_cfg (RXDMA_MODE=0x{:02x}, RX-agg EN)", v);
+}
+
+/* The SDIO counterpart of init_usb_cfg: init_sdio_cfg_8821c, then
+ * cfg_sdio_rx_agg_88xx as rtw_halmac_rx_agg_switch calls it on this bus (DMA
+ * mode, the vendor's own thresholds, pre-calc on), then the A-MPDU count the
+ * vendor writes below an 80 MHz bus clock (rtl8821cs_ampdu_num_cfg). An
+ * aggregate is bounded by the 16 KiB RX FIFO the transport reads whole. */
+void HalmacJaguar2MacInit::init_sdio_cfg() {
+  constexpr uint32_t kFreeTxpg = 0x10250020u, kTxCtrl = 0x10250000u,
+                     kBusCtrl = 0x10250085u;
+  (void)_device.rtw_read32_wide(kFreeTxpg);
+  /* CMD_ERR_STOP_INT_EN | EN_MASK_TIMER | EN_RXDMA_MASK_INT off. */
+  _device.rtw_write32_wide(kTxCtrl,
+                           _device.rtw_read32_wide(kTxCtrl) & 0xFFFFu & ~0x7u);
+  _device.rtw_write8_wide(
+      kBusCtrl, static_cast<uint8_t>(_device.rtw_read8_wide(kBusCtrl) | 0x02u));
+
+  constexpr uint16_t kRxdmaAggPgTh = 0x0280;
+  const uint8_t agg_enable =
+      static_cast<uint8_t>(_device.rtw_read8(REG_TXDMA_PQ_MAP) | (1u << 2));
+  _device.rtw_write32(kRxdmaAggPgTh,
+                      _device.rtw_read32(kRxdmaAggPgTh) | (1u << 29));
+  _device.rtw_write8(REG_TXDMA_PQ_MAP, agg_enable);
+  _device.rtw_write16(kRxdmaAggPgTh, static_cast<uint16_t>(0xFF | (0x01 << 8)));
+  _device.rtw_write8(REG_RXDMA_MODE, static_cast<uint8_t>(
+                                         _device.rtw_read8(REG_RXDMA_MODE) |
+                                         (1u << 1)));
+
+  if (_device.sdio_info().clock_hz < 80000000u)
+    _device.rtw_write16(0x04C8 + 2, 0x1F1F);
+  _logger->info("Jaguar2: init_sdio_cfg (RX-agg DMA mode)");
 }
 
 /* PCIe interface-PHY config (rtw_pci_phy_cfg): per-die MDIO tables issued

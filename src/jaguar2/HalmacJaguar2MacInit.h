@@ -57,6 +57,8 @@ public:
    * delivered to the bulk-IN endpoint. USB backend only — the PCIe RX path is
    * the buffer-descriptor ring the transport programs pre-power-on. */
   void init_usb_cfg();
+  /* SDIO interface config + RX aggregation (init_sdio_cfg_8821c). */
+  void init_sdio_cfg();
 
   /* PCIe interface-PHY config (rtw_pci_phy_cfg): the die's gen1/gen2 MDIO
    * tables, each row gated on the chip cut (0=A; SYS_CFG1 is readable on the

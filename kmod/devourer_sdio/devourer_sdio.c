@@ -363,6 +363,7 @@ static void dvr_sdio_remove(struct sdio_func *func)
 
 static const struct sdio_device_id dvr_sdio_ids[] = {
 	{ SDIO_DEVICE(0x024c, 0xb733) }, /* Realtek RTL8733BS */
+	{ SDIO_DEVICE(0x024c, 0xc821) }, /* Realtek RTL8821CS */
 	{ }
 };
 MODULE_DEVICE_TABLE(sdio, dvr_sdio_ids);

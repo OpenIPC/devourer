@@ -25,6 +25,11 @@ public:
              ChipVariant variant = ChipVariant::C8822B,
              const devourer::DeviceConfig &cfg = {});
 
+  /* API primary_ch_idx (the primary's position in the wide channel: 40 MHz
+   * 1 lower / 2 upper, 80 MHz 1..4 lowest..highest) -> the value the
+   * baseband's sub-channel field takes. bw: 1 = 40 MHz, 2 = 80 MHz. */
+  static uint8_t bb_sub_channel(uint8_t bw, uint8_t primary_ch_idx);
+
   /* Card-enable power sequence (card-disable -> card-emulation -> active),
    * transcribed from halmac card_en_flow_8822b (USB/ALL entries). Runs
    * power_off() first so the MAC is reset from any prior (kernel-left) state. */
@@ -329,6 +334,7 @@ private:
   /* BB/AGC table writer: phydm delay opcodes (0xfe..0xf9) else a full-dword BB
    * register write, +1us settle (odm_config_bb_phy_8812a pattern). */
   void bb_write(uint32_t addr, uint32_t value);
+  void table_write_settle();
   /* RF table writer: Jaguar 3-wire LSSI write (rA/rB_LSSIWrite_Jaguar 0xC90 /
    * 0xE90) — data = (addr<<20)|(val&0xfffff), masked to 28 bits. path: 0=A,1=B. */
   void rf_write(uint8_t path, uint32_t addr, uint32_t value);

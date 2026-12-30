@@ -50,3 +50,8 @@
 	url = https://github.com/openipc/realtek-wlan.git
 	branch = rtl8733bs
 	shallow = true
+[submodule "reference/rtl8821cs"]
+	path = reference/rtl8821cs
+	url = https://github.com/gtxaspec/rtl8821cs-wifi.git
+	branch = master
+	shallow = true

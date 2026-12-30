@@ -83,6 +83,7 @@ private:
     const int path = a == 0x3c00 + 0x92 * 4 ? 0 : a == 0x4c00 + 0x92 * 4 ? 1 : -1;
     if (path >= 0) {
       const bool was = get(a) & 1, is = v & 1;
+      CHECK((v & ~1u) == 0x84800);
       if (!was && is) {
         _up[path] = Clock::now();
         CHECK((get(path ? 0x410c : 0x180c) & 3) == 0);
@@ -144,6 +145,7 @@ int main() {
       threw = true;
     }
     CHECK(threw);
+    CHECK((chip->get(0x180c) & 3) == 3 && (chip->get(0x410c) & 3) == 3);
     chip->fail_at = -1; /* as HalJaguar3 does: again */
     jaguar3::Halrf8822c(RtlAdapter(chip, log), log).rx_dc_calibrate();
     if (at < all - 1) /* the last access puts the IGI back: see restore() */

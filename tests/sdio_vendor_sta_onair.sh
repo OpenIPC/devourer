@@ -64,8 +64,8 @@ mkdir -p "$OUT"
 . "$HERE/sdio_harness_lib.sh"
 SHIM_BOUND=1
 # The AP is stopped with TERM: it installs no handler, and a background job of
-# a script ignores INT. A dense beacon (25 TU) because a supplicant's scan
-# hops channels fast enough to miss a 100 TU one.
+# a script ignores INT. The beacon is at 25 TU; association was measured no
+# different at 100 TU.
 cleanup() {
   local_signal ap TERM
   local_signal responder INT
@@ -164,9 +164,9 @@ until grep -qF 'ap_responder up' "$OUT/ap.log" 2>/dev/null; do
 done
 sleep 4
 # A board that brings the interface up by itself starts its own wpa_supplicant
-# on it, and two of them refuse each other's association requests. Only one
-# that names this interface is stopped. A request the driver still refuses is
-# asked again by wpa_supplicant 20 s later, which the window allows for.
+# on it, and with two of them the station never associates (authentication
+# fails three times and the network is disabled). Only one that names this
+# interface is stopped.
 # shellcheck disable=SC2029
 $SSH "$BOARD" "for p in \$(pidof wpa_supplicant); do \
       tr '\\0' ' ' < /proc/\$p/cmdline | grep -q -- '-i *$IFACE ' && kill \$p; \

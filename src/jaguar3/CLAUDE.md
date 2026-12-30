@@ -161,7 +161,9 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   on the same 8812CU the payload-update cell at 20, 10 and 5 MHz bring-ups
   (`NB_BW` on `tests/beacon_update_check.sh`; 30/30 updates and no beacon
   lost each), five fine steers, and a hardware-beacon `timesync` master
-  (slaves locked at 0.3 and 1.8 us RMS) ran with the change. The 8822E and
+  (slaves locked at 0.3 and 1.8 us RMS) ran with the change, and so did
+  the station cell's downlink half (`tests/realtek_station_onair.sh`, 4 of 4
+  verdicts). The 8822E and
   the PCIe 8822CE ride the same code and are unmeasured.
 - **Data frames leave the HIGH queue.** The QSEL order, the queue ->
   endpoint map and its endpoint-count rule are `TxQueueMap.h`'s contract;

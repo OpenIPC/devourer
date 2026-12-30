@@ -1547,11 +1547,6 @@ target_link_libraries(AckResponderSelftest PRIVATE devourer PkgConfig::libusb)
 
 add_test(NAME ack_responder_recipe COMMAND AckResponderSelftest)
 
-# Headless guard for what Jaguar2 writes again and again on its own (DIG's
-# counter reset and gain, the 8822B thermal tracker): a register write that
-# stores something else must not reach the bits outside the bytes meant
-# (0x9a4[31], the DAC clock select: TX dies, RX goes on), and later passes must
-# put those right.
 # Headless guards for the primary position -> baseband sub-channel value
 # both Jaguar2 dies write, and the RTL8821CS TX page accounting (pure header,
 # so it runs whether or not DEVOURER_SDIO builds the transport).
@@ -1561,6 +1556,11 @@ if(DEVOURER_JAGUAR2_8822B OR DEVOURER_JAGUAR2_8821C)
     add_test(NAME jaguar2_wide_sdio COMMAND Jaguar2WideSdioSelftest)
 endif()
 
+# Headless guard for what Jaguar2 writes again and again on its own (DIG's
+# counter reset and gain, the 8822B thermal tracker): a register write that
+# stores something else must not reach the bits outside the bytes meant
+# (0x9a4[31], the DAC clock select: TX dies, RX goes on), and later passes must
+# put those right.
 if(DEVOURER_JAGUAR2_8822B)
     # The 8822B's bring-up: no IQK while the LCK before it still runs.
     add_executable(Jaguar2LckWaitSelftest tests/jaguar2_lck_wait_selftest.cpp)

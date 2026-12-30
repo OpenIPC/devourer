@@ -27,17 +27,22 @@ SDIO_IDS="024C:B733 024C:C821"
 die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
 
+# The one supported function of this host. With two, loading and unloading
+# a module would act on both while the script looks at one: refused.
 find_func() {
+  found=""
   for d in /sys/bus/sdio/devices/*; do
     [ -r "$d/uevent" ] || continue
     for id in $SDIO_IDS; do
       if grep -q "SDIO_ID=$id" "$d/uevent"; then
-        echo "$d"
-        return 0
+        [ -z "$found" ] ||
+          die "more than one supported SDIO function ($found, $d)"
+        found="$d"
       fi
     done
   done
-  return 1
+  [ -n "$found" ] || return 1
+  echo "$found"
 }
 
 # The vendor driver and module names of the function at $1.

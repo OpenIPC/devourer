@@ -189,12 +189,12 @@ Jaguar1 (shared `PhyTableLoader`).
   `0xa00[4]`, both dies). The API's `primary_ch_idx` counts positions
   (40 MHz 1 lower / 2 upper, 80 MHz 1..4 lowest..highest) and `central_ch`
   uses it that way; the field wants `VHT_DATA_SC` (20-in-80 UPPER 1, LOWER 2,
-  UPPERST 3, LOWEST 4; in 40 UPPER 1, LOWER 2). With the position written
-  as is, a wide receiver decoded frames as wide as its channel and little
-  narrower: an 8812BU (T3U) on ch 36 took 0 of 2000 6M frames at 80 MHz and
-  458 at 40 MHz while VHT MCS7/80 read 1944; translated, 1947 / 1892 and
-  1938 (MCS7/40 1917). The RTL8821CS: 0 of 300 at 80 MHz before, 98% after.
-  Only the lowest primary (ChannelOffset 1) was run, 5 GHz only, one unit a
+  UPPERST 3, LOWEST 4; in 40 UPPER 1, LOWER 2). A receiver given the wrong
+  value decodes frames as wide as its channel and few narrower ones on the
+  primary: with the position in the field an 8812BU (T3U) on ch 36 takes 0
+  of 2000 6M frames at 80 MHz and 458 at 40 MHz while VHT MCS7/80 reads
+  1944; with the translation 1947 and 1892 (the RTL8821CS: the SDIO table
+  below). Only the lowest primary (ChannelOffset 1) was run, 5 GHz only, one unit a
   die; 40 MHz on 2.4 GHz and the upper primaries are unmeasured.
   `tests/jaguar2_wide_sdio_selftest.cpp`.
 - 5 MHz at 5 GHz is CFO-limited: subcarrier spacing shrinks 4× and a
@@ -378,8 +378,7 @@ HAL with `ChipVariant::C8821C`. Vendor source: `reference/rtl8821cs`
   through the SDIO-local indirect window (`0x10250040` / `0x10250044`) with
   the MAC on as well (`set_mac_reg_indirect`, the vendor's default
   `io_indir_flag`): CMD52 form while the MAC is off, CMD53 form once it is on,
-  byte by byte for an unaligned 16/32-bit access. Direct CMD53 also brought
-  this unit up (one run), and is not what ships.
+  byte by byte for an unaligned 16/32-bit access.
 - **Power**: `kPwrOn/Off8821cSdio`, the vendor's SDIO and ALL rows, including
   rows on the SDIO-local block (`PC_WRITE_SDIO` / `PC_POLL_SDIO`); the bus
   leaves suspend before the first power-on (`pre_init_system_cfg`), and
@@ -418,10 +417,11 @@ card-disable first and delivers inside the clean sessions' band.
 TX at 10 / 5 MHz on ch 36 (two reps): 6M 94% / 96% at the 8832CU and 60% /
 76% at the 8812CU; MCS7 76% / 0.1% and 41% / 61%. The two witnesses disagree
 on MCS7 at 5 MHz, so that cell says nothing about the transmitter yet (5 MHz
-at 5 GHz is CFO-limited, above). SDR throughput, MCS7/20 at zero gap
-(`tests/sdio_bench_onair.sh`, three reps): 54.7-55.7 Mbps on ch 6, 53.2-53.7
-on ch 36, with the channel already 17% / 22% occupied while the DUT was
-silent, so part of each figure is other traffic. Ch 149 was not flooded:
+at 5 GHz is CFO-limited, above). SDR channel occupancy times PHY rate,
+MCS7/20 at zero gap (`tests/sdio_bench_onair.sh`, three reps): 54.7-55.7
+Mbps on ch 6, 53.2-53.7 on ch 36, with the channel already 17% / 22%
+occupied while the DUT was silent. The SDR cannot tell transmitters apart,
+so these are ceilings on what the DUT aired, not its throughput. Ch 149 was not flooded:
 the 8733BS doing that reset this board (`docs/rtl8733b.md`).
 
 Not run on this bus: the vendor driver as a control (the board has no

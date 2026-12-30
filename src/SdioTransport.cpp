@@ -196,8 +196,14 @@ uint32_t SdioTransport::indir53_r(uint16_t reg) {
     if (st[0] & (1u << 4))
       break;
   }
-  if (!(st[0] & (1u << 4)) && note_io_error() < 16)
-    _logger->error("SDIO: indirect read of 0x{:04x} never became ready", reg);
+  if (!(st[0] & (1u << 4))) {
+    /* The window holds whatever the access before left there: 0, as for a
+     * failed transfer, not that. */
+    if (note_io_error() < 16)
+      _logger->error("SDIO: indirect read of 0x{:04x} never became ready",
+                     reg);
+    return 0;
+  }
   return static_cast<uint32_t>(st[2]) | (static_cast<uint32_t>(st[3]) << 8) |
          (static_cast<uint32_t>(st[4]) << 16) |
          (static_cast<uint32_t>(st[5]) << 24);
@@ -211,8 +217,12 @@ bool SdioTransport::indir53_w(uint16_t reg, uint32_t val, unsigned size) {
   const uint8_t size_bits = size == 1 ? 0 : (size == 2 ? 0x01 : 0x02);
   uint8_t cfg[4] = {static_cast<uint8_t>(reg), static_cast<uint8_t>(reg >> 8),
                     static_cast<uint8_t>(size_bits | (1u << 2) | (1u << 4)), 0};
-  bool ok = cmd53(kLocalIndirData, true, data, sizeof(data));
-  ok &= cmd53(kLocalIndirCfg, true, cfg, sizeof(cfg));
+  /* The cfg write is what commits the data window to the register: not
+   * after a data transfer that failed. */
+  if (!cmd53(kLocalIndirData, true, data, sizeof(data)))
+    return false;
+  if (!cmd53(kLocalIndirCfg, true, cfg, sizeof(cfg)))
+    return false;
   uint8_t st = 0;
   for (unsigned n = 50; n != 0; --n) {
     st = cmd52_r(kLocalIndirCfg + 2);
@@ -225,7 +235,7 @@ bool SdioTransport::indir53_w(uint16_t reg, uint32_t val, unsigned size) {
                      reg);
     return false;
   }
-  return ok;
+  return true;
 }
 
 /* ---- 16-bit register plane (reg_{r,w}{8,16,32}_sdio_8733b; with

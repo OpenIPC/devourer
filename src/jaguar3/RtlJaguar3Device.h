@@ -461,6 +461,7 @@ private:
   /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop. */
   std::optional<devourer::CfoTracker> _cfo;
   void cfo_tick(); /* on the CfoTrackThread */
+  void load_xtal_cap(); /* a bring-up's crystal code */
   /* Frame counter for periodic NDPA sounding (DEVOURER_TX_NDPA=N). */
   uint64_t _ndpa_ctr = 0;
   /* TX beamforming apply state (DEVOURER_BF_TXBF). The entry is configured at

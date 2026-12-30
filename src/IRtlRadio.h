@@ -56,8 +56,8 @@ public:
     return -1;
   }
 
-  /* Current crystal-cap code: the last one SetXtalCap or the CFO tracker
-   * wrote. -1 when unsupported, or while neither has. */
+  /* Current crystal-cap code: the last one SetXtalCap, the CFO tracker or a
+   * Jaguar3 bring-up wrote. -1 when unsupported, or while none has. */
   virtual int GetXtalCap() { return -1; }
 
   /* Frame-free RX energy / channel-busy snapshot (see RxSense.h) — the read side

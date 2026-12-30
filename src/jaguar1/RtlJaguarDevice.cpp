@@ -2450,7 +2450,9 @@ devourer::AdapterCaps RtlJaguarDevice::GetAdapterCaps() {
                               * above is this family's egress-stamped frame */
   c.tsf_write_ok = true; /* WriteTsf: bare REG_TSFTR (8821AU readback) */
   c.xtal_cap_max = 0x3f; /* 6-bit AFE crystal-cap trim (0x2C) */
-  c.xtal_cap_default = _eepromManager->crystal_cap & 0x3f;
+  c.xtal_cap_default_known = _eepromManager->crystal_cap_known;
+  if (c.xtal_cap_default_known)
+    c.xtal_cap_default = _eepromManager->crystal_cap & 0x3f;
   devourer::set_standard_freq_ranges(c);
 
   /* Identity from the EFUSE version-id. The die name is refined by the RF-type:

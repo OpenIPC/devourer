@@ -173,9 +173,7 @@ void RtlJaguar3Device::Init(Action_ParsedRadioPacket packetProcessor,
   apply_dpdt_route_8822e();
   _brought_up = true;
 
-  /* DEVOURER_XTAL_CAP — crystal-cap trim (issue #217, narrowband CFO lever). */
-  if (_cfg.tuning.xtal_cap)
-    SetXtalCap(*_cfg.tuning.xtal_cap);
+  load_xtal_cap();
 
   /* tuning.disable_cca — MAC EDCCA-disable research knob (see SetCcaMode). */
   if (_cfg.tuning.disable_cca)
@@ -1206,10 +1204,9 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
   if (_cfg.tuning.disable_cca)
     SetCcaMode(true);
   timer.stage("filters_cca");
-  /* DEVOURER_XTAL_CAP — crystal-cap trim (issue #217); before the coex thread
-   * so the AFE write doesn't contend with the periodic coex re-apply. */
-  if (_cfg.tuning.xtal_cap)
-    SetXtalCap(*_cfg.tuning.xtal_cap);
+  /* Before the coex thread, so the AFE write doesn't contend with the periodic
+   * coex re-apply. */
+  load_xtal_cap();
   /* Re-apply TXAGC as the LAST bring-up register step: the FW power-mode /
    * coex H2Cs above reprogram the OFDM TXAGC references (0x18e8/0x41e8)
    * wholesale in firmware, clobbering the pre-coex apply — construction-time
@@ -2122,6 +2119,19 @@ void RtlJaguar3Device::cfo_tick() {
                   _cfo->offset(), cap, nc);
 }
 
+/* The crystal code of a bring-up: the caller's (DEVOURER_XTAL_CAP, issue #217),
+ * else the module's own from the EFUSE, as the vendor's init writes it
+ * (rtl8822c_phy.c and rtl8822e_phy.c, init_bb_reg). The register outlives a
+ * bring-up, so without this a session starts from the code the one before it
+ * left, a CFO tracker's or half a search's. Nothing where the EFUSE has none:
+ * what the vendor writes then is not known here (HalJaguar3). Takes _reg_mu. */
+void RtlJaguar3Device::load_xtal_cap() {
+  if (_cfg.tuning.xtal_cap)
+    SetXtalCap(*_cfg.tuning.xtal_cap);
+  else if (_hal.crystal_cap_programmed())
+    SetXtalCap(-1);
+}
+
 int RtlJaguar3Device::SetXtalCap(int cap) {
   /* phydm_set_crystal_cap_reg (8822C/8822E): a 7-bit code into
    * 0x1040[23:17] AND 0x1040[16:10] (Xo and Xi), reg = cap | (cap << 7).
@@ -2196,7 +2206,9 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   c.hw_injected_mgmt_txtsf = true; /* bench 8812CU + 8812EU: injected 0x50/0x80 stamped, 38–41 µs spread */
   c.tsf_write_ok = true;     /* WriteTsf: REG_TSFTR (8822C readback) */
   c.xtal_cap_max = 0x7f;   /* 7-bit AFE crystal-cap trim (0x1040) */
-  c.xtal_cap_default = _hal.crystal_cap_default();
+  c.xtal_cap_default_known = _hal.efuse_read();
+  if (c.xtal_cap_default_known)
+    c.xtal_cap_default = _hal.crystal_cap_default();
   /* LDPC RX: both variants decode HT+VHT LDPC (bench: encoding-matrix
    * devourer↔devourer cells at full delivery, 8812CU + 8812EU-paired 8812AU
    * cross-checked reporting ldpc=1) and report it per-frame from PHY-status

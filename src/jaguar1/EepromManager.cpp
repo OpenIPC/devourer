@@ -66,6 +66,7 @@ EepromManager::EepromManager(RtlAdapter device, Logger_t logger,
   Hal_EfuseParseBTCoexistInfo8812A();
 
   Hal_EfuseParseXtal_8812A();
+  crystal_cap_known = version_id.ICType != CHIP_8814A; /* that one's is unread */
   Hal_ReadThermalMeter_8812A();
 
   Hal_ReadAmplifierType_8812A();
@@ -108,6 +109,7 @@ void EepromManager::LateInitFor8814A() {
   LoadTxPowerInfo();
   Hal_EfuseParseBTCoexistInfo8812A();
   Hal_EfuseParseXtal_8812A();
+  crystal_cap_known = true;
   Hal_ReadThermalMeter_8812A();
   /* 8814 derives amplifier state from rfe_type (kernel
    * hal_ReadRFEType_8814A -> hal_ReadAmplifierType_8814A) — the 8812

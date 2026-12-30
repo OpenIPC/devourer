@@ -4,12 +4,15 @@
  * are made up; TxPwrPg8822cSelftest checks the arithmetic. The device stays 24
  * steps under the calibrated index. The bring-ups are the device's own Init and
  * InitWrite; the fake takes no firmware, so the BB tables are not loaded and the
- * test writes a table's per-rate diffs itself. */
+ * test writes a table's per-rate diffs itself.
+ *
+ * And the crystal code of a bring-up, which the same fake serves. */
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "jaguar3/RtlJaguar3Device.h"
@@ -86,16 +89,24 @@ struct Jaguar3TxPowerTest {
   DeviceConfig cfg;
   RtlJaguar3Device dev;
 
-  static DeviceConfig config(int fw) {
+  static DeviceConfig config(int fw, std::optional<uint8_t> xtal_cap) {
     DeviceConfig c;
     c.tuning.j3_runtime_thread = false; /* the fake is single-threaded */
     c.tuning.skip_iqk = true; /* it would wait for a calibration engine */
     c.tuning.fastretune_fw = fw;
+    c.tuning.xtal_cap = xtal_cap;
     return c;
   }
-  explicit Jaguar3TxPowerTest(bool path_b = true, int fw = 0)
-      : cfg(config(fw)), dev(RtlAdapter(t, log, cfg), log,
-                             jaguar3::ChipVariant::C8822C, cfg) {
+  /* `xtal`: the EFUSE's crystal code at 0xB9, -1 for no block there. */
+  explicit Jaguar3TxPowerTest(bool path_b = true, int fw = 0, int xtal = -1,
+                              std::optional<uint8_t> xtal_cap = {})
+      : cfg(config(fw, xtal_cap)), dev(RtlAdapter(t, log, cfg), log,
+                                       jaguar3::ChipVariant::C8822C, cfg) {
+    if (xtal >= 0) {
+      const uint8_t b[8] = {0xFF, static_cast<uint8_t>(xtal), 0xFF, 0xFF,
+                            0xFF, 0xFF,                       0xFF, 0xFF};
+      block(t->efuse, 0xB8, b);
+    }
     uint8_t m[0x60];
     for (uint8_t &x : m)
       x = 0xFF;
@@ -243,6 +254,64 @@ struct Jaguar3TxPowerTest {
     x.dev.FastRetune(6, false);
     x.expect_rf18("a hop after a full set", 149);
   }
+  /* The crystal: a bring-up loads the module's own code from the EFUSE over
+   * what the session before left, by either path; the caller's where there is
+   * one; nothing where the EFUSE has none. The caps name no default before the
+   * EFUSE is read. */
+  static void crystal() {
+    constexpr uint32_t kRest = 0xa5000155; /* made up, around the two fields */
+    const auto left = [](Jaguar3TxPowerTest &x, uint32_t code) {
+      x.t->write32(0x1040, kRest | (code | code << 7) << 10);
+    };
+    const auto is = [](const char *what, Jaguar3TxPowerTest &x, uint32_t code,
+                       int cap) {
+      if (x.t->read32(0x1040) == (kRest | (code | code << 7) << 10) &&
+          x.dev.GetXtalCap() == cap)
+        return;
+      ++g_fail;
+      std::printf("FAIL crystal, %s: 0x1040 = %08x, code %d\n", what,
+                  static_cast<unsigned>(x.t->read32(0x1040)), x.dev.GetXtalCap());
+    };
+    const auto caps = [](const char *what, Jaguar3TxPowerTest &x, bool known,
+                         int code) {
+      const AdapterCaps c = x.dev.GetAdapterCaps();
+      if (c.xtal_cap_default_known == known && c.xtal_cap_default == code)
+        return;
+      ++g_fail;
+      std::printf("FAIL crystal, %s: default %d, known %d\n", what,
+                  c.xtal_cap_default, c.xtal_cap_default_known);
+    };
+    for (int tx = 0; tx < 2; tx++) {
+      const auto up = [tx](Jaguar3TxPowerTest &x) {
+        tx ? x.bring_up(36) : x.bring_up_rx(36);
+      };
+      Jaguar3TxPowerTest x(true, 0, 0x27);
+      left(x, 0x35);
+      caps("before the EFUSE is read", x, false, 0);
+      up(x);
+      is("the module's own", x, 0x27, 0x27);
+      caps("after a bring-up", x, true, 0x27);
+      x.dev.SetXtalCap(0x50); /* as a tracker leaves it */
+      is("set", x, 0x50, 0x50);
+      up(x);
+      is("the module's own again", x, 0x27, 0x27);
+
+      /* An application that keeps the tracked code hands it to the next. */
+      Jaguar3TxPowerTest keep(true, 0, 0x27, uint8_t{0x50});
+      left(keep, 0x35);
+      up(keep);
+      is("the caller's", keep, 0x50, 0x50);
+
+      /* No code in the EFUSE: 0xFF, 0x7F, or no such block. */
+      for (int blank : {0xFF, 0x7F, -1}) {
+        Jaguar3TxPowerTest y(true, 0, blank);
+        left(y, 0x35);
+        up(y);
+        is("none in the EFUSE", y, 0x35, -1);
+        caps("none in the EFUSE", y, true, blank == 0x7F ? 0x7F : 0x3F);
+      }
+    }
+  }
   /* Path A's RF 0x18 in the BB window: the channel is its low byte. */
   void rf18(uint8_t c) { t->write8(0x3c60, c); }
   void expect_rf18(const char *what, uint8_t c) {
@@ -258,6 +327,7 @@ int main() {
   Jaguar3TxPowerTest::knobs();
   Jaguar3TxPowerTest::fallback();
   Jaguar3TxPowerTest::firmware_hop();
+  Jaguar3TxPowerTest::crystal();
   std::printf("jaguar3_txpower_8822c_selftest: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail ? 1 : 0;
 }

@@ -209,7 +209,8 @@ chip-specific traps. The ones this port paid for, current-state:
    the AFE crystal load-capacitance trim pulls the chip's reference oscillator a
    few ppm, so trimming one end of a marginal pair moves the offset off the sync
    boundary. The trim range is per generation (`GetAdapterCaps().xtal_cap_max`:
-   0x3f on Jaguar1/2, 0x7f on Jaguar3); the efuse default is `xtal_cap_default`.
+   0x3f on Jaguar1/2, 0x7f on Jaguar3); the efuse default is `xtal_cap_default`
+   (once the EFUSE is read: `xtal_cap_default_known`).
    Bench-measured authority (SDR, CW tone, live-stepped on one warmed chip —
    `tests/xtal_cfo_sweep.sh sdr`): ~51 Hz/code at 5.2 GHz, a smooth monotonic
    pull, ~0.6 ppm over the mid-range and ~1.25 ppm across the full range —
@@ -240,6 +241,16 @@ chip-specific traps. The ones this port paid for, current-state:
      not follow that field until 0x10[6] is set, which nothing in devourer's
      bring-up does, so there the tracker first loads the factory code and sets
      the bit, as the vendor's bring-up does. That moves the crystal.
+   - **What a bring-up resets.** The code outlives the session and a bring-up,
+     until the card loses power. A Jaguar3 and a Jaguar1 bring-up load the
+     module's own code from the EFUSE over it, as the vendor's does, unless
+     `tuning.xtal_cap` names another (Jaguar3: only where EFUSE 0xB9 has one).
+     So a tracked code is gone with the next bring-up: an application that
+     wants to keep it reads `GetXtalCap()` before it stops and passes it as
+     `tuning.xtal_cap`. **A Jaguar2 bring-up resets nothing:** once 0x10[6] is
+     set, the next session, tracked or not, starts from the last one's code,
+     also one left by a process that was killed in the middle of a search, up
+     to 36 codes off.
    - **Bluetooth.** The vendor stops tracking while Bluetooth is on, because a
      combo card has one crystal for both. This one does not know of Bluetooth:
      leave it off where the other half is in use.

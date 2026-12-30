@@ -3260,6 +3260,7 @@ bool HalKestrel::read_efuse(EfuseInfo &out, std::array<uint8_t, 1536> *raw_phys)
   static_assert(r::WL_EFUSE_LOG_MAP_SIZE_8852B == 2048, "efuse shadow size");
   std::copy(log.begin(), log.end(), _efuse_log_map.begin());
   _efuse_valid = out.autoload_ok;
+  out.read = true;
   return true;
 }
 

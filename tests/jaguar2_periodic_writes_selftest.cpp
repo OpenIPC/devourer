@@ -258,9 +258,11 @@ void channel(const std::shared_ptr<Logger> &logger) {
  * outside the two bytes, and end as they were. */
 void crystal(const std::shared_ptr<Logger> &logger) {
   constexpr uint32_t k24 = 0xb51a5a5a, k28 = 0xa5a5a5c1; /* made up */
+  constexpr uint32_t k10 = 0x5a5a5a1a; /* made up; bit 6 clear, as at power-on */
   for (uint32_t before : {0x2710c350u, 0xffffffffu, 0u})
-    for (int wrong = -1; wrong < 6; wrong++) {
+    for (int wrong = -1; wrong < 8; wrong++) {
       auto regs = std::make_shared<FaultyRegs>();
+      regs->set(0x10, k10, 4);
       regs->set(0x24, k24, 4);
       regs->set(0x28, k28, 4);
       jaguar2::HalJaguar2 hal(RtlAdapter(regs, logger), logger);
@@ -273,6 +275,8 @@ void crystal(const std::shared_ptr<Logger> &logger) {
             /* a wrong byte takes its own bits along, never the others' */
             ((regs->get(0x28, 4) ^ k28) & ~0xffu) == 0);
       CHECK(hal.read_crystal_cap() == 0x2d);
+      /* without 0x10[6] the trim does not follow the fields */
+      CHECK(regs->get(0x10, 4) == (k10 | 0x40u));
     }
 }
 

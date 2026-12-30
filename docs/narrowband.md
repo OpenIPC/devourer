@@ -227,10 +227,10 @@ chip-specific traps. The ones this port paid for, current-state:
 
    - **Steps.** At 5 and 10 MHz it judges every 100 ms, over 5 frames or more,
      and Jaguar3 steps in proportion to the offset; Jaguar1 and Jaguar2 go one
-     code at a time, because what a code does there is not measured. From
-     20 MHz up it is one code every 2 s on all of them, as the vendor does,
-     since the frames there come from every network around. A step that makes
-     things worse turns the direction round.
+     code at a time (3.7 of the tail a code on one RTL8812BU at 5 MHz; Jaguar1
+     is not measured). From 20 MHz up it is one code every 2 s on all of them,
+     as the vendor does, since the frames there come from every network around.
+     A step that makes things worse turns the direction round.
    - **Search** (Jaguar3, 5 and 10 MHz). A pair can be too far apart to hear one
      frame, and then there is nothing to measure. After 0.4 s of silence it
      looks 12, 24 and 36 codes to either side of where it was, half a second
@@ -241,7 +241,34 @@ chip-specific traps. The ones this port paid for, current-state:
      carrier as well, so with both ends tracking each corrects the whole offset,
      and two that search at the same moment can miss each other.
 
-   Measured on Jaguar3 (channel 100, 5 MHz, near field): @MEASURED@
+   Measured on channel 100 at 5 MHz, near field, one card of each kind. A
+   start counts if it decoded 98 % or more to its end; tracking on or off at
+   random:
+
+   | Receiver, sender | Start code | On | Off |
+   |---|---|---|---|
+   | RTL8812CU (USB), RTL8822CE | 39, factory | 5 of 6 | 6 of 10 |
+   | same | 25, 32, 72, 85 | 6 of 6 | 2 of 6 |
+   | RTL8822CE (PCIe), RTL8812CU | 77, factory | 10 of 10 | 22 of 22 |
+   | same | 95 | 6 of 6 | 0 of 2 |
+   | same | 60 | 2 of 2 | 6 of 6 |
+
+   The one start short of it with tracking on had 96 % in its last half
+   second. Those that worked needed 2.5 s at most. How many work without it
+   changes with the hour: earlier the same afternoon this RTL8812CU had 0 of 6
+   from its factory code, and 7 of 7 with an earlier draft of the tracker. Two
+   starts of the RTL8822CE before its sender was on the air are left out.
+
+   - A sender silent for 6 s or 25 s was decoded again within a second of its
+     return.
+   - At 10 and 20 MHz every start decoded with tracking on (11 and 11) and off
+     (9 and 9): no harm, and no need for it on this pair.
+   - With both ends tracking and one of them hearing nothing, the deaf end's
+     search moved its carrier, and the other lost most frames for up to 13 s
+     at a time. Hence the rule above.
+   - RTL8812BU (Jaguar2): one run. It went from its factory 15 to 48 in 7 s, and
+     the tail from 125 to 2. That pair decoded without it too, so this shows
+     the loop, not a cure. The 8821C and Jaguar1 were not run.
 
    The tail wraps: it is a signed byte, and one crystal code moved it by 5.6 to
    6.4 at 5 MHz on an RTL8812CU. By the vendor's scale (2.5 kHz a code at

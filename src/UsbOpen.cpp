@@ -5,11 +5,7 @@
 #include "MediatekProbe.h"         /* header-only */
 #include "mt76x0u/Mt76x0uUsbIds.h" /* header-only: compiled in every build */
 
-#if defined(__ANDROID__) || defined(_MSC_VER) || defined(__APPLE__)
 #include <libusb.h>
-#else
-#include <libusb-1.0/libusb.h>
-#endif
 
 #include <chrono>
 #include <cstring>

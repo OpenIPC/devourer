@@ -213,8 +213,8 @@ endif()
 # with a libusb of its own (built from source, Android, Windows) defines the
 # target PkgConfig::libusb first, where it is visible here: an ALIAS of its
 # library, or an imported target that is GLOBAL or of a directory above.
-# pkg-config is not needed then. Both <libusb.h> and <libusb-1.0/libusb.h> must
-# be found through it.
+# pkg-config is not needed then. The library finds <libusb.h> through it; some of
+# the demos include <libusb-1.0/libusb.h>.
 set(DEVOURER_HOST_LIBUSB OFF)
 if(TARGET PkgConfig::libusb)
     set(DEVOURER_HOST_LIBUSB ON)

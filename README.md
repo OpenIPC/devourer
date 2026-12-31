@@ -301,8 +301,8 @@ one `IRadio` interface covers all five hardware backends.
 
 A CMake project that builds its own libusb defines the target
 `PkgConfig::libusb` before it adds devourer, which then links that one and needs
-no pkg-config. Both `<libusb.h>` and `<libusb-1.0/libusb.h>` must be found
-through it:
+no pkg-config. The library finds `<libusb.h>` through it; some of the demos
+include `<libusb-1.0/libusb.h>`:
 
 ```cmake
 add_library(PkgConfig::libusb ALIAS my_libusb)

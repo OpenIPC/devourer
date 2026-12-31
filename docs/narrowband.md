@@ -240,6 +240,7 @@ chip-specific traps. The ones this port paid for, current-state:
      a minute. A single frame
      makes it wait 3 s, a lock 10 s. A sender below about 2.5 frames a second
      can cost it a round before it is heard.
+     A tune in the middle of a round puts the crystal back first.
    - **Where it starts.** At the code in the chip. On Jaguar2 the crystal does
      not follow that field until 0x10[6] is set, which nothing in devourer's
      bring-up does, so there the tracker first loads the factory code and sets

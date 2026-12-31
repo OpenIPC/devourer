@@ -145,6 +145,29 @@ int main() {
     p.run(t, 45);
     CHECK(std::abs(p.cap - p.best) <= 1);
   }
+  /* Tuned elsewhere in the middle of a search: back where it was, not left at
+   * the look, also where the write fails once. */
+  for (const devourer::CfoTuning &tu : {jgr3(), devourer::kCfo8822B})
+    for (bool fails : {false, true})
+      for (ChannelWidth_t w : {CHANNEL_WIDTH_20, CHANNEL_WIDTH_10}) {
+        CfoTracker t(tu);
+        Pair p;
+        p.fps = 0;
+        p.ch.ChannelWidth = CHANNEL_WIDTH_10;
+        while (p.cap == 39)
+          p.run(t, 1);
+        p.ch = SelectedChannel{36, 0, w};
+        p.write_ok = !fails;
+        p.run(t, 1);
+        CHECK(!t.measured());
+        CHECK(fails ? t.parting() == 39 : p.cap == 39);
+        p.write_ok = true;
+        if (!fails || w == CHANNEL_WIDTH_20)
+          continue; /* at 20 MHz the end of the loop puts it back */
+        for (int k = 0; k < 10 && p.cap != 39; k++)
+          p.run(t, 1);
+        CHECK(p.cap == 39);
+      }
   /* Deaf, but five frames of the time before make a measurement. */
   {
     CfoTracker t(jgr3());

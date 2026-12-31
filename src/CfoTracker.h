@@ -83,6 +83,8 @@ class CfoTracker {
     const bool narrow = bw_mhz <= 10;
     ++_age;
     const bool moved = bw_mhz != _bw || ch.Channel != _ch;
+    /* In the middle of a search: the crystal goes back first. */
+    const int back = moved && _looks > 0 && _home >= 0 && _home != cap ? _home : -1;
     if (moved) { /* another scale, perhaps another sender: start over, but from
                   * the last good code */
       _bw = bw_mhz;
@@ -102,7 +104,8 @@ class CfoTracker {
         _cnt = _neg = _outer = _cnt_seen = _age = _quiet = 0;
         _measured = false;
         _heard = _tracked; /* a code that was worked out is given time */
-        return -1;
+        _homing = back >= 0;
+        return back;
       }
       _quiet = _cnt == _cnt_seen ? _quiet + 1 : 0;
       _heard = _heard || _cnt > 0;
@@ -153,7 +156,8 @@ class CfoTracker {
   /* The code to leave behind when the loop ends: in the middle of a search the
    * one it started from, else -1 for the one that is there. */
   int parting() const { return _looks > 0 ? _home : -1; }
-  /* The last tick() had an average to judge. */
+  /* The last tick() had an average to judge: a code it returned without one is
+   * a look, or the way back from one. */
   bool measured() const { return _measured; }
 
  private:

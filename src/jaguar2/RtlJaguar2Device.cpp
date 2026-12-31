@@ -1337,7 +1337,7 @@ void RtlJaguar2Device::cfo_tick() {
     return;
   }
   _xtal_cap = nc;
-  if (_cfo->searching())
+  if (!_cfo->measured())
     _logger->info("Jaguar2 cfo.track: nothing heard, look at xtal_cap=0x{:02x}",
                   nc);
   else

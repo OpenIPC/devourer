@@ -48,8 +48,8 @@ public:
    * oscillator a few ppm to align a marginal TX/RX crystal pair; the payoff
    * is narrowband at the edge of its CFO budget (5 MHz at 5 GHz). `cap` is a
    * raw trim code in [0, GetAdapterCaps().xtal_cap_max]; cap < 0 reverts to
-   * the efuse/default value (Jaguar3: only where the EFUSE was read and has
-   * one, else nothing is written). Both physical caps (Xi/Xo) are set together.
+   * the efuse/default value (Jaguar3: only where it is known, else nothing is
+   * written). Both physical caps (Xi/Xo) are set together.
    * Returns the applied code, or -1 when unsupported or not written. Sticky
    * across channel changes (an AFE register, untouched by the RF retune). */
   virtual int SetXtalCap(int cap) {
@@ -58,7 +58,8 @@ public:
   }
 
   /* Current crystal-cap code: the last one SetXtalCap, the CFO tracker or a
-   * Jaguar3 bring-up wrote. -1 when unsupported, or while none has. */
+   * Jaguar3 bring-up wrote. -1 when unsupported, while none has, and after a
+   * Jaguar3 TX bring-up that failed part-way. */
   virtual int GetXtalCap() { return -1; }
 
   /* Frame-free RX energy / channel-busy snapshot (see RxSense.h) — the read side

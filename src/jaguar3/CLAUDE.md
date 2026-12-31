@@ -80,9 +80,10 @@ narrowband dividers, RF18 encoding), strategy interfaces `Jaguar3Calibration`
   about half of an RTL8822CE's starts. `tuning.cfo_track` trims the receiver's
   crystal (`0x1040[23:17]` and `[16:10]`; EFUSE 0xB9) from a thread of its own;
   a register write from the RX callback never reaches a USB chip. The register
-  outlives a bring-up, so the bring-up writes the EFUSE code where 0xB9 has
-  one and `tuning.xtal_cap` is unset (`load_xtal_cap`), as the vendor's init
-  does; after a power cycle it read that code on both cards looked at.
+  outlives a bring-up, so the bring-up writes the EFUSE code (0x3F where 0xB9
+  is blank; nothing then on an 8822C with Bluetooth) where `tuning.xtal_cap` is
+  unset (`load_xtal_cap`), as the vendor's init does; after a power cycle it
+  read that code on both cards looked at.
 - halrf calibration: DACK/IQK/TXGAPK/thermal tracking.
 - **RX DC calibration (8822C)**: RF 0x92[0], pulsed once more as the last
   calibration of a bring-up (`Halrf8822c::rx_dc_calibrate`), at the lowest gain.

@@ -26,7 +26,13 @@ struct FakeTransport final : ITransport {
   std::map<int, uint8_t> reg;
   std::vector<uint8_t> efuse; /* physical */
   int efuse_dead = -1; /* the physical byte whose read is never done */
+  bool eu = false; /* the 8822E's EFUSE_CTRL: address in [26:16], done in 29 */
   bool xtal_fails = false; /* writes to 0x1040 */
+  bool pipelined = false;  /* as USB: in a batch a write fails at its close */
+  bool batch = false, batch_ok = true;
+
+  void write_batch_begin() override { batch = pipelined, batch_ok = true; }
+  bool write_batch_end() override { return batch = false, batch_ok; }
 
   bool is_usb() const override { return false; }
   uint8_t read8(uint16_t a) override {
@@ -44,7 +50,7 @@ struct FakeTransport final : ITransport {
   }
   bool write8(uint16_t a, uint8_t v) override {
     reg[a] = a == 0x05 ? v & ~0x03 : v; /* power on and off: done at once */
-    if (a == 0x33 && !(v & 0x80)) { /* EFUSE_CTRL: a read, done at once */
+    if (a == 0x33 && !eu && !(v & 0x80)) { /* EFUSE_CTRL: a read, done at once */
       const size_t at = reg[0x31] | (reg[0x32] & 3u) << 8;
       reg[0x30] = at < efuse.size() ? efuse[at] : 0xFF;
       reg[0x33] = static_cast<int>(at) == efuse_dead ? 0 : 0x80;
@@ -56,8 +62,13 @@ struct FakeTransport final : ITransport {
            write8(static_cast<uint16_t>(a + 1), static_cast<uint8_t>(v >> 8));
   }
   bool write32(uint16_t a, uint32_t v) override {
+    if (a == 0x30 && eu) {
+      const size_t at = v >> 16 & 0x7ff;
+      v = (v & 0xDFFF0000u) | (at < efuse.size() ? efuse[at] : 0xFFu) |
+          (static_cast<int>(at) == efuse_dead ? 0 : 1u << 29);
+    }
     if (a == 0x1040 && xtal_fails)
-      return false;
+      return batch ? batch_ok = false, true : false;
     return write16(a, static_cast<uint16_t>(v)) &&
            write16(static_cast<uint16_t>(a + 2), static_cast<uint16_t>(v >> 16));
   }
@@ -93,18 +104,20 @@ struct Jaguar3TxPowerTest {
   DeviceConfig cfg;
   RtlJaguar3Device dev;
 
-  static DeviceConfig config(int fw, std::optional<uint8_t> xtal_cap) {
+  static DeviceConfig config(int fw, std::optional<uint8_t> xtal_cap, bool cw) {
     DeviceConfig c;
     c.tuning.j3_runtime_thread = false; /* the fake is single-threaded */
     c.tuning.skip_iqk = true; /* it would wait for a calibration engine */
     c.tuning.fastretune_fw = fw;
     c.tuning.xtal_cap = xtal_cap;
+    c.tx.cw_tone = cw;
     return c;
   }
   /* `xtal`: the EFUSE's crystal code at 0xB9, -1 for no block there. */
   explicit Jaguar3TxPowerTest(bool path_b = true, int fw = 0, int xtal = -1,
-                              std::optional<uint8_t> xtal_cap = {})
-      : cfg(config(fw, xtal_cap)), dev(RtlAdapter(t, log, cfg), log,
+                              std::optional<uint8_t> xtal_cap = {},
+                              bool cw = false)
+      : cfg(config(fw, xtal_cap, cw)), dev(RtlAdapter(t, log, cfg), log,
                                        jaguar3::ChipVariant::C8822C, cfg) {
     if (xtal >= 0) {
       const uint8_t b[8] = {0xFF, static_cast<uint8_t>(xtal), 0xFF, 0xFF,
@@ -260,8 +273,8 @@ struct Jaguar3TxPowerTest {
   }
   /* The crystal: a bring-up loads the module's own code from the EFUSE over
    * what the session before left, by either path; the caller's where there is
-   * one; nothing where the EFUSE has none. The caps name no default before the
-   * EFUSE is read. */
+   * one; the vendor's 0x3F where the EFUSE is blank. The caps name no default
+   * before the EFUSE is read. */
   static void crystal() {
     constexpr uint32_t kRest = 0xa5000155; /* made up, around the two fields */
     const auto left = [](Jaguar3TxPowerTest &x, uint32_t code) {
@@ -289,6 +302,11 @@ struct Jaguar3TxPowerTest {
       const auto up = [tx](Jaguar3TxPowerTest &x) {
         tx ? x.bring_up(36) : x.bring_up_rx(36);
       };
+      Jaguar3TxPowerTest top(true, 0, 0xA7); /* seven bits of the byte */
+      left(top, 0x35);
+      up(top);
+      is("a set top bit", top, 0x27, 0x27);
+
       Jaguar3TxPowerTest x(true, 0, 0x27);
       left(x, 0x35);
       caps("before the EFUSE is read", x, false, 0);
@@ -310,9 +328,20 @@ struct Jaguar3TxPowerTest {
       up(keep);
       is("the caller's", keep, 0x50, 0x50);
 
-      /* No code in the EFUSE: 0xFF, 0x7F, or no such block. */
+      /* No code in the EFUSE: 0xFF or no such block. 0x7F is one. */
       for (int blank : {0xFF, 0x7F, -1}) {
         Jaguar3TxPowerTest y(true, 0, blank);
+        const int code = blank == 0x7F ? 0x7F : 0x3F;
+        left(y, 0x35);
+        up(y);
+        is("blank", y, static_cast<uint32_t>(code), code);
+        caps("blank", y, true, code);
+      }
+      /* With Bluetooth 0x7F is none either, and the code is elsewhere. */
+      for (int blank : {0xFF, 0x7F, -1}) {
+        Jaguar3TxPowerTest y(true, 0, blank);
+        const uint8_t c0[8] = {0xFF, 0x3F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+        block(y.t->efuse, 0xC0, c0);
         left(y, 0x35);
         up(y);
         is("none in the EFUSE", y, 0x35, -1);
@@ -332,6 +361,13 @@ struct Jaguar3TxPowerTest {
       is("not read", dead, 0x35, -1);
       caps("not read", dead, false, 0);
 
+      /* Not one section: that may be a failed read. */
+      Jaguar3TxPowerTest empty;
+      empty.t->efuse.clear();
+      left(empty, 0x35);
+      up(empty);
+      is("an empty EFUSE", empty, 0x35, -1);
+
       /* The write fails: no code is claimed, nor over one that is there. */
       Jaguar3TxPowerTest f(true, 0, 0x27);
       left(f, 0x35);
@@ -346,6 +382,85 @@ struct Jaguar3TxPowerTest {
         std::printf("FAIL crystal: a failed set returned a code\n");
       }
       is("a set failed", f, 0x50, 0x50);
+    }
+
+    /* A pipelined TX bring-up: the write counts as done until the batch
+     * closes, and then the bring-up fails. No code is claimed, nor the one of
+     * the session before. */
+    Jaguar3TxPowerTest p(true, 0, 0x27);
+    p.t->pipelined = true;
+    left(p, 0x35);
+    p.bring_up(36);
+    is("pipelined", p, 0x27, 0x27);
+    p.dev.SetXtalCap(0x50);
+    p.t->xtal_fails = true;
+    bool threw = false;
+    try {
+      p.bring_up(36);
+    } catch (const std::exception &) {
+      threw = true;
+    }
+    if (!threw) {
+      ++g_fail;
+      std::printf("FAIL crystal: a failed batch passed\n");
+    }
+    is("a failed batch", p, 0x50, -1);
+
+    /* The CW tone's short bring-up loads the code as well. */
+    for (int own = 0; own < 2; own++) {
+      Jaguar3TxPowerTest w(true, 0, 0x27,
+                           own ? std::nullopt : std::optional<uint8_t>{0x20},
+                           true);
+      w.t->pipelined = true;
+      left(w, 0x35);
+      w.bring_up(36);
+      is("a CW tone", w, own ? 0x27 : 0x20, own ? 0x27 : 0x20);
+    }
+
+    /* The 8822E, from its own EFUSE layout: no exception for Bluetooth, and no
+     * code where 0xB9 looks blank in a map that was not read whole. */
+    const auto e_is = [](const char *what, std::optional<uint8_t> code, int b9,
+                         int first = 0xFF, int dead = -1, int tail = -1) {
+      Jaguar3TxPowerTest x;
+      x.t->eu = true;
+      x.t->efuse_dead = dead;
+      auto &e = x.t->efuse;
+      e = {static_cast<uint8_t>(first), 0xFF, 0xFF, 0xFF};
+      const auto sect = [&e](int n, uint8_t second) {
+        e.push_back(static_cast<uint8_t>(0x30 | n >> 4));
+        e.push_back(static_cast<uint8_t>((n & 0x0F) << 4)); /* all words */
+        e.insert(e.end(), {0xFF, second, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+      };
+      sect(0xC0 >> 3, 0x3F); /* Bluetooth */
+      if (b9 >= 0)
+        sect(0xB8 >> 3, static_cast<uint8_t>(b9));
+      if (tail >= 0)
+        e.push_back(static_cast<uint8_t>(tail));
+      jaguar3::HalJaguar3 hal(RtlAdapter(x.t, x.log, x.cfg), x.log,
+                              jaguar3::ChipVariant::C8822E, x.cfg);
+      const bool before = hal.crystal_cap_default().has_value();
+      hal.cache_efuse();
+      if (!before && hal.crystal_cap_default() == code)
+        return;
+      ++g_fail;
+      std::printf("FAIL crystal, 8822E: %s\n", what);
+    };
+    e_is("programmed", 0x27, 0x27);
+    e_is("blank", 0x3F, -1);
+    e_is("0x7F", 0x7F, 0x7F);
+    e_is("not answered", std::nullopt, 0x27, 0xFF, 17);
+    e_is("read, another byte not", 0x27, 0x27, 0xFF, 6);
+    e_is("the walk ends at once", std::nullopt, 0x27, 0x01);
+    e_is("the walk ends on no header", std::nullopt, -1, 0xFF, -1, 0x01);
+    Jaguar3TxPowerTest none;
+    none.t->eu = true;
+    none.t->efuse.clear();
+    jaguar3::HalJaguar3 hal(RtlAdapter(none.t, none.log, none.cfg), none.log,
+                            jaguar3::ChipVariant::C8822E, none.cfg);
+    hal.cache_efuse();
+    if (hal.crystal_cap_default()) {
+      ++g_fail;
+      std::printf("FAIL crystal, 8822E: a code from an empty map\n");
     }
   }
   /* Path A's RF 0x18 in the BB window: the channel is its low byte. */

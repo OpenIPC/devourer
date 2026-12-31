@@ -1602,8 +1602,6 @@ if(DEVOURER_JAGUAR2_8822B)
     endif()
 endif()
 
-# Headless guard for the Realtek station arm (src/StationArm.h over the
-# AckResponder.h station recipe) - the Jaguar1/2/3 half of
 # Closed-loop CFO tracker (src/CfoTracker.h): the control law against a model of
 # a crystal pair, and its thread. Header only, for every build that has a user.
 add_executable(CfoTrackerSelftest tests/cfo_tracker_selftest.cpp)
@@ -1611,6 +1609,8 @@ target_link_libraries(CfoTrackerSelftest PRIVATE devourer)
 target_include_directories(CfoTrackerSelftest PRIVATE src)
 add_test(NAME cfo_tracker COMMAND CfoTrackerSelftest)
 
+# Headless guard for the Realtek station arm (src/StationArm.h over the
+# AckResponder.h station recipe) - the Jaguar1/2/3 half of
 # IRadio::SetStationIdentity: the exact registers armed and restored, every
 # refusal writing nothing, and readback catching a write that did not land.
 # Built only when a backend that uses it is. Silicon behaviour is on-air only:

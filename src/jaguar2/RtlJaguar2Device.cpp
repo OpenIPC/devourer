@@ -721,13 +721,10 @@ void RtlJaguar2Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
    * outlives a bring-up. */
   std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
-    _cfo.emplace(devourer::CfoTuning{
-        /* One code moved the tail by 3.7 at 5 MHz on an RTL8812BU (channel
-         * 100); the 8821C is not measured. The search is needed here too: from
-         * its factory code that card heard nothing of an RTL8822CE. */
-        .cap_max = 0x3f,
-        .raw_per_code_5mhz = _variant == jaguar2::ChipVariant::C8822B ? 5.0 : 0.0,
-        .search = true});
+    /* The search is needed here too: from its factory code an RTL8812BU heard
+     * nothing of an RTL8822CE. */
+    _cfo.emplace(_variant == jaguar2::ChipVariant::C8822B ? devourer::kCfo8822B
+                                                          : devourer::kCfo8821C);
     try {
       std::lock_guard<std::mutex> lk(_reg_mu);
       _xtal_cap = _hal.take_crystal_cap(xtal_cap_factory());
@@ -1340,7 +1337,7 @@ void RtlJaguar2Device::cfo_tick() {
     return;
   }
   _xtal_cap = nc;
-  if (_cfo->searching())
+  if (!_cfo->measured())
     _logger->info("Jaguar2 cfo.track: nothing heard, look at xtal_cap=0x{:02x}",
                   nc);
   else

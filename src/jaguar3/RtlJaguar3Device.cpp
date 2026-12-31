@@ -349,10 +349,7 @@ void RtlJaguar3Device::start_rx_loop(Action_ParsedRadioPacket packetProcessor, b
    * start value comes from the chip: the trim outlives a bring-up. */
   std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
-    _cfo.emplace(devourer::CfoTuning{
-        /* One code moved the tail by 5.6 to 6.4 at 5 MHz on an RTL8812CU
-         * (channel 100); the 8822E has the same register, not measured. */
-        .cap_max = 0x7f, .raw_per_code_5mhz = 8, .search = true});
+    _cfo.emplace(devourer::kCfoJaguar3);
     try {
       std::lock_guard<std::mutex> lk(_reg_mu);
       _xtal_cap = static_cast<int>((_device.rtw_read32(0x1040) >> 10) & 0x7F);
@@ -2111,7 +2108,7 @@ void RtlJaguar3Device::cfo_tick() {
     return;
   }
   _xtal_cap = nc;
-  if (_cfo->searching())
+  if (!_cfo->measured())
     _logger->info("Jaguar3 cfo.track: nothing heard, look at xtal_cap=0x{:02x}",
                   nc);
   else

@@ -2012,8 +2012,8 @@ void RtlJaguarDevice::start_rx_loop(Action_ParsedRadioPacket packetProcessor, bo
    * it since the bring-up. */
   std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
-    _cfo.emplace(devourer::CfoTuning{
-        .cap_max = 0x3f});
+    _cfo.emplace(devourer::kCfoJaguar1);
+    _cfo_held = false;
     try {
       _xtal_cap = static_cast<int>(
           (_device.rtw_read32(0x002C) >> xtal_cap_shift()) & 0x3F);
@@ -2338,9 +2338,17 @@ void RtlJaguarDevice::cfo_tick() {
     return;
   const int nc = _cfo->tick(cap, _channel);
   if (nc < 0) {
-    if (_cfo->measured())
+    if (!_cfo->measured())
+      return;
+    /* The first one shows a Release build too, which has no debug lines, that
+     * the loop measures. */
+    if (!_cfo_held)
+      _logger->info("Jaguar1 cfo.track: tail {:.0f} xtal_cap 0x{:02x} hold",
+                    _cfo->offset(), cap);
+    else
       DVR_DEBUG(_logger, "Jaguar1 cfo.track: tail {:.0f} xtal_cap 0x{:02x} hold",
                 _cfo->offset(), cap);
+    _cfo_held = true;
     return;
   }
   bool ok = false;

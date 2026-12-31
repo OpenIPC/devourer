@@ -538,6 +538,7 @@ private:
   /* Closed-loop CFO tracker (DEVOURER_CFO_TRACK), one per RX loop: one code a
    * step, the crystal's reach per code is not measured on this generation. */
   std::optional<devourer::CfoTracker> _cfo;
+  bool _cfo_held = false; /* this loop has logged a hold */
   int xtal_cap_shift() const; /* the lower of 0x2C's two fields, per die */
   void cfo_tick(); /* on the CfoTrackThread */
 

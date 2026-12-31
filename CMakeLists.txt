@@ -209,9 +209,20 @@ if(NOT DEVOURER_SANITIZE STREQUAL "")
     message(STATUS "devourer: sanitizer build (${DEVOURER_SANITIZE})")
 endif()
 
-# Find pkg-config and then use it to locate libusb.
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(libusb REQUIRED IMPORTED_TARGET libusb-1.0)
+# Find pkg-config and then use it to locate libusb. A project that adds this one
+# with a libusb of its own (built from source, Android, Windows) defines the
+# target PkgConfig::libusb first, where it is visible here: an ALIAS of its
+# library, or an imported target that is GLOBAL or of a directory above.
+# pkg-config is not needed then. Both <libusb.h> and <libusb-1.0/libusb.h> must
+# be found through it.
+set(DEVOURER_HOST_LIBUSB OFF)
+if(TARGET PkgConfig::libusb)
+    set(DEVOURER_HOST_LIBUSB ON)
+    message(STATUS "devourer: libusb is the host project's (PkgConfig::libusb)")
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(libusb REQUIRED IMPORTED_TARGET libusb-1.0)
+endif()
 
 add_library(devourer
     # --- generation-agnostic core (always compiled) ---
@@ -309,7 +320,7 @@ if(NOT DEVOURER_LOG_MAX_LEVEL STREQUAL "")
         DEVOURER_LOG_MAX_LEVEL=DEVOURER_LL_${DEVOURER_LOG_MAX_LEVEL})
 endif()
 
-# Link devourer with libusb as found via pkg-config.
+# Link devourer with libusb: pkg-config's, or the host project's (above).
 target_link_libraries(devourer PUBLIC PkgConfig::libusb)
 
 # Android (Termux / NDK): the diagnostics plane routes to logcat via
@@ -1169,9 +1180,10 @@ add_test(NAME usb_reenum COMMAND UsbReenumSelftest)
 # Headless guard for the USB 2 -> USB 3 switches themselves (src/Usb3Switch.h, the
 # 8822B's and the 8852C's), on a simulated bus: the test has its own libusb_*
 # functions, which the static library then uses. Not on Windows, where the library
-# calls the libusb DLL's.
+# calls the libusb DLL's, nor with a host project's libusb: a static one defines
+# them a second time.
 if(DEVOURER_JAGUAR2_8822B OR DEVOURER_KESTREL)
-    if(NOT WIN32)
+    if(NOT WIN32 AND NOT DEVOURER_HOST_LIBUSB)
         add_executable(Usb3SwitchSelftest tests/usb3_switch_selftest.cpp)
         target_link_libraries(Usb3SwitchSelftest PRIVATE devourer PkgConfig::libusb)
         add_test(NAME usb3_switch COMMAND Usb3SwitchSelftest)

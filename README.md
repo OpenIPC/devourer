@@ -299,6 +299,16 @@ Anything that changes mid-session is a runtime setter on the device:
 The device class is chosen automatically from the chip behind the handle;
 one `IRadio` interface covers all five hardware backends.
 
+A CMake project that builds its own libusb defines the target
+`PkgConfig::libusb` before it adds devourer, which then links that one and needs
+no pkg-config. Both `<libusb.h>` and `<libusb-1.0/libusb.h>` must be found
+through it:
+
+```cmake
+add_library(PkgConfig::libusb ALIAS my_libusb)
+add_subdirectory(devourer EXCLUDE_FROM_ALL)
+```
+
 ## Going deeper
 
 **Start here.** There is a lot below; this is the order that works. Read the

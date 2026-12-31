@@ -2012,7 +2012,9 @@ void RtlJaguarDevice::start_rx_loop(Action_ParsedRadioPacket packetProcessor, bo
    * it since the bring-up. */
   std::optional<devourer::CfoTrackThread> cfo_thread;
   if (_cfg.tuning.cfo_track) {
-    _cfo.emplace(devourer::kCfoJaguar1);
+    _cfo.emplace(_eepromManager->version_id.ICType == CHIP_8812
+                     ? devourer::kCfo8812A
+                     : devourer::kCfoJaguar1);
     _cfo_held = false;
     try {
       _xtal_cap = static_cast<int>(
@@ -2067,6 +2069,15 @@ void RtlJaguarDevice::start_rx_loop(Action_ParsedRadioPacket packetProcessor, bo
   _device.bulk_read_async_loop(rx_urb_bytes, rx_urbs, on_data, [this]() -> bool {
     return should_stop || g_devourer_should_stop;
   });
+  if (cfo_thread) {
+    cfo_thread.reset();
+    if (const int home = _cfo->parting(); home >= 0) {
+      try {
+        SetXtalCap(home); /* it outlives this loop */
+      } catch (...) { /* a gone chip */
+      }
+    }
+  }
 
   _rxmask_stop.store(true);
   if (_rxmask_thread.joinable())
@@ -2366,8 +2377,12 @@ void RtlJaguarDevice::cfo_tick() {
     return;
   }
   _xtal_cap = nc;
-  _logger->info("Jaguar1 cfo.track: tail {:.0f} xtal_cap 0x{:02x} -> 0x{:02x}",
-                _cfo->offset(), cap, nc);
+  if (!_cfo->measured())
+    _logger->info("Jaguar1 cfo.track: nothing heard, look at xtal_cap=0x{:02x}",
+                  nc);
+  else
+    _logger->info("Jaguar1 cfo.track: tail {:.0f} xtal_cap 0x{:02x} -> 0x{:02x}",
+                  _cfo->offset(), cap, nc);
 }
 
 int RtlJaguarDevice::SetXtalCap(int cap) {

@@ -145,9 +145,35 @@ int main() {
     p.run(t, 45);
     CHECK(std::abs(p.cap - p.best) <= 1);
   }
+  /* The 8812A at 10 MHz: 1.8 to 3.3 a code on the card measured, and half as
+   * much again for another. From anywhere, a sender at the low end or the
+   * high end of the crystal, it is there within four seconds, and then still;
+   * where it hears nothing it has to look. */
+  int deaf = 0;
+  for (double g : {1.8, 2.6, 3.3, 5.0})
+    for (double best : {0.4, 15.0, 15.4, 50.0})
+      for (int from : {0, 13, 30, 45, 63}) {
+        CfoTracker t(devourer::kCfo8812A);
+        Pair p;
+        p.ch.ChannelWidth = CHANNEL_WIDTH_10;
+        p.gain = g;
+        p.best = best;
+        p.reach = 125;
+        p.noise = 1;
+        p.cap = from;
+        if ((from - 36 - best) * g > p.reach)
+          continue; /* out of reach of the search as well */
+        deaf += !p.heard();
+        p.run(t, 40);
+        CHECK(std::abs(p.offset()) <= 5.3);
+        const int moves = p.moves;
+        p.run(t, 300);
+        CHECK(p.moves - moves <= 1);
+      }
+  CHECK(deaf >= 8);
   /* Tuned elsewhere in the middle of a search: back where it was, not left at
    * the look, also where the write fails once. */
-  for (const devourer::CfoTuning &tu : {jgr3(), devourer::kCfo8822B})
+  for (const devourer::CfoTuning &tu : {jgr3(), devourer::kCfo8822B, devourer::kCfo8812A})
     for (bool fails : {false, true})
       for (ChannelWidth_t w : {CHANNEL_WIDTH_20, CHANNEL_WIDTH_10}) {
         CfoTracker t(tu);

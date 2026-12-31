@@ -27,7 +27,11 @@ struct CfoTuning {
 };
 
 /* What each die runs with. A code's reach at 5 MHz, channel 100:
- * - Jaguar1 (8812A, 8821A, 8814A) and the 8821C: not measured.
+ * - 8812A: on one RTL8812AU at 10 MHz 1.8 at its low codes, 2.6 in the middle
+ *   and 3.3 at its high ones, twice that on the grid of 5 MHz: 7 is that
+ *   rounded up. In the selftest's model it turns a wrong direction round from
+ *   about 1.85 a code at 10 MHz, which the low codes only just reach.
+ * - 8821A, 8814A and the 8821C: not measured.
  * - 8822B: 3.7 on one RTL8812BU (3.3 at its low codes, 4.5 at its high), about
  *   7.5 on another (5.5 at its low codes). In the selftest's model 6 comes to
  *   rest up to 9 a code and still turns a wrong direction round at 3.3; 5 goes
@@ -35,6 +39,8 @@ struct CfoTuning {
  * - Jaguar3: 5.6 to 6.4 on an RTL8812CU; the 8822E has the same register and
  *   is not measured. */
 inline constexpr CfoTuning kCfoJaguar1{.cap_max = 0x3f};
+inline constexpr CfoTuning kCfo8812A{
+    .cap_max = 0x3f, .raw_per_code_5mhz = 7, .search = true};
 inline constexpr CfoTuning kCfo8822B{
     .cap_max = 0x3f, .raw_per_code_5mhz = 6, .search = true};
 inline constexpr CfoTuning kCfo8821C{.cap_max = 0x3f, .search = true};

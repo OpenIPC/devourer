@@ -19,7 +19,8 @@ methods), `RadioManagementModule` (channel/BW/TX power, up to 4 RF paths),
   download; a failed FW-boot poll means dead TX while RX still works.
 - **5/10 MHz narrowband** (8812AU/8811AU + 8814AU): both dies share the
   Jaguar2 `0x8ac` ADC/DAC clock-divider block, so the re-clock trick works
-  even though the vendor never wired it — TX+RX bench-characterized. The two
+  even though the vendor never wired it — TX+RX bench-characterized, but the
+  8812AU receives nothing at 5 MHz: #701. The two
   dies use different field encodings of the same register: the 8812A divides
   via `[9:8]`/`[21:20]`, the 8814A via the 8822B's
   `[9:8]+[16]`/`[21:20]+[28]`. The 8821A is excluded (dividing its DAC clock

@@ -32,8 +32,8 @@ construction from the `SYS_CFG2` chip-id (Kestrel: PID-first):
   cut, rides the 8812 path), RTL8814AU (4T4R RF / 3-SS baseband — a failed
   FW-boot poll of its 3081 MCU means dead TX while RX still works), RTL8821AU
   (1T1R + BT). 5/10 MHz narrowband on the 8812AU/8811AU/8814AU
-  (bench-characterized TX+RX); the 8821A is excluded and falls back to
-  20 MHz. See `docs/narrowband.md`.
+  (bench-characterized TX+RX, but the 8812AU receives nothing at 5 MHz: #701);
+  the 8821A is excluded and falls back to 20 MHz. See `docs/narrowband.md`.
 - **Jaguar2** (`src/jaguar2/`): RTL8822BU / RTL8812BU (chip-id `0x0a`) and
   RTL8811CU / RTL8821CU (chip 8821C, chip-id `0x09`; the RTL8821CS is the
   same die on SDIO). A HalMAC + phydm hybrid. RX + TX on 2.4/5 GHz at 20/40/80 MHz plus 5/10 MHz narrowband on

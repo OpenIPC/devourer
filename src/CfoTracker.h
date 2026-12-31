@@ -125,8 +125,17 @@ class CfoTracker {
       }
     }
     _measured = cnt > 0;
-    if (!_measured)
-      return narrow && _t.search ? look(cap) : -1;
+    if (!_measured) {
+      if (narrow)
+        return _t.search ? look(cap) : -1;
+      if (_looks == 0 || _home < 0 || _home == cap)
+        return -1;
+      /* Tuned away from a search, and the write home failed: no look follows
+       * on this width that would make it again. */
+      _looks = 0;
+      _homing = true;
+      return _home;
+    }
     /* All in the outer half and of both signs: they lie across the edge, and
      * the fewer are the ones that wrapped. That takes them for one sender's;
      * two of them, one far off on either side, read the same. */

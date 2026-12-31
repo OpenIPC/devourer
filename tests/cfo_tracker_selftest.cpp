@@ -154,19 +154,23 @@ int main() {
         Pair p;
         p.fps = 0;
         p.ch.ChannelWidth = CHANNEL_WIDTH_10;
-        while (p.cap == 39)
+        for (int k = 0; k < 10 && p.cap == 39; k++)
           p.run(t, 1);
+        CHECK(p.cap != 39);
         p.ch = SelectedChannel{36, 0, w};
         p.write_ok = !fails;
         p.run(t, 1);
         CHECK(!t.measured());
         CHECK(fails ? t.parting() == 39 : p.cap == 39);
+        p.run(t, fails ? 3 : 0); /* and more than once */
+        CHECK(fails ? t.parting() == 39 : p.cap == 39);
         p.write_ok = true;
-        if (!fails || w == CHANNEL_WIDTH_20)
-          continue; /* at 20 MHz the end of the loop puts it back */
         for (int k = 0; k < 10 && p.cap != 39; k++)
           p.run(t, 1);
         CHECK(p.cap == 39);
+        const int n = p.writes;
+        p.run(t, w == CHANNEL_WIDTH_20 ? 100 : 0);
+        CHECK(p.writes == n && p.cap == 39); /* and then it is quiet */
       }
   /* Deaf, but five frames of the time before make a measurement. */
   {

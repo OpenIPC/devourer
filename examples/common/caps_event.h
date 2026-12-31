@@ -102,7 +102,7 @@ inline void emit_adapter_caps(EventSink &sink, IRadio *dev) {
   if (c.xtal_cap_default_known)
     ev.f("xtal_cap_default", c.xtal_cap_default);
   else
-    ev.f("xtal_cap_default", nullptr); /* the EFUSE is not read yet */
+    ev.f("xtal_cap_default", nullptr); /* not known: AdapterCaps.h */
 }
 
 } // namespace devourer

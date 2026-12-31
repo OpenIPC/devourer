@@ -2140,7 +2140,11 @@ int RtlJaguar3Device::SetXtalCap(int cap) {
       cap < 0 ? _hal.crystal_cap_default() : static_cast<uint8_t>(cap & 0x7F);
   const uint32_t reg = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 7);
   std::lock_guard<std::mutex> lk(_reg_mu);
-  _device.phy_set_bb_reg(0x1040, 0x00FFFC00, reg);
+  const uint32_t v = _device.rtw_read32(0x1040);
+  if (!_device.rtw_write32(0x1040, (v & ~0x00FFFC00u) | reg << 10)) {
+    _logger->warn("Jaguar3: write of crystal-cap 0x{:02x} failed", c);
+    return -1;
+  }
   _xtal_cap = c;
   _logger->info("Jaguar3: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (default)" : "");
@@ -2206,7 +2210,7 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   c.hw_injected_mgmt_txtsf = true; /* bench 8812CU + 8812EU: injected 0x50/0x80 stamped, 38–41 µs spread */
   c.tsf_write_ok = true;     /* WriteTsf: REG_TSFTR (8822C readback) */
   c.xtal_cap_max = 0x7f;   /* 7-bit AFE crystal-cap trim (0x1040) */
-  c.xtal_cap_default_known = _hal.efuse_read();
+  c.xtal_cap_default_known = _hal.crystal_cap_programmed();
   if (c.xtal_cap_default_known)
     c.xtal_cap_default = _hal.crystal_cap_default();
   /* LDPC RX: both variants decode HT+VHT LDPC (bench: encoding-matrix

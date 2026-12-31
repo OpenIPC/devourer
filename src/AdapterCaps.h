@@ -450,7 +450,9 @@ struct AdapterCaps {
                                     * 0x3f on Jaguar1/2, 0x7f on Jaguar3) */
   uint8_t xtal_cap_default = 0;    /* efuse/default crystal-cap code */
   /* ...which is not known before the EFUSE is read: on Jaguar3, Kestrel and
-   * the 8814A not before the first bring-up. Until then the code above is 0. */
+   * the 8814A not before the first bring-up. Nor where a Jaguar3's EFUSE has
+   * none, or a Jaguar1's is not valid. The code above is 0 then. Kestrel's is
+   * there to read only (xtal_cap_max 0). */
   bool xtal_cap_default_known = false;
   bool fastretune_ok = false;      /* lean FastRetune override exists */
   /* HE ER SU (802.11ax extended range, Kestrel only): TX airs the ER SU PPDU

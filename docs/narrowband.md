@@ -246,8 +246,9 @@ chip-specific traps. The ones this port paid for, current-state:
      module's own code from the EFUSE over it, as the vendor's does, unless
      `tuning.xtal_cap` names another (Jaguar3: only where EFUSE 0xB9 has one).
      So a tracked code is gone with the next bring-up: an application that
-     wants to keep it reads `GetXtalCap()` before it stops and passes it as
-     `tuning.xtal_cap`. **A Jaguar2 bring-up resets nothing:** once 0x10[6] is
+     wants to keep it reads `GetXtalCap()` once the RX loop has returned, while
+     the device is still there, and passes it as `tuning.xtal_cap`. Earlier it
+     may read a look of the search, which the loop's end takes back. **A Jaguar2 bring-up resets nothing:** once 0x10[6] is
      set, the next session, tracked or not, starts from the last one's code,
      also one left by a process that was killed in the middle of a search, up
      to 36 codes off.

@@ -96,8 +96,8 @@ public:
   HAL_VERSION version_id;
   odm_cut_version_e cut_version;
   uint8_t crystal_cap;
-  /* ...from an EFUSE that was read: on the 8814A not before LateInitFor8814A,
-   * until when it is the fallback. */
+  /* ...from a valid EFUSE map, else it is the fallback: on the 8814A not
+   * before LateInitFor8814A. */
   bool crystal_cap_known = false;
   uint16_t TypeGPA;
   uint16_t TypeAPA;

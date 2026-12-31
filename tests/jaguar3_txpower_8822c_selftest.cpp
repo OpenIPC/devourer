@@ -25,6 +25,8 @@ namespace {
 struct FakeTransport final : ITransport {
   std::map<int, uint8_t> reg;
   std::vector<uint8_t> efuse; /* physical */
+  int efuse_dead = -1; /* the physical byte whose read is never done */
+  bool xtal_fails = false; /* writes to 0x1040 */
 
   bool is_usb() const override { return false; }
   uint8_t read8(uint16_t a) override {
@@ -45,7 +47,7 @@ struct FakeTransport final : ITransport {
     if (a == 0x33 && !(v & 0x80)) { /* EFUSE_CTRL: a read, done at once */
       const size_t at = reg[0x31] | (reg[0x32] & 3u) << 8;
       reg[0x30] = at < efuse.size() ? efuse[at] : 0xFF;
-      reg[0x33] = 0x80;
+      reg[0x33] = static_cast<int>(at) == efuse_dead ? 0 : 0x80;
     }
     return true;
   }
@@ -54,6 +56,8 @@ struct FakeTransport final : ITransport {
            write8(static_cast<uint16_t>(a + 1), static_cast<uint8_t>(v >> 8));
   }
   bool write32(uint16_t a, uint32_t v) override {
+    if (a == 0x1040 && xtal_fails)
+      return false;
     return write16(a, static_cast<uint16_t>(v)) &&
            write16(static_cast<uint16_t>(a + 2), static_cast<uint16_t>(v >> 16));
   }
@@ -308,8 +312,31 @@ struct Jaguar3TxPowerTest {
         left(y, 0x35);
         up(y);
         is("none in the EFUSE", y, 0x35, -1);
-        caps("none in the EFUSE", y, true, blank == 0x7F ? 0x7F : 0x3F);
+        caps("none in the EFUSE", y, false, 0);
       }
+
+      /* The EFUSE does not answer for that byte, the fourth there is. */
+      Jaguar3TxPowerTest dead(true, 0, 0x27);
+      dead.t->efuse_dead = 3;
+      left(dead, 0x35);
+      up(dead);
+      is("not read", dead, 0x35, -1);
+      caps("not read", dead, false, 0);
+
+      /* The write fails: no code is claimed, nor over one that is there. */
+      Jaguar3TxPowerTest f(true, 0, 0x27);
+      left(f, 0x35);
+      f.t->xtal_fails = true;
+      up(f);
+      is("the write failed", f, 0x35, -1);
+      f.t->xtal_fails = false;
+      f.dev.SetXtalCap(0x50);
+      f.t->xtal_fails = true;
+      if (f.dev.SetXtalCap(0x20) != -1) {
+        ++g_fail;
+        std::printf("FAIL crystal: a failed set returned a code\n");
+      }
+      is("a set failed", f, 0x50, 0x50);
     }
   }
   /* Path A's RF 0x18 in the BB window: the channel is its low byte. */

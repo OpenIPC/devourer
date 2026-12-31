@@ -332,6 +332,14 @@ chip-specific traps. The ones this port paid for, current-state:
 
    At its factory code it heard the sender without a search in both states.
 
+   **At 5 MHz the 8812A receives nothing** (issue #701). This card heard none
+   of the same RTL8812BU's frames at nine crystal codes on channel 100 and at
+   three on 64, nor with `DEVOURER_NB_ADC` 1 to 3; a second RTL8812AU on
+   another bench heard none either, at six codes on channel 100 and five on 6.
+   It is not only the crystal: that second card hears its sender at 10 MHz at
+   every code. It has been so since narrowband was added to this chip. What an
+   8812AU sends at 5 MHz is heard by an RTL8812BU and an RTL8812CU.
+
    The tail wraps: it is a signed byte, and a sender heard more than 127 off
    reads with the other sign. The loop cannot see that in the tail. It sees it
    in what follows: the step such a tail asks for ends in silence, and it then
@@ -537,7 +545,8 @@ band's bursts).
 it as `CHANNEL_WIDTH_5` / `CHANNEL_WIDTH_10` on `SelectedChannel`, and
 `IRadio::GetAdapterCaps().narrowband_ok` reports whether the running chip
 supports it. Support today: **Jaguar2 (8822B/8821C) and Jaguar3 (8822C/8822E)**
-fully, and **Jaguar1 on the 8812AU/8811AU and the 8814AU** — every generation.
+fully, and **Jaguar1 on the 8812AU/8811AU and the 8814AU** — every generation
+(the 8812AU hears nothing at 5 MHz, above).
 The 8821A is the one exclusion (its DAC-clock divide starves TX; see the walls).
 
 RTL8731BU/RTL8733BU: **10 MHz qualified, 5 MHz refused.** The path ports the

@@ -124,8 +124,9 @@ class CfoTracker {
     _measured = cnt > 0;
     if (!_measured)
       return narrow && _t.search ? look(cap) : -1;
-    /* One sender, all in the outer half and of both signs: they lie across
-     * the edge, and the fewer are the ones that wrapped. */
+    /* All in the outer half and of both signs: they lie across the edge, and
+     * the fewer are the ones that wrapped. That takes them for one sender's;
+     * two of them, one far off on either side, read the same. */
     if (narrow && outer == cnt && neg > 0 && neg < cnt)
       sum += neg * 2 <= cnt ? 256L * neg : -256L * (cnt - neg);
     return correct(cap, bw_mhz, static_cast<double>(sum) / cnt);
@@ -134,8 +135,10 @@ class CfoTracker {
   /* The write of the last tick()'s code: did it take? */
   void applied(bool ok) {
     _settle = ok;
-    if (!ok)
-      _step = 0; /* nothing moved: do not judge the direction by it */
+    if (!ok) { /* nothing moved: judge neither the direction nor the wrap by it */
+      _step = 0;
+      _edge = -1;
+    }
   }
 
   /* The last average, in tail codes. */

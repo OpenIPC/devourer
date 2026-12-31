@@ -427,6 +427,25 @@ int main() {
     CHECK(std::abs(p.cap - p.best) <= 1);
     CHECK(p.hits[26] == 1);
   }
+  /* The write of such a step fails and the sender stops: the silence is not
+   * that step's. Heard again far off on the other side, it is taken at its
+   * word. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = 38; /* 102 off */
+    p.write_ok = false;
+    p.run(t, 2);
+    CHECK(p.writes == 1 && p.cap == 38);
+    p.fps = 0;
+    p.run(t, 8);
+    p.write_ok = true;
+    p.fps = 400;
+    p.best = 21; /* 102 off the other way */
+    p.run(t, 40);
+    CHECK(p.hi <= 38);
+    CHECK(std::abs(p.cap - p.best) <= 1);
+  }
   /* 20 MHz: two networks far off on either side are not one tail across the
    * edge. */
   {

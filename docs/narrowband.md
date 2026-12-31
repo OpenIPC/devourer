@@ -294,9 +294,8 @@ chip-specific traps. The ones this port paid for, current-state:
      58), one of them after a real replug. The untouched crystal was then 31 to
      40 off.
    - **Its factory code is worse for this pair than the untouched crystal:** a
-     tail of 115 to 119 against 57 to 60. Before the tracker had the search
-     here, a start after a real replug loaded the factory code and heard
-     nothing for 19 s.
+     tail of 115 to 119 against 57 to 60. So it takes the search: left at the
+     factory code after a real replug, the card heard nothing for 19 s.
    - The 8821C and Jaguar1 were not run.
 
    The tail wraps: it is a signed byte, and a sender heard more than 127 off
@@ -307,6 +306,10 @@ chip-specific traps. The ones this port paid for, current-state:
    taken at its word and the code stays there. All of this is from a model: no
    card was seen to hear that far, nor whether the chip wraps there or stops
    at 127 (then the tail is right, and none of this acts).
+
+   At 5 and 10 MHz the loop takes every frame for the same sender's. Two
+   senders, one far off on either side, read like one across the edge, and the
+   loop steps where their average would have it hold.
 
    One crystal code moved the tail by 5.6 to
    6.4 at 5 MHz on an RTL8812CU. By the vendor's scale (2.5 kHz a code at

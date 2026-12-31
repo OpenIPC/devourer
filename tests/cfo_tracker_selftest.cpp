@@ -446,6 +446,40 @@ int main() {
     CHECK(p.hi <= 38);
     CHECK(std::abs(p.cap - p.best) <= 1);
   }
+  /* A step's write fails and the sender stops: the round is about the code it
+   * was heard at, not the one that was never written. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = 48; /* 42 off: a step of 5 */
+    p.write_ok = false;
+    p.run(t, 2);
+    CHECK(p.writes == 1 && p.cap == 48);
+    p.write_ok = true;
+    p.fps = 0;
+    p.run(t, 45);
+    CHECK(p.moves > 0 && t.parting() == 48);
+    p.run(t, 60);
+    CHECK(p.cap == 48 && p.hits[60] == 1 && p.hits[36] == 1);
+  }
+  /* The write that ends a round fails: it is made again, and until then the
+   * code to leave behind is still home. */
+  {
+    CfoTracker t(jgr3());
+    Pair p;
+    p.cap = 39;
+    p.fps = 0;
+    while (p.moves < 6)
+      p.run(t, 1);
+    CHECK(p.cap == 3);
+    p.write_ok = false;
+    for (int n = p.writes; p.writes == n;)
+      p.run(t, 1);
+    CHECK(p.cap == 3 && t.parting() == 39);
+    p.write_ok = true;
+    p.run(t, 10);
+    CHECK(p.cap == 39 && t.parting() == -1);
+  }
   /* 20 MHz: two networks far off on either side are not one tail across the
    * edge. */
   {

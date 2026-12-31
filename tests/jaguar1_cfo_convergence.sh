@@ -53,6 +53,6 @@ elif grep -q "cfo.track.*hold" "$RXLOG"; then
   # A Release build logs the first hold only.
   echo "HOLD: loop ran but inter-crystal offset is within deadband (well-matched pair)"
 else
-  echo "NO-TICK: the loop measured nothing (too few frames decoded, or it is off: see above)"
+  echo "NO-TICK: no step and no hold (too few frames decoded, a failed write, or the loop is off: see above)"
 fi
 echo "(logs: TX=$TXLOG RX=$RXLOG)"

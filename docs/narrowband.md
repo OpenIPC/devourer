@@ -309,7 +309,9 @@ chip-specific traps. The ones this port paid for, current-state:
 
    At 5 and 10 MHz the loop takes every frame for the same sender's. Two
    senders, one far off on either side, read like one across the edge, and the
-   loop steps where their average would have it hold.
+   loop steps where their average would have it hold. In the model at 5 MHz it
+   mostly comes to rest on one of them, but with a receiver that hears 160 or
+   more off it can go on stepping for as long as both send.
 
    One crystal code moved the tail by 5.6 to
    6.4 at 5 MHz on an RTL8812CU. By the vendor's scale (2.5 kHz a code at

@@ -136,9 +136,15 @@ class CfoTracker {
   void applied(bool ok) {
     _settle = ok;
     if (!ok) { /* nothing moved: judge neither the direction nor the wrap by it */
+      _home -= _step; /* where it still is */
       _step = 0;
       _edge = -1;
+      if (_homing) { /* once more, and not after a rest */
+        _looks = kLooks - 1;
+        _rest = 0;
+      }
     }
+    _homing = false;
   }
 
   /* The last average, in tail codes. */
@@ -155,6 +161,7 @@ class CfoTracker {
   static constexpr int kWideTicks = 2000 / kTickMs;
   static constexpr int kMaxStep = 12;
   static constexpr int kLookStep = 12;
+  static constexpr int kLooks = 7; /* a round, with the way home */
   static constexpr double kEdge = 96; /* from here on a tail may have wrapped */
   static constexpr double kEnable = 4.4, kStop = 4.0; /* the vendor's 11, 10 */
   /* Silence before a look: short where nothing at all was heard, longer after
@@ -225,10 +232,9 @@ class CfoTracker {
    * nearest first, back to that code, then a rest that doubles: a sender that
    * is off must not keep the crystal moving for ever. */
   int look(int cap) {
-    static constexpr int kAt[] = {kLookStep,     -kLookStep,    2 * kLookStep,
-                                  -2 * kLookStep, 3 * kLookStep, -3 * kLookStep,
-                                  0};
-    static constexpr int kN = sizeof(kAt) / sizeof(kAt[0]);
+    static constexpr int kAt[kLooks] = {
+        kLookStep,     -kLookStep,     2 * kLookStep, -2 * kLookStep,
+        3 * kLookStep, -3 * kLookStep, 0};
     if (_edge >= 0) {
       /* A step on a tail near the edge, and silence where it led, for as long
        * as that tail took to gather: a step that way from a tail that is true
@@ -254,14 +260,15 @@ class CfoTracker {
                                             : kLookTicks))
       return -1;
     _step = _wrap = 0; /* silent on that side too: the sender stopped */
-    while (_looks < kN) {
+    while (_looks < kLooks) {
       const int i = _looks++;
       const int nc = std::clamp(_home + kAt[i], 0, _t.cap_max);
-      if (_looks == kN) { /* back home */
+      if (_looks == kLooks) { /* back home */
         _looks = 0;
         _rest = _rest_next;
         _rest_next = (std::min)(_rest_next * 2, kRestMaxTicks);
         _quiet = 0;
+        _homing = nc != cap;
         return nc == cap ? -1 : nc;
       }
       /* Past a rail a look is the one before it on that side again, or home. */
@@ -287,6 +294,7 @@ class CfoTracker {
   bool _settle = false, _adjust = false, _invert = false;
   double _avg = 0, _band = kEnable;
   int _bw = 0, _ch = 0, _step = 0, _good = 0;
+  bool _homing = false; /* the code returned last is a round's way home */
   int _home = -1, _looks = 0, _rest = 0, _rest_next = kRestTicks;
   /* The wrap: the code a step on a tail near the edge was made from, and the
    * direction that such a step led into silence. */

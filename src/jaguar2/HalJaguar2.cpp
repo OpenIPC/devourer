@@ -586,8 +586,17 @@ void HalJaguar2::table_write_settle() {
 }
 
 void HalJaguar2::rf_write(uint8_t path, uint32_t addr, uint32_t value) {
-  if (addr == 0xfe || addr == 0xffe) {
+  /* The radio tables' delays. 0xfe is only in the 8822B's, around the
+   * synthesizer's AAC (RF 0xCA, 0xC9). The vendor and rtw88 wait 100 us. The
+   * wait between those two writes decides the AAC code (RF 0xC9[7:3], see
+   * do_lck): 4 up to 260 us, 5 from 310 us on (one 8812BU). Both are in the
+   * vendor's range; 5 ms is well clear of the step. */
+  if (addr == 0xffe) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    return;
+  }
+  if (addr == 0xfe) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
     return;
   }
   /* Jaguar 3-wire LSSI write: BB reg 0xC90 (path A) / 0xE90 (path B),

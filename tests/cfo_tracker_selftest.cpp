@@ -295,6 +295,50 @@ int main() {
     CHECK(std::abs(p.offset()) <= 6);
     CHECK(p.moves == moves);
   }
+  /* Nor taken for wrapped in the pause after a step from a tail near the edge,
+   * where each burst comes within one tick. */
+  for (int pause : {9, 14, 19, 24, 28}) {
+    CfoTracker t(devourer::kCfo8822B);
+    Pair p;
+    p.best = 37;
+    p.cap = 20;
+    p.reach = 127;
+    p.noise = 0;
+    int moves = 0;
+    for (int i = 0; i < 80; i++) {
+      p.fps = 80;
+      p.run(t, 1);
+      p.fps = 0;
+      p.run(t, pause);
+      if (i == 9)
+        moves = p.moves;
+    }
+    CHECK(p.cap == 37);
+    CHECK(p.moves == moves);
+  }
+  /* A wrap found out by a short step, at a rail: where it was heard is still
+   * the code to leave behind, by a tune and by the end of the loop. */
+  for (bool tune : {false, true}) {
+    CfoTracker t(devourer::kCfo8822B);
+    Pair p;
+    p.cap = 5;
+    p.fps = 0;
+    p.run(t, 1);
+    for (int i = 0; i < 8; i++)
+      t.add(-120);
+    p.run(t, 1);
+    CHECK(p.cap == 0);
+    for (int k = 0; k < 60 && p.cap == 0; k++)
+      p.run(t, 1);
+    CHECK(p.cap == 10);
+    CHECK(t.parting() == 5);
+    if (!tune)
+      continue;
+    p.ch = SelectedChannel{36, 0, CHANNEL_WIDTH_20};
+    p.run(t, 1);
+    CHECK(p.cap == 5);
+    CHECK(t.parting() == -1);
+  }
   /* Writes that fail: nothing believed, tried again. */
   {
     CfoTracker t(jgr3());
@@ -428,8 +472,9 @@ int main() {
       p.reach = 140;
       p.best = tu.cap_max > 0x3f ? 55 : 32;
       p.cap = from - 55 + static_cast<int>(p.best);
-      p.run(t, tu.raw_per_code_5mhz > 0 ? 40 : 120);
+      p.run(t, tu.raw_per_code_5mhz > 0 ? 65 : 150);
       CHECK(std::abs(p.cap - p.best) <= 1);
+      CHECK(t.parting() == -1);
       const int moves = p.moves;
       p.run(t, 600);
       CHECK(p.moves == moves);
@@ -444,7 +489,9 @@ int main() {
     p.run(t, 2);
     CHECK(p.cap == 50);
     p.fps = 0;
-    p.run(t, 8);
+    p.run(t, 28);
+    CHECK(p.cap == 50);
+    p.run(t, 6);
     CHECK(p.cap == 26 && t.parting() == 38);
     p.run(t, 30);
     CHECK(p.cap == 38 && p.hits[26] == 1 && p.hits[50] == 1);
@@ -465,7 +512,7 @@ int main() {
     p.run(t, 2);
     CHECK(p.writes == 1 && p.cap == 38);
     p.fps = 0;
-    p.run(t, 8);
+    p.run(t, 32); /* until the wrap would be concluded */
     p.write_ok = true;
     p.fps = 400;
     p.best = 21; /* 102 off the other way */

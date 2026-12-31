@@ -84,7 +84,7 @@ class CfoTracker {
     ++_age;
     const bool moved = bw_mhz != _bw || ch.Channel != _ch;
     /* In the middle of a search: the crystal goes back first. */
-    const int back = moved && _looks > 0 && _home >= 0 && _home != cap ? _home : -1;
+    const int back = moved && parting() >= 0 && _home != cap ? _home : -1;
     if (moved) { /* another scale, perhaps another sender: start over, but from
                   * the last good code */
       _bw = bw_mhz;
@@ -92,7 +92,7 @@ class CfoTracker {
       _band = kEnable;
       _step = _good = _looks = _rest = _quiet = _wrap = 0;
       _edge = -1;
-      _tracked = false;
+      _tracked = _away = false;
       _rest_next = kRestTicks;
     }
     {
@@ -164,7 +164,7 @@ class CfoTracker {
   bool searching() const { return _looks > 0 || _rest > 0; }
   /* The code to leave behind when the loop ends: in the middle of a search the
    * one it started from, else -1 for the one that is there. */
-  int parting() const { return _looks > 0 ? _home : -1; }
+  int parting() const { return _looks > 0 || _away ? _home : -1; }
   /* The last tick() had an average to judge: a code it returned without one is
    * a look, or the way back from one. */
   bool measured() const { return _measured; }
@@ -196,6 +196,7 @@ class CfoTracker {
     _looks = _rest = 0;
     _rest_next = kRestTicks;
     _tracked = true;
+    _away = false;
     const double prev = _avg;
     _avg = avg;
     const double mag = std::fabs(avg);
@@ -249,11 +250,12 @@ class CfoTracker {
         kLookStep,     -kLookStep,     2 * kLookStep, -2 * kLookStep,
         3 * kLookStep, -3 * kLookStep, 0};
     if (_edge >= 0) {
-      /* A step on a tail near the edge, and silence where it led, for as long
-       * as that tail took to gather: a step that way from a tail that is true
-       * ends nearer the sender. It had wrapped. As far to the other side of
-       * where it was heard. */
-      if (_quiet < (std::max)(kLookTicks, _span))
+      /* A step on a tail near the edge, and silence where it led: a step that
+       * way from a tail that is true ends nearer the sender. It had wrapped. As
+       * far to the other side of where it was heard. Not before the pause of a
+       * sender in bursts would be over, nor sooner than that tail took to
+       * gather. */
+      if (_quiet < (std::max)(kHeardTicks, _span))
         return -1;
       const int nc = std::clamp(2 * _edge - cap, 0, _t.cap_max);
       _wrap = cap > _edge ? 1 : -1;
@@ -263,6 +265,7 @@ class CfoTracker {
       _edge = -1;
       _step = _quiet = _good = 0;
       _tracked = false;
+      _away = true;
       if (nc != cap)
         return nc;
     }
@@ -278,6 +281,7 @@ class CfoTracker {
       const int nc = std::clamp(_home + kAt[i], 0, _t.cap_max);
       if (_looks == kLooks) { /* back home */
         _looks = 0;
+        _away = false;
         _rest = _rest_next;
         _rest_next = (std::min)(_rest_next * 2, kRestMaxTicks);
         _quiet = 0;
@@ -308,6 +312,7 @@ class CfoTracker {
   double _avg = 0, _band = kEnable;
   int _bw = 0, _ch = 0, _step = 0, _good = 0;
   bool _homing = false; /* the code returned last is a round's way home */
+  bool _away = false; /* at the other side of a wrap, no look made yet */
   int _home = -1, _looks = 0, _rest = 0, _rest_next = kRestTicks;
   /* The wrap: the code a step on a tail near the edge was made from, and the
    * direction that such a step led into silence. */

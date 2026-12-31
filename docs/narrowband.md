@@ -302,11 +302,13 @@ chip-specific traps. The ones this port paid for, current-state:
    The tail wraps: it is a signed byte, and a sender heard more than 127 off
    reads with the other sign. The loop cannot see that in the tail. It sees it
    in what follows: the step such a tail asks for ends in silence, and it then
-   looks as far to the other side of where it heard the sender. That costs
-   about a second. At a rail, where there is no step to make, a wrapped tail is
-   taken at its word and the code stays there. All of this is from a model: no
-   card was seen to hear that far, nor whether the chip wraps there or stops
-   at 127 (then the tail is right, and none of this acts).
+   looks as far to the other side of where it heard the sender. It waits 3 s
+   for that, or the pause of a sender in bursts would pass for it. One that
+   bursts less often, from a tail of 96 to 127, is still taken for wrapped and
+   may never be reached. At a rail, where there is no step to make, a wrapped
+   tail is taken at its word and the code stays there. All of this is from a
+   model: no card was seen to hear that far, nor whether the chip wraps there
+   or stops at 127 (then the tail is right, and none of this acts).
 
    At 5 and 10 MHz the loop takes every frame for the same sender's. Two
    senders, one far off on either side, read like one across the edge, and the

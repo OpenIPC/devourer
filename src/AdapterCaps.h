@@ -450,8 +450,9 @@ struct AdapterCaps {
                                     * 0x3f on Jaguar1/2, 0x7f on Jaguar3) */
   uint8_t xtal_cap_default = 0;    /* efuse/default crystal-cap code */
   /* ...which is not known before the EFUSE is read: on Jaguar3, Kestrel and
-   * the 8814A not before the first bring-up. Nor where a Jaguar3's or
-   * Kestrel's EFUSE has none, or a Jaguar1's is not valid. The code above is 0
+   * the 8814A not before the first bring-up. Nor where a Kestrel's
+   * EFUSE has none, a Jaguar3's has none and was not read whole or is an
+   * 8822C's with Bluetooth, or a Jaguar1's is not valid. The code above is 0
    * then. Kestrel's is there to read only (xtal_cap_max 0). */
   bool xtal_cap_default_known = false;
   bool fastretune_ok = false;      /* lean FastRetune override exists */

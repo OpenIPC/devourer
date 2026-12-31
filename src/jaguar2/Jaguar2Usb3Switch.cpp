@@ -5,11 +5,7 @@
 #include "RtlAdapter.h"
 #include "Usb3Switch.h"
 
-#if defined(__ANDROID__) || defined(_MSC_VER) || defined(__APPLE__)
 #include <libusb.h>
-#else
-#include <libusb-1.0/libusb.h>
-#endif
 
 #include <chrono>
 #include <cstdint>

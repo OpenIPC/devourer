@@ -252,7 +252,8 @@ chip-specific traps. The ones this port paid for, current-state:
    - **What a bring-up resets.** The code outlives the session and a bring-up,
      until the card loses power. A Jaguar3 and a Jaguar1 bring-up load the
      module's own code from the EFUSE over it, as the vendor's does, unless
-     `tuning.xtal_cap` names another (Jaguar3: only where EFUSE 0xB9 has one).
+     `tuning.xtal_cap` names another. A Jaguar3 whose EFUSE is blank there gets
+     the vendor's 0x3f, an 8822C with Bluetooth nothing.
      So a tracked code is gone with the next bring-up: an application that
      wants to keep it reads `GetXtalCap()` once the RX loop has returned, while
      the device is still there, and passes it as `tuning.xtal_cap`. Earlier it

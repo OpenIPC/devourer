@@ -1000,6 +1000,16 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
         flag = false;
     }
   } brought_up_guard{_brought_up};
+  /* The same for the crystal code: a queued write counts as done until the
+   * batch closes. After a failure it is not known what the chip has. */
+  struct XtalGuard {
+    std::atomic<int> &cap;
+    bool committed = false;
+    ~XtalGuard() {
+      if (!committed)
+        cap = -1;
+    }
+  } xtal_guard{_xtal_cap};
   _brought_up = false;
   forget_tx_power();
   _radioManagement.forget_fw_switch();
@@ -1063,6 +1073,7 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
     }
     for (int attempt = 1;; ++attempt) {
       try {
+        load_xtal_cap(); /* reads a register: not after the pins below */
         StartCwTone(g);
         break;
       } catch (const std::exception &ex) {
@@ -1086,6 +1097,7 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
     if (!batch.end())
       throw std::runtime_error(
           "Jaguar3: pipelined register write(s) failed during CW-tone arm");
+    xtal_guard.committed = true;
     _logger->info("Jaguar3: CW tone hold (minimal bring-up, no coex thread)");
     return;
   }
@@ -1253,6 +1265,7 @@ void RtlJaguar3Device::InitWrite(SelectedChannel channel) {
     throw std::runtime_error(
         "Jaguar3: pipelined register write(s) failed during bring-up");
   brought_up_guard.committed = true;
+  xtal_guard.committed = true;
   /* The timing closes here, before the coex thread starts: it shares the
    * adapter's transfer counter, so anything emitted after it would count
    * that thread's register and H2C traffic as bring-up. */
@@ -2120,26 +2133,25 @@ void RtlJaguar3Device::cfo_tick() {
  * else the module's own from the EFUSE, as the vendor's init writes it
  * (rtl8822c_phy.c and rtl8822e_phy.c, init_bb_reg). The register outlives a
  * bring-up, so without this a session starts from the code the one before it
- * left, a CFO tracker's or half a search's. Nothing where the EFUSE has none:
- * what the vendor writes then is not known here (HalJaguar3). Takes _reg_mu. */
+ * left, a CFO tracker's or half a search's. Nothing where the vendor's code is
+ * not known (HalJaguar3::crystal_cap_default). Takes _reg_mu. */
 void RtlJaguar3Device::load_xtal_cap() {
   if (_cfg.tuning.xtal_cap)
     SetXtalCap(*_cfg.tuning.xtal_cap);
-  else if (_hal.crystal_cap_programmed())
+  else if (_hal.crystal_cap_default())
     SetXtalCap(-1);
 }
 
 int RtlJaguar3Device::SetXtalCap(int cap) {
   /* phydm_set_crystal_cap_reg (8822C/8822E): a 7-bit code into
    * 0x1040[23:17] AND 0x1040[16:10] (Xo and Xi), reg = cap | (cap << 7).
-   * cap < 0 reverts to the module's own value from the EFUSE, where it has
-   * one. */
-  if (cap < 0 && !_hal.crystal_cap_programmed()) {
+   * cap < 0 reverts to the module's own value, where it is known. */
+  const std::optional<uint8_t> own = _hal.crystal_cap_default();
+  if (cap < 0 && !own) {
     _logger->warn("Jaguar3: no crystal-cap code known from the EFUSE, left as it is");
     return -1;
   }
-  const uint8_t c =
-      cap < 0 ? _hal.crystal_cap_default() : static_cast<uint8_t>(cap & 0x7F);
+  const uint8_t c = cap < 0 ? *own : static_cast<uint8_t>(cap & 0x7F);
   const uint32_t reg = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 7);
   std::lock_guard<std::mutex> lk(_reg_mu);
   const uint32_t v = _device.rtw_read32(0x1040);
@@ -2212,9 +2224,9 @@ devourer::AdapterCaps RtlJaguar3Device::GetAdapterCaps() {
   c.hw_injected_mgmt_txtsf = true; /* bench 8812CU + 8812EU: injected 0x50/0x80 stamped, 38–41 µs spread */
   c.tsf_write_ok = true;     /* WriteTsf: REG_TSFTR (8822C readback) */
   c.xtal_cap_max = 0x7f;   /* 7-bit AFE crystal-cap trim (0x1040) */
-  c.xtal_cap_default_known = _hal.crystal_cap_programmed();
-  if (c.xtal_cap_default_known)
-    c.xtal_cap_default = _hal.crystal_cap_default();
+  const std::optional<uint8_t> xtal = _hal.crystal_cap_default();
+  c.xtal_cap_default_known = xtal.has_value();
+  c.xtal_cap_default = xtal.value_or(0);
   /* LDPC RX: both variants decode HT+VHT LDPC (bench: encoding-matrix
    * devourer↔devourer cells at full delivery, 8812CU + 8812EU-paired 8812AU
    * cross-checked reporting ldpc=1) and report it per-frame from PHY-status

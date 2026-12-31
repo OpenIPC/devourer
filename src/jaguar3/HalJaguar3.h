@@ -2,6 +2,7 @@
 #define HAL_JAGUAR3_H
 
 #include <memory>
+#include <optional>
 
 #include "AdapterHealth.h"
 #include "logger.h"
@@ -55,7 +56,8 @@ public:
   /* 8822E physical efuse (OTP) access — the 8822C/Jaguar1 efuse_OneByteRead can't
    * read it (different addr layout, RDY bit, and a required sw-power-cut). */
   void efuse_pwr_cut_8822e(bool on);     /* bracket every read range */
-  uint8_t efuse_phys_read_8822e(uint16_t addr); /* one byte; pwr-cut must be on */
+  /* One byte; pwr-cut must be on. 0xFF where it is not answered: `ok` tells. */
+  uint8_t efuse_phys_read_8822e(uint16_t addr, bool *ok = nullptr);
   void config_pa_bias_8822e();           /* efuse PA-bias trim -> RF 0x60 (kfree) */
   void config_tx_path_8822c();           /* streams to antennas */
   void config_tx_trim_8822c();           /* efuse gain trim, PA bias (Trim8822c.h) */
@@ -246,8 +248,10 @@ private:
    * read_efuse_rfe_type + read_efuse_txpwr_base. Walks the whole programmed
    * area — sections are NOT ordered by logical base, so stopping once a
    * requested offset is passed would drop later sections that backfill lower
-   * offsets (see the .cpp for the measured case). */
-  void read_efuse_logical_map(uint8_t *map, size_t len);
+   * offsets (see the .cpp for the measured case). false where 0xFF in the map
+   * may not be a blank byte: one was not answered, the 8822E's walk ended on
+   * something else than a header, or there was no section at all. */
+  bool read_efuse_logical_map(uint8_t *map, size_t len);
 
   /* One-shot decode of the logical EFUSE into _efuse_cache during rtw_hal_init,
    * where OTP access is reliable. RFE + per-channel TX-power base are then served
@@ -256,24 +260,32 @@ private:
   void cache_efuse();
 
 public:
-  /* The module's crystal trim, EFUSE 0xB9 (7 bits). Only where
-   * crystal_cap_programmed(). */
-  uint8_t crystal_cap_default() const { return _efuse_cache[0xB9] & 0x7F; }
-  /* Whether 0xB9 was read and has one, by both of the vendor's tests (0xFF,
-   * and 0x7F in its 7 bits; a byte the read got no answer for is 0xFF too).
-   * Where it has, the vendor's init writes it, with its default settings on
-   * every card (Hal_EfuseParseXtal; hal_efuse_search_xtal_cap with
-   * rtw_8822c_xcap_overwrite = 1). Where it has not, the vendor takes a pair
-   * at 0x110 on an 8822C with Bluetooth, which is not read here, or a
-   * fallback. */
-  bool crystal_cap_programmed() const {
-    return _efuse_cache_valid && (_efuse_cache[0xB9] & 0x7F) != 0x7F;
+  /* The crystal code (7 bits) the vendor's init writes with its default
+   * settings, for an EFUSE it takes as valid (its ID is not checked here):
+   * 0xB9. Where that is 0xFF it is 0x3F, and 0x7F is a code
+   * (Hal_EfuseParseXtal). An 8822C with Bluetooth (0xC1[7:5] = 1) is the
+   * exception: 0x7F in the 7 bits is blank there, and the vendor goes on to a
+   * pair at 0x110 (hal_efuse_parse_xtal_cap_new), which is not read here.
+   * None then, before the EFUSE is read, and where 0xB9 looks blank but the
+   * EFUSE was not read whole. */
+  std::optional<uint8_t> crystal_cap_default() const {
+    if (!_efuse_cache_valid)
+      return std::nullopt;
+    const uint8_t b9 = _efuse_cache[0xB9];
+    if ((b9 & 0x7F) != 0x7F)
+      return static_cast<uint8_t>(b9 & 0x7F);
+    const bool bt =
+        _variant == ChipVariant::C8822C && _efuse_cache[0xC1] >> 5 == 1;
+    if (bt || !_efuse_complete)
+      return std::nullopt;
+    return b9 == 0xFF ? 0x3F : 0x7F;
   }
 
 private:
   friend struct ::Jaguar3TxPowerTest; /* tests/jaguar3_txpower_8822c_selftest.cpp */
   uint8_t _efuse_cache[0x100];
   bool _efuse_cache_valid = false;
+  bool _efuse_complete = false; /* what read_efuse_logical_map returned */
 
   /* EFUSE MAC (see perm_mac). Logical 0x157 sits past _efuse_cache, so the
    * 8822E capture decodes into a larger local buffer and copies both out —

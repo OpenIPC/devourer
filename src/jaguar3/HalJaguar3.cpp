@@ -658,7 +658,7 @@ void HalJaguar3::efuse_pwr_cut_8822e(bool on) {
 /* Single physical efuse byte via the 8822E "V1" EFUSE_CTRL layout: address at
  * BIT_EF_ADDR_V1 (shift 16 / mask 0x7ff), RDY = BIT(29) (NOT the 8822C BIT(31)),
  * data in [7:0]. Caller must have efuse_pwr_cut_8822e(true) + burst mode active. */
-uint8_t HalJaguar3::efuse_phys_read_8822e(uint16_t addr) {
+uint8_t HalJaguar3::efuse_phys_read_8822e(uint16_t addr, bool *ok) {
   constexpr uint16_t EFC = 0x0030;
   constexpr uint32_t kRdy = 1u << 29;          /* BIT_EF_RDY */
   constexpr uint32_t kAddr = 0x7ffu << 16;     /* BITS_EF_ADDR_V1 */
@@ -679,6 +679,8 @@ uint8_t HalJaguar3::efuse_phys_read_8822e(uint16_t addr) {
     if (t & kRdy)
       return static_cast<uint8_t>(t & 0xff);
   }
+  if (ok)
+    *ok = false;
   return 0xff;
 }
 
@@ -786,7 +788,7 @@ bool HalJaguar3::probe_efuse_map(uint8_t *map, size_t len) {
  * 0xCA — and returns a map that is 0xFF almost everywhere. On that adapter it
  * made read_efuse_rfe_type() return 0 while the kernel driver reads 0x03 from
  * the same chip, i.e. BB/RFE config chosen from an unprogrammed default. */
-void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
+bool HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
   constexpr uint16_t kPhysMax = 1024; /* EFUSE_REAL_CONTENT_LEN_8822C */
   for (size_t i = 0; i < len; ++i) map[i] = 0xFF;
 
@@ -796,9 +798,10 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
    * primitive. Returns the byte, or 0xff on failure (the walk treats 0xff as
    * end-of-map / skip, same as the original). */
   const bool eu = (_variant == ChipVariant::C8822E);
+  bool complete = true, any = false; /* any: a section was found */
   if (eu)
     efuse_pwr_cut_8822e(true);
-  auto rd = [this, eu](uint16_t a) -> uint8_t {
+  auto rd = [this, eu, &complete](uint16_t a) -> uint8_t {
     /* A section straddling the end of the physical area would otherwise run
      * `phys` past kPhysMax: the loop head checks it once per section, but a
      * header + ext + four data words advance it up to ten more bytes. That
@@ -809,9 +812,12 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
     if (a >= kPhysMax)
       return 0xFF;
     if (eu)
-      return efuse_phys_read_8822e(a);
+      return efuse_phys_read_8822e(a, &complete);
     uint8_t d = 0xFF;
-    return _device.efuse_OneByteRead(a, &d) ? d : 0xFF;
+    if (_device.efuse_OneByteRead(a, &d))
+      return d;
+    complete = false;
+    return 0xFF;
   };
 
   if (eu) {
@@ -832,8 +838,11 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
         continue;
       }
       ff_run = 0;
-      if ((h0 & 0xF0) != 0x30)
-        break; /* not a header marker — end of map */
+      if ((h0 & 0xF0) != 0x30) {
+        complete = false; /* not a header marker: what follows is not read */
+        break;
+      }
+      any = true;
       uint8_t h1 = rd(phys++);
       uint16_t block = static_cast<uint16_t>(((h0 & 0x0F) << 4) | (h1 >> 4));
       uint8_t word_en = h1 & 0x0F;
@@ -850,7 +859,7 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
       }
     }
     efuse_pwr_cut_8822e(false);
-    return;
+    return complete && any;
   }
 
   uint16_t phys = 0;
@@ -858,6 +867,7 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
     uint8_t hdr = rd(phys++);
     if (hdr == 0xFF)
       break;
+    any = true;
     uint16_t offset;
     uint8_t word_en;
     if ((hdr & 0x1F) == 0x0F) { /* extended header */
@@ -882,6 +892,7 @@ void HalJaguar3::read_efuse_logical_map(uint8_t *map, size_t len) {
       }
     }
   }
+  return complete && any;
 }
 
 /* Unprogrammed EFUSE reads back all-0xFF; an all-zero result means the map was
@@ -903,7 +914,7 @@ void HalJaguar3::cache_efuse() {
    * readable after TX/coex bring-up — the same constraint this cache exists
    * for. */
   uint8_t map[kMacLogicalOff + 0x10] = {};
-  read_efuse_logical_map(map, sizeof(map));
+  _efuse_complete = read_efuse_logical_map(map, sizeof(map));
   std::memcpy(_efuse_cache, map, sizeof(_efuse_cache));
   _efuse_cache_valid = true;
   std::memcpy(_perm_mac, map + mac_logical_off(), sizeof(_perm_mac));

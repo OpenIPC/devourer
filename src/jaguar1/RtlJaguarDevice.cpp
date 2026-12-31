@@ -2371,7 +2371,12 @@ int RtlJaguarDevice::SetXtalCap(int cap) {
                             : static_cast<uint8_t>(cap & 0x3F);
   const uint32_t val = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 6);
   std::lock_guard<std::mutex> lk(_xtal_mu);
-  _device.phy_set_bb_reg(0x002C, 0xFFFu << xtal_cap_shift(), val);
+  const int shift = xtal_cap_shift();
+  const uint32_t v = _device.rtw_read32(0x002C);
+  if (!_device.rtw_write32(0x002C, (v & ~(0xFFFu << shift)) | val << shift)) {
+    _logger->warn("Jaguar1: write of crystal-cap 0x{:02x} failed", c);
+    return -1;
+  }
   _xtal_cap = c;
   _logger->info("Jaguar1: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (efuse default)" : "");

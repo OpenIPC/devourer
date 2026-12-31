@@ -210,7 +210,7 @@ chip-specific traps. The ones this port paid for, current-state:
    few ppm, so trimming one end of a marginal pair moves the offset off the sync
    boundary. The trim range is per generation (`GetAdapterCaps().xtal_cap_max`:
    0x3f on Jaguar1/2, 0x7f on Jaguar3); the efuse default is `xtal_cap_default`
-   (once the EFUSE is read: `xtal_cap_default_known`).
+   (where it is known: `xtal_cap_default_known`).
    Bench-measured authority (SDR, CW tone, live-stepped on one warmed chip —
    `tests/xtal_cfo_sweep.sh sdr`): ~51 Hz/code at 5.2 GHz, a smooth monotonic
    pull, ~0.6 ppm over the mid-range and ~1.25 ppm across the full range —
@@ -248,8 +248,9 @@ chip-specific traps. The ones this port paid for, current-state:
      So a tracked code is gone with the next bring-up: an application that
      wants to keep it reads `GetXtalCap()` once the RX loop has returned, while
      the device is still there, and passes it as `tuning.xtal_cap`. Earlier it
-     may read a look of the search, which the loop's end takes back. **A Jaguar2 bring-up resets nothing:** once 0x10[6] is
-     set, the next session, tracked or not, starts from the last one's code,
+     may read a look of the search; the end of the loop writes back the code
+     the search began from. **A Jaguar2 bring-up resets nothing:** once 0x10[6]
+     is set, the next session, tracked or not, starts from the last one's code,
      also one left by a process that was killed in the middle of a search, up
      to 36 codes off.
    - **Bluetooth.** The vendor stops tracking while Bluetooth is on, because a

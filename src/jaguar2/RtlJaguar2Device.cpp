@@ -1359,8 +1359,10 @@ int RtlJaguar2Device::SetXtalCap(int cap) {
    * (0xB9; 0x20 when unprogrammed). */
   const uint8_t c = cap < 0 ? xtal_cap_factory() : static_cast<uint8_t>(cap & 0x3F);
   std::lock_guard<std::mutex> lk(_reg_mu); /* against the CFO tracker */
-  if (!_hal.write_crystal_cap(c))
+  if (!_hal.write_crystal_cap(c)) {
     _logger->warn("Jaguar2: the crystal-cap write did not take");
+    return -1;
+  }
   _xtal_cap = c;
   _logger->info("Jaguar2: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (efuse default)" : "");

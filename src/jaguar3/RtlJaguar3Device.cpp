@@ -2135,7 +2135,12 @@ void RtlJaguar3Device::load_xtal_cap() {
 int RtlJaguar3Device::SetXtalCap(int cap) {
   /* phydm_set_crystal_cap_reg (8822C/8822E): a 7-bit code into
    * 0x1040[23:17] AND 0x1040[16:10] (Xo and Xi), reg = cap | (cap << 7).
-   * cap < 0 reverts to the module's own value from the EFUSE. */
+   * cap < 0 reverts to the module's own value from the EFUSE, where it has
+   * one. */
+  if (cap < 0 && !_hal.crystal_cap_programmed()) {
+    _logger->warn("Jaguar3: no crystal-cap code known from the EFUSE, left as it is");
+    return -1;
+  }
   const uint8_t c =
       cap < 0 ? _hal.crystal_cap_default() : static_cast<uint8_t>(cap & 0x7F);
   const uint32_t reg = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 7);

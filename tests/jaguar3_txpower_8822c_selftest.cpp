@@ -299,6 +299,10 @@ struct Jaguar3TxPowerTest {
       is("set", x, 0x50, 0x50);
       up(x);
       is("the module's own again", x, 0x27, 0x27);
+      x.dev.SetXtalCap(0x50);
+      if (x.dev.SetXtalCap(-1) != 0x27)
+        ++g_fail;
+      is("a revert", x, 0x27, 0x27);
 
       /* An application that keeps the tracked code hands it to the next. */
       Jaguar3TxPowerTest keep(true, 0, 0x27, uint8_t{0x50});
@@ -313,6 +317,11 @@ struct Jaguar3TxPowerTest {
         up(y);
         is("none in the EFUSE", y, 0x35, -1);
         caps("none in the EFUSE", y, false, 0);
+        if (y.dev.SetXtalCap(-1) != -1) {
+          ++g_fail;
+          std::printf("FAIL crystal: a revert to a code the EFUSE has not\n");
+        }
+        is("a revert to none", y, 0x35, -1);
       }
 
       /* The EFUSE does not answer for that byte, the fourth there is. */

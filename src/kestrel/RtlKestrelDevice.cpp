@@ -1506,7 +1506,7 @@ devourer::AdapterCaps RtlKestrelDevice::GetAdapterCaps() {
   /* The beacon-queue EDCA is a plain MAC register on both buses. */
   c.beacon_backoff_ctl = true;
   /* efuse crystal-cap (no runtime trim wired) */
-  c.xtal_cap_default_known = _efuse.read;
+  c.xtal_cap_default_known = _efuse.xtal_cap_known;
   if (c.xtal_cap_default_known)
     c.xtal_cap_default = _efuse.xtal_cap;
   devourer::set_standard_freq_ranges(c);

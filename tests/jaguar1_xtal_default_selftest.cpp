@@ -63,6 +63,7 @@ int fails = 0;
 
 void expect(const char *what, bool id, int xtal, bool known, int code) {
   auto t = std::make_shared<FakeTransport>();
+  t->reg[0x0A] = 0x20; /* REG_9346CR: the autoload went well */
   if (id)
     word(t->efuse, 0, 0x29, 0x81);
   if (xtal >= 0)

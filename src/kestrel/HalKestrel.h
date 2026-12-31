@@ -24,6 +24,7 @@ namespace kestrel {
 struct EfuseInfo {
   std::array<uint8_t, 6> mac{};
   uint8_t xtal_cap = 0x3F;
+  bool xtal_cap_known = false; /* xtal_cap is the EFUSE's, not the fallback */
   uint8_t rfe_type = 0x01;
   uint8_t thermal_a = 0x22;
   uint8_t thermal_b = 0x22;

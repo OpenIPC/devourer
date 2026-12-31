@@ -98,8 +98,11 @@ inline void emit_adapter_caps(EventSink &sink, IRadio *dev) {
       .f("tsf_write", c.tsf_write_ok ? 1 : 0)
       .f("tbtt_follows_tsf", c.tbtt_follows_tsf ? 1 : 0)
       .f("beacon_backoff_ctl", c.beacon_backoff_ctl ? 1 : 0)
-      .f("xtal_cap_max", c.xtal_cap_max)
-      .f("xtal_cap_default", c.xtal_cap_default);
+      .f("xtal_cap_max", c.xtal_cap_max);
+  if (c.xtal_cap_default_known)
+    ev.f("xtal_cap_default", c.xtal_cap_default);
+  else
+    ev.f("xtal_cap_default", nullptr); /* not known: AdapterCaps.h */
 }
 
 } // namespace devourer

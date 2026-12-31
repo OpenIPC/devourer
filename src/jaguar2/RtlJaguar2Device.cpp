@@ -1359,8 +1359,10 @@ int RtlJaguar2Device::SetXtalCap(int cap) {
    * (0xB9; 0x20 when unprogrammed). */
   const uint8_t c = cap < 0 ? xtal_cap_factory() : static_cast<uint8_t>(cap & 0x3F);
   std::lock_guard<std::mutex> lk(_reg_mu); /* against the CFO tracker */
-  if (!_hal.write_crystal_cap(c))
+  if (!_hal.write_crystal_cap(c)) {
     _logger->warn("Jaguar2: the crystal-cap write did not take");
+    return -1;
+  }
   _xtal_cap = c;
   _logger->info("Jaguar2: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (efuse default)" : "");
@@ -1612,9 +1614,11 @@ devourer::AdapterCaps RtlJaguar2Device::GetAdapterCaps() {
   c.hw_injected_mgmt_txtsf = _variant == jaguar2::ChipVariant::C8822B;
   c.tsf_write_ok = true;     /* WriteTsf: REG_TSFTR (8822B readback) */
   c.xtal_cap_max = 0x3f; /* 6-bit AFE crystal-cap trim (0x24/0x28) */
-  c.xtal_cap_default = _hal.efuse_logical_byte(0xB9) == 0xFF
-                           ? 0x20
-                           : (_hal.efuse_logical_byte(0xB9) & 0x3f);
+  /* A byte the walk got no answer for reads 0xFF, as a blank one does. */
+  c.xtal_cap_default_known =
+      _hal.efuse_logical_byte(0xB9) != 0xFF || _hal.efuse_complete();
+  if (c.xtal_cap_default_known)
+    c.xtal_cap_default = xtal_cap_factory();
   c.fastretune_ok = true;
   /* TX descriptor TXPWR_OFSET LUT — on-air-confirmed: the RSSI sweep tracks
    * the vendor 0/-3/-7/-11/+3/+6 dB rungs (tests/txpkt_pwr_ofset_onair.sh). */

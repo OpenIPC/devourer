@@ -256,12 +256,18 @@ private:
   void cache_efuse();
 
 public:
-  /* The module's crystal trim, EFUSE 0xB9 (7 bits), the vendor's 0x3F when
-   * unprogrammed. The vendor's newer policy for an 8822C with Bluetooth prefers
-   * a pair at 0x110 where one is programmed; not read here. */
-  uint8_t crystal_cap_default() const {
-    const uint8_t v = _efuse_cache_valid ? _efuse_cache[0xB9] : 0xFF;
-    return v == 0xFF ? 0x3F : static_cast<uint8_t>(v & 0x7F);
+  /* The module's crystal trim, EFUSE 0xB9 (7 bits). Only where
+   * crystal_cap_programmed(). */
+  uint8_t crystal_cap_default() const { return _efuse_cache[0xB9] & 0x7F; }
+  /* Whether 0xB9 was read and has one, by both of the vendor's tests (0xFF,
+   * and 0x7F in its 7 bits; a byte the read got no answer for is 0xFF too).
+   * Where it has, the vendor's init writes it, with its default settings on
+   * every card (Hal_EfuseParseXtal; hal_efuse_search_xtal_cap with
+   * rtw_8822c_xcap_overwrite = 1). Where it has not, the vendor takes a pair
+   * at 0x110 on an 8822C with Bluetooth, which is not read here, or a
+   * fallback. */
+  bool crystal_cap_programmed() const {
+    return _efuse_cache_valid && (_efuse_cache[0xB9] & 0x7F) != 0x7F;
   }
 
 private:

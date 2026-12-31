@@ -2221,6 +2221,15 @@ if(DEVOURER_JAGUAR1)
     add_test(NAME jaguar1_cck_rssi COMMAND Jaguar1CckRssiSelftest)
 endif()
 
+# Headless guard for the Jaguar1 crystal default: known from a valid EFUSE map
+# only, not where the parser fell back.
+if(DEVOURER_JAGUAR1)
+    add_executable(Jaguar1XtalDefaultSelftest tests/jaguar1_xtal_default_selftest.cpp)
+    target_link_libraries(Jaguar1XtalDefaultSelftest PRIVATE devourer PkgConfig::libusb)
+    target_include_directories(Jaguar1XtalDefaultSelftest PRIVATE src)
+    add_test(NAME jaguar1_xtal_default COMMAND Jaguar1XtalDefaultSelftest)
+endif()
+
 # Headless guard for the USB TX-aggregation URB packing (src/TxAggPlan.h) —
 # block alignment, the never-a-bulk-multiple boundary shim, the OQT
 # descs-per-bulk guard, the frame/byte caps — plus the HalMAC descriptor agg

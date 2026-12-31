@@ -28,6 +28,7 @@ struct FakeTransport final : ITransport {
   std::recursive_mutex mu; /* the thermal thread reads too */
   std::map<int, uint8_t> reg;
   std::vector<uint8_t> efuse; /* physical */
+  bool efuse_dead = false;    /* no read of it is ever done */
   const std::thread::id main = std::this_thread::get_id();
   int boots = 0; /* firmware starts */
   int ticks = 0; /* thermal-meter reads by another thread */
@@ -79,7 +80,7 @@ struct FakeTransport final : ITransport {
       reg[0x80] = 0x78;
       reg[0x81] = 0xC0;
     }
-    if (a == 0x33 && !(v & 0x80)) { /* EFUSE_CTRL: a read, done */
+    if (a == 0x33 && !(v & 0x80) && !efuse_dead) { /* EFUSE_CTRL: a read, done */
       const size_t at = reg[0x31] | (reg[0x32] & 3u) << 8;
       reg[0x30] = at < efuse.size() ? efuse[at] : 0xFF;
       reg[0x33] = 0x80;
@@ -153,6 +154,21 @@ int main() {
    * 0xBA. Without one the device starts no tracker. */
   t->efuse = {0xEF, 0x20, 0xFF, 0xFF, 0x1E, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
   const SelectedChannel ch{36, 0, CHANNEL_WIDTH_20};
+  /* The caps' crystal default, which this generation reads from the EFUSE on
+   * demand, before any bring-up: the module's code, the vendor's 0x20 where
+   * 0xB9 is blank, and not known where the EFUSE gives no answer. */
+  for (int code : {0x0F, 0xFF, -1}) {
+    t->efuse[3] = static_cast<uint8_t>(code < 0 ? 0x0F : code);
+    t->efuse_dead = code < 0;
+    RtlJaguar2Device dev(RtlAdapter(t, log, cfg), log,
+                         jaguar2::ChipVariant::C8822B, cfg);
+    const AdapterCaps c = dev.GetAdapterCaps();
+    check(c.xtal_cap_default_known == (code >= 0) &&
+              c.xtal_cap_default == (code < 0 ? 0 : code == 0xFF ? 0x20 : code),
+          "the crystal default of the caps");
+  }
+  t->efuse[3] = 0xFF;
+  t->efuse_dead = false;
   {
     RtlJaguar2Device dev(RtlAdapter(t, log, cfg), log,
                          jaguar2::ChipVariant::C8822B, cfg);

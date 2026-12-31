@@ -3245,6 +3245,7 @@ bool HalKestrel::read_efuse(EfuseInfo &out, std::array<uint8_t, 1536> *raw_phys)
                                         (log[r::EFUSE_PCIE_DID_8852C + 1] << 8));
   }
   out.xtal_cap = def(log[r::EFUSE_RF_XTAL_8852B], 0x3F);
+  out.xtal_cap_known = log[r::EFUSE_RF_XTAL_8852B] != 0xFF;
   out.rfe_type = def(log[r::EFUSE_RF_RFE_8852B], 0x01);
   out.thermal_a = def(log[r::EFUSE_RF_THERMAL_A_8852B], 0x22);
   out.thermal_b = def(log[r::EFUSE_RF_THERMAL_B_8852B], 0x22);

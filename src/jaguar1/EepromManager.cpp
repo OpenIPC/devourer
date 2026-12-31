@@ -1565,7 +1565,7 @@ void EepromManager::Hal_EfuseParseIDCode8812A() {
   u16 EEPROMId;
 
   /* Checl 0x8129 again for making sure autoload status!! */
-  EEPROMId = ReadLE2Byte(&efuse_eeprom_data);
+  EEPROMId = static_cast<u16>(efuse_eeprom_data[0] | efuse_eeprom_data[1] << 8);
   if (EEPROMId != RTL_EEPROM_ID) {
     _logger->error("EEPROM ID({:x}) is invalid!!\n", EEPROMId);
     _device.AutoloadFailFlag = true;
@@ -1639,6 +1639,7 @@ void EepromManager::Hal_EfuseParseBTCoexistInfo8812A() {
 #define EEPROM_DEFAULT_CRYSTAL_CAP_8812 0x20
 
 void EepromManager::Hal_EfuseParseXtal_8812A() {
+  crystal_cap_known = !_device.AutoloadFailFlag;
   if (!_device.AutoloadFailFlag) {
     crystal_cap = efuse_eeprom_data[EEPROM_XTAL_8812];
     if (crystal_cap == 0xFF) {

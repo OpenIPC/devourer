@@ -1505,7 +1505,10 @@ devourer::AdapterCaps RtlKestrelDevice::GetAdapterCaps() {
   c.tbtt_follows_tsf = !_device.is_usb();
   /* The beacon-queue EDCA is a plain MAC register on both buses. */
   c.beacon_backoff_ctl = true;
-  c.xtal_cap_default = _efuse.xtal_cap; /* efuse crystal-cap (no runtime trim wired) */
+  /* efuse crystal-cap (no runtime trim wired) */
+  c.xtal_cap_default_known = _efuse.xtal_cap_known;
+  if (c.xtal_cap_default_known)
+    c.xtal_cap_default = _efuse.xtal_cap;
   devourer::set_standard_freq_ranges(c);
 
   if (_variant == kestrel::ChipVariant::C8852C) {

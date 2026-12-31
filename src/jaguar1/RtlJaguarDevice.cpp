@@ -2371,7 +2371,12 @@ int RtlJaguarDevice::SetXtalCap(int cap) {
                             : static_cast<uint8_t>(cap & 0x3F);
   const uint32_t val = static_cast<uint32_t>(c) | (static_cast<uint32_t>(c) << 6);
   std::lock_guard<std::mutex> lk(_xtal_mu);
-  _device.phy_set_bb_reg(0x002C, 0xFFFu << xtal_cap_shift(), val);
+  const int shift = xtal_cap_shift();
+  const uint32_t v = _device.rtw_read32(0x002C);
+  if (!_device.rtw_write32(0x002C, (v & ~(0xFFFu << shift)) | val << shift)) {
+    _logger->warn("Jaguar1: write of crystal-cap 0x{:02x} failed", c);
+    return -1;
+  }
   _xtal_cap = c;
   _logger->info("Jaguar1: crystal-cap set to 0x{:02x}{}", c,
                 cap < 0 ? " (efuse default)" : "");
@@ -2450,7 +2455,9 @@ devourer::AdapterCaps RtlJaguarDevice::GetAdapterCaps() {
                               * above is this family's egress-stamped frame */
   c.tsf_write_ok = true; /* WriteTsf: bare REG_TSFTR (8821AU readback) */
   c.xtal_cap_max = 0x3f; /* 6-bit AFE crystal-cap trim (0x2C) */
-  c.xtal_cap_default = _eepromManager->crystal_cap & 0x3f;
+  c.xtal_cap_default_known = _eepromManager->crystal_cap_known;
+  if (c.xtal_cap_default_known)
+    c.xtal_cap_default = _eepromManager->crystal_cap & 0x3f;
   devourer::set_standard_freq_ranges(c);
 
   /* Identity from the EFUSE version-id. The die name is refined by the RF-type:

@@ -916,8 +916,18 @@ void RtlJaguarDevice::apply_ac_tx_queue_knobs() {
  * NORMAL, VO/MGT/HIGH -> HIGH) and the vendor three_out_pipe orders the
  * pipes (HIGH, NORMAL, LOW). Knob off: the first endpoint, as before. */
 uint8_t RtlJaguarDevice::tx_ep_for(const uint8_t *txdesc) const {
-  if (!_cfg.tx.data_on_be || !ac_queue_ok())
+  const bool ampdu_peer = _ampdu.enabled && !_ampdu.no_ack;
+  if (!ampdu_peer && (!_cfg.tx.data_on_be || !ac_queue_ok()))
     return _device.first_bulk_out_ep();
+  /* A frame of a BlockAck agreement sits on a data queue, and that queue only
+   * drains from its own pipe. Measured on an RTL8811AU (8821A die): BE
+   * frames written to the first pipe never air. Two pipes: BE/BK take the
+   * second, everything else the first (_InitNormalChipTwoOutEpPriority). */
+  if (_device.bulk_out_ep_count() < 2)
+    return _device.first_bulk_out_ep();
+  if (_device.bulk_out_ep_count() == 2)
+    return (txdesc[0x05] & 0x1f) <= 3 ? _device.nth_bulk_out_ep(1)
+                                      : _device.first_bulk_out_ep();
   switch (txdesc[0x05] & 0x1f) { /* QSEL: dword1 [12:8], SET_TX_DESC_QUEUE_SEL_8812 */
   case 0: case 1: case 2: case 3: /* BE, BK */
     return _device.nth_bulk_out_ep(2);
@@ -1724,7 +1734,24 @@ size_t RtlJaguarDevice::build_tx_block(const uint8_t *packet, size_t length,
      * then the raw DEVOURER_TX_QSEL / DEVOURER_TX_AMPDU spike knobs override
      * for register-level experimentation. Dword2/3 — inside the checksummed
      * 32 bytes (checksum runs below). */
-    if (am.enabled) {
+    /* Against a real BlockAck peer (no_ack = false) only the frames the
+     * agreement covers may be marked: unicast QoS data of the mode's TID.
+     * Management, EAPOL and group frames keep their own queue and retry
+     * limit. Those marked keep the caller's sequence number: the peer's
+     * reorder window starts at the number the caller put in its ADDBA. The
+     * no-peer broadcast flavour marks every frame, as before. */
+    const bool mark = am.enabled &&
+                      (am.no_ack ||
+                       devourer::ampdu_covers_frame(packet + radiotap_length,
+                                                    real_packet_length, am.tid));
+    if (mark) {
+      if (!am.no_ack) {
+        /* With HWSEQ off the number on air comes from the descriptor, not
+         * from the 802.11 header. */
+        const uint8_t *h = packet + radiotap_length;
+        SET_TX_DESC_HWSEQ_EN_8812(usb_frame, 0);
+        SET_TX_DESC_SEQ_8812(usb_frame, (h[22] | h[23] << 8) >> 4);
+      }
       SET_TX_DESC_QUEUE_SEL_8812(usb_frame, am.tid);
       SET_TX_DESC_AGG_ENABLE_8812(usb_frame, 1);
       SET_TX_DESC_MAX_AGG_NUM_8812(usb_frame, am.max_num & 0x1f);

@@ -2253,6 +2253,11 @@ target_link_libraries(TxQueueSelftest PRIVATE devourer)
 target_include_directories(TxQueueSelftest PRIVATE src)
 add_test(NAME txqueue_map COMMAND TxQueueSelftest)
 
+# Which frames a BlockAck agreement covers (src/AmpduMode.h).
+add_executable(AmpduCoverSelftest tests/ampdu_cover_selftest.cpp)
+target_include_directories(AmpduCoverSelftest PRIVATE src)
+add_test(NAME ampdu_cover COMMAND AmpduCoverSelftest)
+
 # The same routing at its call sites: a headless Jaguar3 device on a fake
 # transport, over USB with too few endpoints and over PCIe. Also the order of
 # Stop() on PCIe.

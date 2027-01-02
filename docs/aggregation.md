@@ -156,18 +156,19 @@ airtime ground truth):
   the deep feed A-MPDU needs is currently HalMAC-only. Jaguar1's descriptor
   path still marks frames aggregatable, but the multiplier is not reachable
   without a feed rework.
-- **Jaguar1 against a real BlockAck peer (`no_ack = false`) does reach it**,
-  from that same async path, measured on an RTL8811AU (8821A die) as a station
-  on a WPA2 AP at 5 GHz / 80 MHz: HTTP upload 35 Mb/s with single frames,
-  187-208 Mb/s aggregated. Three things it took: the frames are written to
-  the BE queue's own bulk-OUT pipe (written to the first pipe they never air),
-  they carry the caller's sequence number in the descriptor SEQ field with
-  HWSEQ off (the peer's window starts at the number in the ADDBA request, and
-  with SEQ left at 0 the peer acknowledged everything and delivered nothing),
-  and only unicast QoS data of the mode's TID is marked
-  (`ampdu_covers_frame`). The ADDBA exchange is the caller's. An aggregate
-  yields one CCX report for many frames. The 8812A and 8814A share this code
-  and are unmeasured in this mode.
+- **Jaguar1 against a real BlockAck peer (`no_ack = false`) reaches it** from
+  that same async path. Measured on an RTL8811AU (8821A die) as a station on a
+  WPA2 AP at 5 GHz / 80 MHz, retry limit 12, retry rate fallback off, HTTP
+  upload over the internet in 8 s runs: 34.7 Mb/s with single frames; 84, 208
+  and 187 Mb/s aggregated, the first of those while the caller's rate control
+  was still climbing. In this mode only unicast QoS data of the mode's TID is
+  marked (`ampdu_covers_frame`); each frame is written to the bulk-OUT pipe of
+  its own queue, because a queue drains only from its own pipe, and a USB
+  batch never mixes queues (`tx_run_class`); marked frames carry the caller's
+  sequence number in the descriptor SEQ field with HWSEQ off, because the
+  peer's reorder window starts at the number in the ADDBA request. The ADDBA
+  exchange is the caller's. An aggregate yields one CCX report for many
+  frames. The 8812A and 8814A share this code and are unmeasured in this mode.
 - **The RTL8733B aggregates too, on two conditions the Jaguar recipe does not
   have.** Its MAC forms A-MPDUs only from frames it numbers itself (the mode
   sets EN_HWSEQ, so the caller's sequence numbers are replaced), and its data

@@ -77,14 +77,37 @@ struct AmpduMode {
 };
 
 /* Whether an 802.11 frame (no radiotap, no FCS) belongs to a BlockAck
- * agreement on `tid`: unicast QoS data of that TID that carries a body. */
+ * agreement on `tid`: unicast QoS data of that TID that carries a body, other
+ * than a cleartext EAPOL frame (a key handshake goes out on its own). The
+ * EtherType of a protected frame cannot be read here: a caller that wants its
+ * encrypted EAPOL kept out sends it as non-QoS data or on another TID. */
 inline bool ampdu_covers_frame(const uint8_t *f, size_t len, uint8_t tid) {
   if (f == nullptr || len < 26 || (f[0] & 0xcf) != 0x88) /* QoS data, +CF bits */
     return false;
   if (f[4] & 0x01) /* group-addressed */
     return false;
   const size_t qos = (f[1] & 0x03) == 0x03 ? 30 : 24; /* 4-address header */
-  return len >= qos + 2 && (f[qos] & 0x0f) == tid;
+  if (len < qos + 2 || (f[qos] & 0x0f) != tid)
+    return false;
+  if (!(f[1] & 0x40)) { /* not protected: LLC/SNAP follows the header */
+    const size_t llc = qos + 2 + ((f[1] & 0x80) ? 4 : 0); /* +HT Control */
+    if (len >= llc + 8 && f[llc] == 0xaa && f[llc + 1] == 0xaa &&
+        f[llc + 6] == 0x88 && f[llc + 7] == 0x8e)
+      return false;
+  }
+  return true;
+}
+
+/* Which queue a frame leaves by, as far as sharing a USB transfer goes: one
+ * transfer goes to one bulk-OUT pipe, so a batch must not mix these. */
+enum class TxRun : uint8_t { Mgmt, DataBe, AmpduPeer };
+inline TxRun tx_run_class(const uint8_t *f, size_t len, const AmpduMode &am,
+                          bool data_on_be) {
+  if (am.enabled && !am.no_ack && ampdu_covers_frame(f, len, am.tid))
+    return TxRun::AmpduPeer;
+  if (data_on_be && f != nullptr && len > 0 && ((f[0] >> 2) & 0x3) == 0x2)
+    return TxRun::DataBe;
+  return TxRun::Mgmt;
 }
 
 /* Parse "tid/maxnum[/density[/noack[/maxtime_hex]]]" into an AmpduMode

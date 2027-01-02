@@ -1289,7 +1289,8 @@ size_t RtlJaguarDevice::send_packets(const TxPacketView *pkts, size_t count) {
      * build_tx_block when that frame leads the next URB. */
     std::vector<size_t> lens;
     int run_chan = 0; /* 0 = no per-packet CHANNEL seen yet (current channel) */
-    bool run_data = false;
+    devourer::TxRun run_class = devourer::TxRun::Mgmt;
+    const devourer::AmpduMode am = _ampdu;
     for (size_t i = done; i < count && lens.size() < lim.max_frames; ++i) {
       const uint16_t rlen =
           devourer::radiotap_hdr_len(pkts[i].data, pkts[i].len);
@@ -1298,16 +1299,16 @@ size_t RtlJaguarDevice::send_packets(const TxPacketView *pkts, size_t count) {
           ++done; /* skip a malformed leading frame (contract: skipped) */
         break;
       }
-      /* DEVOURER_TX_DATA_BE: DATA and the rest leave on different endpoints
-       * and one URB goes to one, so a change of frame type ends the run. */
-      if (_cfg.tx.data_on_be && ac_queue_ok()) {
-        const bool data =
-            pkts[i].len > rlen && devourer::dot11_is_data(pkts[i].data[rlen]);
-        if (lens.empty())
-          run_data = data;
-        else if (data != run_data)
-          break;
-      }
+      /* Frames of different queues leave on different endpoints
+       * (DEVOURER_TX_DATA_BE, or A-MPDU against a BlockAck peer) and one URB
+       * goes to one, so a change of queue ends the run. */
+      const devourer::TxRun cls = devourer::tx_run_class(
+          pkts[i].data + rlen, pkts[i].len > rlen ? pkts[i].len - rlen : 0, am,
+          _cfg.tx.data_on_be && ac_queue_ok());
+      if (lens.empty())
+        run_class = cls;
+      else if (cls != run_class)
+        break;
       const int want =
           devourer::radiotap_peek_channel(pkts[i].data, pkts[i].len);
       if (lens.empty())

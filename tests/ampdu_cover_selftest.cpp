@@ -49,6 +49,49 @@ int main() {
     ++g_fail;
     std::printf("FAIL: null frame\n");
   }
+  /* Cleartext EAPOL in a QoS frame, with and without an HT Control field. */
+  for (const size_t llc : {size_t(26), size_t(30)}) {
+    std::vector<uint8_t> e =
+        frame(0x88, llc == 30 ? 0x81 : 0x01, 0x02, 24, 0x00);
+    e[llc] = e[llc + 1] = 0xaa;
+    e[llc + 2] = 0x03;
+    e[llc + 6] = 0x08; /* IPv4 */
+    expect(true, "QoS data, IPv4", e, 0);
+    e[llc + 6] = 0x88;
+    e[llc + 7] = 0x8e;
+    expect(false, "QoS EAPOL in the clear", e, 0);
+  }
+
+  /* Batching: what may share a USB transfer. */
+  const auto cls = [](const std::vector<uint8_t> &f,
+                      const devourer::AmpduMode &m, bool be) {
+    return devourer::tx_run_class(f.data(), f.size(), m, be);
+  };
+  const auto check = [](bool ok, const char *what) {
+    if (!ok) {
+      ++g_fail;
+      std::printf("FAIL: %s\n", what);
+    }
+  };
+  const std::vector<uint8_t> qos = frame(0x88, 0x01, 0x02, 24, 0x00);
+  const std::vector<uint8_t> mgmt = frame(0xd0, 0x00, 0x02, 0, 0);
+  const std::vector<uint8_t> plain = frame(0x08, 0x01, 0x02, 0, 0);
+  devourer::AmpduMode off, peer, bcast;
+  peer.enabled = bcast.enabled = true;
+  peer.no_ack = false;
+  check(cls(qos, peer, false) != cls(mgmt, peer, false),
+        "peer mode: covered data and management never share a transfer");
+  check(cls(qos, peer, false) != cls(plain, peer, false),
+        "peer mode: covered and other data never share a transfer");
+  check(cls(plain, peer, false) == cls(mgmt, peer, false),
+        "peer mode: uncovered frames may share one");
+  check(cls(qos, off, false) == cls(mgmt, off, false) &&
+            cls(qos, bcast, false) == cls(mgmt, bcast, false),
+        "mode off or no-ack: batching as before");
+  check(cls(plain, off, true) != cls(mgmt, off, true) &&
+            cls(plain, off, true) == cls(qos, off, true),
+        "data_on_be: data apart from the rest");
+
   if (!g_fail)
     std::printf("ampdu_cover_selftest: ok\n");
   return g_fail ? 1 : 0;

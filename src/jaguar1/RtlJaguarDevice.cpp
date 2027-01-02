@@ -1627,9 +1627,10 @@ size_t RtlJaguarDevice::build_tx_block(const uint8_t *packet, size_t length,
   /* BMC: on the RTL8812A and the RTL8821A it follows addr1's group bit.
    * The firmware echoes it in the CCX TX report (TxReport::bmc), so a
    * constant 1 made every unicast report read as a group frame; the MAC takes
-   * the ACK decision from addr1 either way (measured on both: same delivery
-   * and retries — the 8821A record is docs/jaguar1-8821a-station.md). The
-   * 8814A keeps the constant 1: unmeasured there. */
+   * the ACK decision from addr1 either way (same delivery and retries:
+   * measured on the 8812A, and on the 8821A path on one RTL8811AU only,
+   * docs/jaguar1-8821a-station.md; the 8821AU with Bluetooth is not
+   * measured). The 8814A keeps the constant 1: unmeasured there. */
   const bool follows_addr1 = _eepromManager->version_id.ICType == CHIP_8812 ||
                              _eepromManager->version_id.ICType == CHIP_8821;
   SET_TX_DESC_BMC_8812(

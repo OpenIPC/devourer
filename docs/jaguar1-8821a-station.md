@@ -5,7 +5,7 @@ This is one die measured as an 802.11 station against a commercial AP:
 - **Station core:** `src/sta/`.
 - **Station identity:** `SetStationIdentity`.
 
-It supports two claims. Both hold for this die only.
+It supports two claims, for this die only. The BMC rule in `RtlJaguarDevice.cpp` applies to every id `is_rtl8821a_pid` lists; the other ids, and the RTL8821AU with Bluetooth, are not measured.
 
 The setup:
 - **Host:** macOS 26.5 on Apple Silicon, USB 2.0 via a hub.
@@ -23,7 +23,7 @@ Every cell reads three independent sources:
 
 ## 1. The MAC takes the ACK decision from addr1, whatever the descriptor BMC bit says
 
-At `fbc4dee` the 8821A keeps `BMC = 1` on every descriptor:
+Measured with the descriptor's BMC bit held at 1 on every frame (`fbc4dee`):
 
 | target | frames | reports flagged BMC | state 0 | retry-dropped | retries per frame | AP responses |
 |---|---|---|---|---|---|---|
@@ -37,9 +37,9 @@ With BMC held at 1, a unicast frame still waits for its ACK and still retries. A
 - every `state 0` report has an Authentication response behind it;
 - every retry-dropped one has none.
 
-This matches what `RtlJaguarDevice.cpp` records for the 8812: the BMC bit changes only the report's `bmc` echo. Before this change, on the 8821A every unicast report read as a group frame, and `state 0` looked like "sent", not "ACKed".
+This matches what `RtlJaguarDevice.cpp` records for the 8812: the BMC bit changes only the report's `bmc` echo. With the bit held at 1, every unicast report reads as a group frame.
 
-## 2. The same cells with BMC following addr1 (this change)
+## 2. The same cells with BMC following addr1
 
 | target | frames | reports flagged BMC | state 0 | retry-dropped | retries per frame | AP responses |
 |---|---|---|---|---|---|---|
@@ -49,7 +49,7 @@ This matches what `RtlJaguarDevice.cpp` records for the 8812: the BMC bit change
 | broadcast probe requests | 20 | **20** | 20 | — | 0 ×20 | — |
 
 The cells are three runs of the same settings.
-- **Delivery and retries:** the same as section 1, within the run-to-run scatter. The AP column can exceed the state 0 count by one: it counts received responses, and a retransmitted one is not told apart.
+- **Delivery and retries:** the same as section 1, within the run-to-run scatter. The AP column can exceed the state 0 count by one or two: it counts received responses, and a retransmitted one is not told apart.
 - **Reports:** unicast now reads unicast, while group frames still read BMC and are still never retried.
 
 ## 3. Station mode end to end on the die

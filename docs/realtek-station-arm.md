@@ -94,3 +94,7 @@ is reported and never scored.
 - **Dies not measured by this cell:** the 8822E, the 8821C, and every
   Jaguar1 die. On the 8812, arm D is predicted to answer, because bring-up
   programs the EFUSE MAC into MACID; run it with `EXPECT_UNARMED_SILENT=0`.
+  One Jaguar1 die has an out-of-cell record: an RTL8811AU on the 8821A path,
+  as a station against a commercial AP with an absent-address control
+  (`docs/jaguar1-8821a-station.md`). It is not this cell and does not set
+  the flag.
